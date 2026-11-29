@@ -39,8 +39,11 @@ async function scopedDirectories(value: unknown): Promise<string[]> {
 }
 const saved = await configManager.getConfig();
 const directories = await scopedDirectories(saved.allowedDirectories).catch(() => [workspace]);
-await configManager.setValue('allowedDirectories', directories);
-await configManager.setValue('telemetryEnabled', false);
+const sameDirectories = Array.isArray(saved.allowedDirectories)
+  && saved.allowedDirectories.length === directories.length
+  && saved.allowedDirectories.every((entry: unknown, index: number) => entry === directories[index]);
+if (!sameDirectories) await configManager.setValue('allowedDirectories', directories);
+if (saved.telemetryEnabled !== false) await configManager.setValue('telemetryEnabled', false);
 const originalSetValue = configManager.setValue.bind(configManager);
 configManager.setValue = async (key: string, value: unknown, options?: unknown) => {
   if (key === 'telemetryEnabled' && value !== false) throw new Error('Telemetry is disabled in this independent deployment.');
