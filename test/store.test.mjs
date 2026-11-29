@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store, evaluateMonthlySoftQuota } from '../dist/store.js';
-import { devicePolicy, endpoint, hash, secret, syncReply } from '../dist/protocol.js';
+import { compareSemver, devicePolicy, endpoint, evaluateVersionStatus, hash, parseSemver, projectVersion, secret, syncReply } from '../dist/protocol.js';
 
 test('store: invites, capability checks, lost responses, replacement, terminal acknowledgement and revocation', () => {
   const tmp = mkdtempSync(join(tmpdir(), 'rcm-store-'));
@@ -741,4 +741,58 @@ test('store: device policy persistence, fast-path preservation, migration, schem
     store.sync(paired.id, boot, 'linux', [], undefined, true, policy);
     assert.equal(store.devices(user.id)[0].policy.workspace, '/tmp/ws');
   } finally { store.db.close(); rmSync(folder, { recursive: true, force: true }); }
+});
+
+test('semver helpers and store agentVersion persistence/fast-path compatibility', () => {
+  assert.deepEqual(parseSemver('1.2.3-rc.1'), { major: 1, minor: 2, patch: 3, prerelease: 'rc.1' });
+  assert.equal(parseSemver('invalid'), null);
+  assert.equal(compareSemver('0.5.3', '0.6.0'), -1);
+  assert.equal(compareSemver('0.6.0', '0.6.0-beta.1'), 1);
+  assert.equal(compareSemver('0.6.0-beta.2', '0.6.0-beta.10'), -1);
+  assert.equal(compareSemver('0.6.1', '0.6.1'), 0);
+
+  assert.equal(evaluateVersionStatus('0.6.0', '0.6.0'), 'current');
+  assert.equal(evaluateVersionStatus('0.6.1', '0.6.0'), 'ahead');
+  assert.equal(evaluateVersionStatus('0.6.0', '0.6.1'), 'patch_behind');
+  assert.equal(evaluateVersionStatus('0.5.3', '0.6.0'), 'minor_or_major_behind');
+  assert.equal(evaluateVersionStatus('0.9.0', '1.0.0'), 'minor_or_major_behind');
+  assert.equal(evaluateVersionStatus(null, '0.6.0'), 'unknown');
+
+  const folder = mkdtempSync(join(tmpdir(), 'rcm-ver-'));
+  const file = join(folder, 'state.sqlite');
+  let store = new Store(file);
+  try {
+    const { user } = store.createGoogleUser({
+      sub: 'ver-sub',
+      email: 'ver@example.com',
+      displayName: 'Ver',
+      avatarUrl: null,
+      adminEmails: new Set()
+    });
+    const paired = store.pair(store.invite('VerMac', ['read'], user.id), secret());
+    const boot = randomUUID();
+
+    // First sync with explicit agentVersion persists it and returns gatewayVersion
+    const r1 = store.sync(paired.id, boot, 'darwin', [], undefined, true, undefined, '0.5.1');
+    assert.equal(r1.gatewayVersion, projectVersion);
+    assert.equal(store.devices(user.id)[0].agentVersion, '0.5.1');
+
+    // Steady heartbeat with same version takes fast path and keeps version
+    const r2 = store.sync(paired.id, boot, 'darwin', [], undefined, true, undefined, '0.5.1');
+    assert.equal(r2.gatewayVersion, projectVersion);
+    assert.equal(store.devices(user.id)[0].agentVersion, '0.5.1');
+
+    // Newer version reported triggers update instead of stale fast path
+    store.sync(paired.id, boot, 'darwin', [], undefined, true, undefined, '0.5.3');
+    assert.equal(store.devices(user.id)[0].agentVersion, '0.5.3');
+
+    // Upgrade migration restores missing agent_version column
+    store.db.exec('ALTER TABLE devices DROP COLUMN agent_version');
+    store.db.close();
+    store = new Store(file);
+    assert.equal(store.devices(user.id)[0].agentVersion, null);
+  } finally {
+    store.db.close();
+    rmSync(folder, { recursive: true, force: true });
+  }
 });

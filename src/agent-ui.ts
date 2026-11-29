@@ -297,6 +297,10 @@ export function createAgentUi(options: AgentUiOptions = {}) {
     },
     disconnected() {
       emit('INFO', green('✅ Agent disconnected.'));
+    },
+    versionOutdated(agentVersion: string, gatewayVersion: string, majorOrMinor: boolean) {
+      const mismatchNote = majorOrMinor ? ', major/minor version mismatch' : '';
+      emit('WARN', yellow(`⬆️ Gateway is running v${gatewayVersion} (this Agent is v${agentVersion}${mismatchNote}). Run "remote-command upgrade" to update.`));
     }
   };
 }

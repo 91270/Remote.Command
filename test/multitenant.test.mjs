@@ -9,7 +9,7 @@ import { once } from 'node:events';
 import { Store } from '../dist/store.js';
 import { Dashboard } from '../dist/dashboard.js';
 import { DeviceFlow } from '../dist/device-flow.js';
-import { hash, secret } from '../dist/protocol.js';
+import { hash, projectVersion, secret } from '../dist/protocol.js';
 
 test('Store initializes schema_version=1 cleanly without password_hash and enforces Google identity auth methods', async () => {
   const temp = await mkdtemp(join(tmpdir(), 'rcm-schema-'));
@@ -146,7 +146,7 @@ test('in-memory liveSeen heartbeat avoids DB writes on steady sync and flushes o
 
     await new Promise(r => setTimeout(r, 25));
     const reply = store.sync(dev.id, boot, 'linux', []);
-    assert.deepEqual(reply, { jobs: [], cancel: [], ack: [], approvalMode: 'client', capabilities: ['read'] });
+    assert.deepEqual(reply, { jobs: [], cancel: [], ack: [], approvalMode: 'client', gatewayVersion: projectVersion, capabilities: ['read'] });
     // Fast path should NOT have updated DB seen yet
     const dbSeenDuringFastPath = Number(store.db.prepare('SELECT seen FROM devices WHERE id=?').get(dev.id).seen);
     assert.equal(dbSeenDuringFastPath, initialDbSeen);

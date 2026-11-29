@@ -437,6 +437,7 @@ test('OAuth + Streamable HTTP + Gateway + Agent + native tools, including reconn
       const info = await deviceInfo();
       return info?.policy?.blockedCommandsCount >= 20 ? info : undefined;
     });
+    assert.equal(initialPolicyDevice.agentVersion, pkgVersion);
     assert.equal(initialPolicyDevice.policy.workspace, realWs);
     assert.equal(initialPolicyDevice.policy.allowedDirectories.includes(realWs), true);
     assert.equal(initialPolicyDevice.policy.blockedCommandsPreview.includes('sudo'), true);
@@ -445,6 +446,7 @@ test('OAuth + Streamable HTTP + Gateway + Agent + native tools, including reconn
     const overviewPolicyRes = await fetch(origin + '/manage/api/overview', { headers: { Cookie: dashCookie } });
     assert.equal(overviewPolicyRes.status, 200);
     const overviewPolicyBody = await overviewPolicyRes.json();
+    assert.equal(overviewPolicyBody.gatewayVersion, pkgVersion);
     assert.deepEqual(overviewPolicyBody.devices.find(d => d.id === device)?.policy, initialPolicyDevice.policy);
 
     const subWs = join(realWs, 'sub-policy');

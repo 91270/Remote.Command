@@ -15,7 +15,7 @@ import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { loadConfig, type AgentConfig } from './agent-config.js';
 import { readDevicePolicySummary, watchCoreConfig } from './agent-policy.js';
 import { createAgentUi, formatDuration } from './agent-ui.js';
-import { agentClientId, approvalMs, capability, catalog, coreResult, clip, defaultLongPollMs, errorText, hash, maxActive, maxLongPollMs, needsLocalApproval, offlineMs, operations, projectVersion, secret, syncReply, terminal, update, uuid, work, type ApprovalMode, type Capability, type DevicePolicy, type Update, type Work, type Catalog } from './protocol.js';
+import { agentClientId, approvalMs, capability, catalog, coreResult, clip, defaultLongPollMs, errorText, evaluateVersionStatus, hash, maxActive, maxLongPollMs, needsLocalApproval, offlineMs, operations, projectVersion, secret, syncReply, terminal, update, uuid, work, type ApprovalMode, type Capability, type DevicePolicy, type Update, type Work, type Catalog } from './protocol.js';
 import { programEnv } from './workspace.js';
 import { clientEvents } from './client-events.js';
 import { deviceLogin, deviceLogout, deviceReport, deviceStatus, agentLock, keepAwake, identity, identityFile, requireUnpaired, saveIdentity, withIdentityLock, revokeIdentity, type DeviceIdentity } from './client-commands.js';
@@ -216,6 +216,7 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
   let offlineSince = 0;
   let unreachableAttempts = 0;
   let autoRepairing = false;
+  let notifiedGatewayVersion = '';
   type Active = { state: Update; abort: AbortController; finished?: Promise<void> };
   const jobs = new Map<string, Active>();
   const syncedSeq = new Map<string, number>();
@@ -532,6 +533,7 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
         platform: process.platform,
         ready,
         updates: updatesToSend,
+        agentVersion: projectVersion,
         ...(needsCatalog ? { catalog: catalogToSend } : {}),
         ...(needsPolicy ? { policy: policyToSend } : {}),
         ...(canLongPoll ? { waitMs: agentLongPollMs } : {})
@@ -590,6 +592,13 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
     }
     if (reply.deviceName) deviceName = reply.deviceName;
     if (reply.userEmail) userEmail = reply.userEmail;
+    if (reply.gatewayVersion && reply.gatewayVersion !== notifiedGatewayVersion) {
+      const versionStatus = evaluateVersionStatus(projectVersion, reply.gatewayVersion);
+      if (versionStatus === 'minor_or_major_behind' || versionStatus === 'patch_behind') {
+        notifiedGatewayVersion = reply.gatewayVersion;
+        ui.versionOutdated(projectVersion, reply.gatewayVersion, versionStatus === 'minor_or_major_behind');
+      }
+    }
     let policyInputsChanged = false;
     if (reply.capabilities?.length) {
       const same = reply.capabilities.length === grantedCapabilities.length

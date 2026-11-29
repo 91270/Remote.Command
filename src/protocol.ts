@@ -9,6 +9,77 @@ export const match = (a: string, b: string) => timingSafeEqual(Buffer.from(hash(
 export const uuid = z.uuid();
 export const agentClientId = 'remote-command-agent';
 export const { version: projectVersion } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
+export const semverVersion = z.string().regex(/^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$/).max(32);
+
+export type ParsedSemver = { major: number; minor: number; patch: number; prerelease: string | null };
+export type VersionStatus = 'current' | 'patch_behind' | 'minor_or_major_behind' | 'ahead' | 'unknown';
+
+/** Parse a Semver string into numeric major/minor/patch and optional prerelease tag. */
+export function parseSemver(version: string | null | undefined): ParsedSemver | null {
+  if (typeof version !== 'string') return null;
+  const trimmed = version.trim();
+  const matchResult = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.exec(trimmed);
+  if (!matchResult) return null;
+  return {
+    major: Number(matchResult[1]),
+    minor: Number(matchResult[2]),
+    patch: Number(matchResult[3]),
+    prerelease: matchResult[4] ?? null
+  };
+}
+
+function comparePrerelease(a: string | null, b: string | null): number {
+  if (a === b) return 0;
+  if (!a) return 1;
+  if (!b) return -1;
+  const aParts = a.split('.');
+  const bParts = b.split('.');
+  const len = Math.max(aParts.length, bParts.length);
+  for (let i = 0; i < len; i++) {
+    const left = aParts[i];
+    const right = bParts[i];
+    if (left === undefined) return -1;
+    if (right === undefined) return 1;
+    const leftNum = /^\d+$/.test(left);
+    const rightNum = /^\d+$/.test(right);
+    if (leftNum && rightNum) {
+      const diff = Number(left) - Number(right);
+      if (diff !== 0) return diff > 0 ? 1 : -1;
+    } else if (leftNum !== rightNum) {
+      return leftNum ? -1 : 1;
+    } else if (left !== right) {
+      return left > right ? 1 : -1;
+    }
+  }
+  return 0;
+}
+
+/** Compare two Semver strings; returns -1, 0, 1, or null if either is invalid. */
+export function compareSemver(a: string, b: string): number | null {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  if (!pa || !pb) return null;
+  if (pa.major !== pb.major) return pa.major > pb.major ? 1 : -1;
+  if (pa.minor !== pb.minor) return pa.minor > pb.minor ? 1 : -1;
+  if (pa.patch !== pb.patch) return pa.patch > pb.patch ? 1 : -1;
+  return comparePrerelease(pa.prerelease, pb.prerelease);
+}
+
+/** Classify Agent version relative to Gateway version. */
+export function evaluateVersionStatus(
+  agentVersion: string | null | undefined,
+  gatewayVersion: string | null | undefined
+): VersionStatus {
+  const pa = parseSemver(agentVersion);
+  const pb = parseSemver(gatewayVersion);
+  if (!pa || !pb) return 'unknown';
+  const cmp = compareSemver(agentVersion!, gatewayVersion!);
+  if (cmp === null) return 'unknown';
+  if (cmp === 0) return 'current';
+  if (cmp > 0) return 'ahead';
+  if (pa.major !== pb.major || pa.minor !== pb.minor) return 'minor_or_major_behind';
+  return 'patch_behind';
+}
 export const operations = {
   disconnect: z.strictObject({}),
   dc_call: z.strictObject({ tool: z.string().regex(/^[a-z][a-z0-9_]{0,79}$/), arguments: z.record(z.string(), z.unknown()) }),
@@ -87,7 +158,8 @@ export const sync = z.strictObject({
   catalog: catalog.optional(),
   ready: z.boolean().optional(),
   waitMs: z.number().int().min(0).max(maxLongPollMs).optional(),
-  policy: devicePolicy.optional()
+  policy: devicePolicy.optional(),
+  agentVersion: semverVersion.optional()
 });
 export const syncReply = z.strictObject({
   jobs: z.array(work).max(8),
@@ -96,7 +168,8 @@ export const syncReply = z.strictObject({
   approvalMode: z.enum(approvalModes).optional(),
   capabilities: z.array(z.enum(capabilities)).min(1).max(3).optional(),
   deviceName: z.string().max(128).optional(),
-  userEmail: z.string().max(256).optional()
+  userEmail: z.string().max(256).optional(),
+  gatewayVersion: semverVersion.optional()
 });
 export const clip = (s: string) => s.length > 39000 ? s.slice(0, 39000) + '\n[output truncated]' : s;
 export const errorText = (e: unknown) => e instanceof Error ? e.message : String(e);

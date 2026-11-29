@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { hash, secret, offlineMs, maxActive, maxWaiting, maxUserActive, maxUserWaiting, defaultTaskLeaseMs, maxTaskLifetimeMs, terminal, capability, capabilities, names, approvalModes, devicePolicy, type ApprovalMode, type Op, type Update, type Capability, type Catalog, type DevicePolicy } from './protocol.js';
+import { hash, secret, offlineMs, maxActive, maxWaiting, maxUserActive, maxUserWaiting, defaultTaskLeaseMs, maxTaskLifetimeMs, terminal, capability, capabilities, names, approvalModes, devicePolicy, projectVersion, type ApprovalMode, type Op, type Update, type Capability, type Catalog, type DevicePolicy } from './protocol.js';
 
 const day = 86400000;
 const SCHEMA_VERSION = 4;
@@ -62,6 +62,7 @@ type DeviceRow = {
   approval_mode?: string | null;
   policy?: string | null;
   policy_updated_at?: number | null;
+  agent_version?: string | null;
   boot: string | null; seen: number | null; last_seen: number | null; platform: string | null; revoked: number;
 };
 type TaskRow = {
@@ -237,7 +238,7 @@ function mapUser(row: Record<string, unknown>): UserRecord {
 
 export class Store {
   readonly db: DatabaseSync;
-  private readonly liveSeen = new Map<string, { seen: number; boot: string; platform: string; dirty: boolean }>();
+  private readonly liveSeen = new Map<string, { seen: number; boot: string; platform: string; agentVersion: string | null; dirty: boolean }>();
   private readonly liveOAuthActivity = new Map<string, { at: number; flushedAt: number; digest?: string }>();
   private readonly hooks: StoreHooks;
   private readonly maxUserActive: number;
@@ -259,7 +260,7 @@ export class Store {
     this.db = new DatabaseSync(file);
     this.db.exec(`PRAGMA trusted_schema = OFF; PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;
       CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, user_id TEXT, name TEXT NOT NULL, credential TEXT UNIQUE NOT NULL,
-        caps TEXT NOT NULL, approval_mode TEXT NOT NULL DEFAULT 'client', policy TEXT, policy_updated_at INTEGER, boot TEXT, seen INTEGER, last_seen INTEGER, platform TEXT, revoked INTEGER NOT NULL DEFAULT 0);
+        caps TEXT NOT NULL, approval_mode TEXT NOT NULL DEFAULT 'client', policy TEXT, policy_updated_at INTEGER, agent_version TEXT, boot TEXT, seen INTEGER, last_seen INTEGER, platform TEXT, revoked INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS retired_boots (device TEXT NOT NULL, boot TEXT NOT NULL, PRIMARY KEY(device, boot));
       CREATE TABLE IF NOT EXISTS invites (digest TEXT PRIMARY KEY, user_id TEXT, name TEXT NOT NULL, caps TEXT NOT NULL, approval_mode TEXT NOT NULL DEFAULT 'client', expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, user_id TEXT, device TEXT NOT NULL, op TEXT NOT NULL, args TEXT NOT NULL,
@@ -332,6 +333,7 @@ export class Store {
       this.ensureColumn('devices', 'approval_mode', "TEXT NOT NULL DEFAULT 'client'");
       this.ensureColumn('devices', 'policy', 'TEXT');
       this.ensureColumn('devices', 'policy_updated_at', 'INTEGER');
+      this.ensureColumn('devices', 'agent_version', 'TEXT');
       this.ensureColumn('invites', 'user_id', 'TEXT');
       this.ensureColumn('invites', 'approval_mode', "TEXT NOT NULL DEFAULT 'client'");
       this.ensureColumn('audit', 'user_id', 'TEXT');
@@ -1256,8 +1258,8 @@ export class Store {
 
   devices(userId?: string) {
     const rows = userId
-      ? this.db.prepare('SELECT id,user_id,name,caps,approval_mode,policy,policy_updated_at,boot,seen,last_seen,platform,revoked FROM devices WHERE user_id=? ORDER BY name,id').all(userId)
-      : this.db.prepare('SELECT id,user_id,name,caps,approval_mode,policy,policy_updated_at,boot,seen,last_seen,platform,revoked FROM devices ORDER BY name,id').all();
+      ? this.db.prepare('SELECT id,user_id,name,caps,approval_mode,policy,policy_updated_at,agent_version,boot,seen,last_seen,platform,revoked FROM devices WHERE user_id=? ORDER BY name,id').all(userId)
+      : this.db.prepare('SELECT id,user_id,name,caps,approval_mode,policy,policy_updated_at,agent_version,boot,seen,last_seen,platform,revoked FROM devices ORDER BY name,id').all();
     const now = Date.now();
     return rows.map(row => {
       const id = String(row.id);
@@ -1275,6 +1277,7 @@ export class Store {
         capabilities: JSON.parse(String(row.caps)),
         approvalMode: normalizeApprovalMode(row.approval_mode),
         policy: parsedPolicy ? { ...parsedPolicy, updatedAt: policyUpdatedAt } as DevicePolicySummary : null,
+        agentVersion: row.agent_version ? String(row.agent_version) : null,
         platform: row.platform ? String(row.platform) : null,
         online: this.isDeviceOnline(id, Number(row.revoked), seen, boot, now),
         lastSeen: lastSeen > 0 ? new Date(lastSeen).toISOString() : null,
@@ -1719,12 +1722,12 @@ export class Store {
     }
   }
 
-  sync(device: string, boot: string, platform: string, updates: Update[], catalog?: Catalog, ready = true, policy?: DevicePolicy) {
+  sync(device: string, boot: string, platform: string, updates: Update[], catalog?: Catalog, ready = true, policy?: DevicePolicy, agentVersion?: string) {
     const now = Date.now();
-    // Fast read-only path: steady heartbeat with no updates, no catalog change, no policy update, and no pending/active work
+    // Fast read-only path: steady heartbeat with no updates, no catalog change, no policy/version update, and no pending/active work
     if (ready && updates.length === 0 && !catalog && !policy) {
       const mem = this.liveSeen.get(device);
-      if (mem && mem.boot === boot && mem.platform === platform) {
+      if (mem && mem.boot === boot && mem.platform === platform && (!agentVersion || mem.agentVersion === agentVersion)) {
         const devCheck = this.db.prepare('SELECT boot,revoked,caps,approval_mode FROM devices WHERE id=?').get(device) as { boot: string | null; revoked: number; caps?: string; approval_mode?: string | null } | undefined;
         if (devCheck && !devCheck.revoked && devCheck.boot === boot) {
           const hasWork = this.db.prepare(`SELECT 1 FROM tasks WHERE device=? AND status IN ${outstandingSql} LIMIT 1`).get(device);
@@ -1737,6 +1740,7 @@ export class Store {
               cancel: [],
               ack: [],
               approvalMode: normalizeApprovalMode(devCheck.approval_mode),
+              gatewayVersion: projectVersion,
               ...(fastCaps ? { capabilities: fastCaps } : {})
             };
           }
@@ -1775,13 +1779,14 @@ export class Store {
         }
       }
       if (catalog) this.db.prepare('INSERT INTO device_catalog VALUES(?,?) ON CONFLICT(device) DO UPDATE SET catalog=excluded.catalog').run(device, JSON.stringify(catalog));
-      this.db.prepare('UPDATE devices SET boot=?,seen=?,last_seen=MAX(COALESCE(last_seen,0),?),platform=? WHERE id=?')
-        .run(boot, ready ? now : 0, now, platform, device);
+      this.db.prepare('UPDATE devices SET boot=?,seen=?,last_seen=MAX(COALESCE(last_seen,0),?),platform=?,agent_version=COALESCE(?,agent_version) WHERE id=?')
+        .run(boot, ready ? now : 0, now, platform, agentVersion ?? null, device);
       if (policy) {
         this.db.prepare('UPDATE devices SET policy=?, policy_updated_at=? WHERE id=?')
           .run(JSON.stringify(policy), now, device);
       }
-      if (ready) this.liveSeen.set(device, { seen: now, boot, platform, dirty: false });
+      const nextAgentVersion = agentVersion ?? (dev.agent_version ? String(dev.agent_version) : null);
+      if (ready) this.liveSeen.set(device, { seen: now, boot, platform, agentVersion: nextAgentVersion, dirty: false });
       else this.liveSeen.delete(device);
 
       for (const u of updates) {
@@ -1802,7 +1807,7 @@ export class Store {
         ...(parsedCaps ? { capabilities: parsedCaps } : {})
       };
       const active = this.db.prepare(`SELECT * FROM tasks WHERE device=? AND status IN ${liveSql} ORDER BY created`).all(device) as TaskRow[];
-      if (!ready) return { jobs: [], cancel: active.filter(task => task.cancel).map(task => task.id), ack, approvalMode, ...deviceMeta };
+      if (!ready) return { jobs: [], cancel: active.filter(task => task.cancel).map(task => task.id), ack, approvalMode, gatewayVersion: projectVersion, ...deviceMeta };
       const deviceSlots = Math.max(0, maxActive - active.length);
       let dispatchLimit = deviceSlots;
       if (dev.user_id && dispatchLimit > 0) {
@@ -1819,7 +1824,7 @@ export class Store {
         this.audit('task_dispatched', { id: t.id, device }, t.user_id);
       }
       const jobs = [...active.filter(t => t.status === 'dispatched'), ...pending].map(t => ({ id: t.id, op: t.op, args: JSON.parse(t.args) }));
-      return { jobs, cancel: active.filter(t => t.cancel).map(t => t.id), ack, approvalMode, ...deviceMeta };
+      return { jobs, cancel: active.filter(t => t.cancel).map(t => t.id), ack, approvalMode, gatewayVersion: projectVersion, ...deviceMeta };
     });
     if (reply) {
       this.emitTaskEvents(taskEvents);

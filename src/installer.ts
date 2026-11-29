@@ -295,6 +295,19 @@ export class Installer {
       }).end(script);
       return true;
     }
+    if (url.pathname === '/install/version') {
+      const body = JSON.stringify({
+        version: projectVersion,
+        tgzUrl: `${this.safeOrigin}/install/agent.tgz`,
+        bundled: Boolean(findBundledAgentTgz())
+      });
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff'
+      }).end(body);
+      return true;
+    }
     if (url.pathname === '/install/agent.tgz') {
       const bundled = findBundledAgentTgz();
       if (bundled) {
@@ -303,13 +316,18 @@ export class Installer {
           'Content-Type': 'application/gzip',
           'Content-Length': String(size),
           'Content-Disposition': `attachment; filename="remote-command-${projectVersion}.tgz"`,
+          'X-Remote-Command-Version': projectVersion,
           'Cache-Control': 'public, max-age=3600'
         });
         createReadStream(bundled).pipe(res);
         return true;
       }
       const fallback = `https://github.com/${releaseRepo}/releases/download/v${projectVersion}/remote-command-${projectVersion}.tgz`;
-      res.writeHead(302, { Location: fallback, 'Cache-Control': 'no-store' }).end();
+      res.writeHead(302, {
+        Location: fallback,
+        'X-Remote-Command-Version': projectVersion,
+        'Cache-Control': 'no-store'
+      }).end();
       return true;
     }
     return false;

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdir, readFile, realpath, unlink, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, realpath, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -100,6 +100,112 @@ function run(executable: string, args: string[]) {
   execFileSync(executable, args, { stdio: 'inherit', timeout: 40000, windowsHide: true });
 }
 
+/** Return the service definition file path for macOS/Linux, or null on Windows. */
+export function serviceDefinitionPath(
+  platform: string,
+  label: string,
+  homeDir = homedir(),
+  env: NodeJS.ProcessEnv = process.env
+): string | null {
+  if (platform === 'darwin') return join(homeDir, 'Library', 'LaunchAgents', label + '.plist');
+  if (platform === 'linux') {
+    const userConfig = env.XDG_CONFIG_HOME;
+    const base = userConfig && isAbsolute(userConfig) ? userConfig : join(homeDir, '.config');
+    return join(base, 'systemd', 'user', label + '.service');
+  }
+  return null;
+}
+
+/** Check whether a background service is already installed for the given Agent config. */
+export async function isServiceInstalled(
+  configFile: string,
+  options: { platform?: string; homeDir?: string; env?: NodeJS.ProcessEnv } = {}
+): Promise<boolean> {
+  const cfgFile = await realpath(resolve(configFile));
+  const platform = options.platform ?? process.platform;
+  const { label } = serviceMetadata(platform, cfgFile);
+  if (platform === 'win32') {
+    if (process.platform !== 'win32') return false;
+    const shell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const script = `$ErrorActionPreference = 'Stop'; if (Get-ScheduledTask -TaskName ${powershell(label)} -ErrorAction SilentlyContinue) { 'TRUE' } else { 'FALSE' }`;
+    const encoded = Buffer.from(script, 'utf16le').toString('base64');
+    try {
+      const out = execFileSync(shell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
+        encoding: 'utf8',
+        timeout: 15000,
+        windowsHide: true
+      }).trim();
+      return out === 'TRUE';
+    } catch {
+      return false;
+    }
+  }
+  const file = serviceDefinitionPath(platform, label, options.homeDir, options.env);
+  if (!file) return false;
+  try {
+    await access(file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Update an existing installed background service to run the upgraded CLI entrypoint and restart it. */
+export async function updateInstalledService(
+  configFile: string,
+  newCliPath: string,
+  options: { nodePath?: string; platform?: string; homeDir?: string; env?: NodeJS.ProcessEnv } = {}
+): Promise<void> {
+  const cfgFile = await realpath(resolve(configFile));
+  const platform = options.platform ?? process.platform;
+  const cli = await realpath(resolve(newCliPath));
+  if (!isStableServiceCliPath(cli)) throw new Error('Install the package to a stable local path before updating a service.');
+  const node = await realpath(options.nodePath ?? process.execPath);
+  const { label } = serviceMetadata(platform, cfgFile);
+
+  if (platform === 'win32') {
+    const args = [cli, 'agent', 'run', cfgFile, '--service', '--disable-no-sleep'];
+    if ([label, node, ...args].some(value => /[\u0000-\u001f\u007f]/.test(value))) {
+      throw new Error('Service paths must not contain control characters.');
+    }
+    const script = `$ErrorActionPreference = 'Stop'
+$name = ${powershell(label)}
+$task = Get-ScheduledTask -TaskName $name -ErrorAction Stop
+$action = New-ScheduledTaskAction -Execute ${powershell(node)} -Argument ${powershell(args.map(windows).join(' '))}
+if ($task.State -eq 'Running') { Stop-ScheduledTask -TaskName $name }
+Set-ScheduledTask -TaskName $name -Action $action | Out-Null
+Start-ScheduledTask -TaskName $name
+`;
+    const shell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const encoded = Buffer.from(script, 'utf16le').toString('base64');
+    run(shell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded]);
+    return;
+  }
+
+  const file = serviceDefinitionPath(platform, label, options.homeDir, options.env);
+  if (!file) throw new Error('Background services support macOS, Linux and Windows.');
+  const definition = serviceDefinition(platform, label, node, cli, cfgFile);
+  await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+  await writeFile(file, definition, { mode: 0o600 });
+
+  if (platform === 'darwin') {
+    const domain = 'gui/' + process.getuid!();
+    const target = domain + '/' + label;
+    try {
+      execFileSync('/bin/launchctl', ['print', target], { stdio: 'ignore' });
+      run('/bin/launchctl', ['bootout', target]);
+    } catch (error) {
+      if ((error as { status?: number }).status !== 113) throw error;
+    }
+    run('/bin/launchctl', ['bootstrap', domain, file]);
+    return;
+  }
+
+  const unit = label + '.service';
+  run('systemctl', ['--user', 'daemon-reload']);
+  run('systemctl', ['--user', 'restart', unit]);
+}
+
 export async function runService(args: string[]) {
   const [action, configFile] = args;
   if (action === '--help' || action === '-h') { console.log(help); return; }
@@ -147,11 +253,9 @@ export async function runService(args: string[]) {
     return;
   }
 
-  const userConfig = process.env.XDG_CONFIG_HOME;
   const unit = label + '.service';
-  const linuxFile = join(userConfig && isAbsolute(userConfig) ? userConfig : join(homedir(), '.config'), 'systemd', 'user', unit);
   const mac = platform === 'darwin';
-  const file = mac ? join(homedir(), 'Library', 'LaunchAgents', label + '.plist') : linuxFile;
+  const file = serviceDefinitionPath(platform, label)!;
   const domain = mac ? 'gui/' + process.getuid!() : '';
   const target = domain + '/' + label;
   const ctl = (...args: string[]) => run(mac ? '/bin/launchctl' : 'systemctl', mac ? args : ['--user', ...args]);

@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
 import { handleAdminApi } from './admin-api.js';
 import { HttpError, json, readJson } from './http.js';
-import { approvalModes, capabilities, match, secret, terminal, uuid, type ApprovalMode, type Capability } from './protocol.js';
+import { approvalModes, capabilities, match, projectVersion, secret, terminal, uuid, type ApprovalMode, type Capability } from './protocol.js';
 import { ipDigest, type RateLimiter } from './rate-limit.js';
 import { evaluateMonthlySoftQuota, type Store, type UserRecord } from './store.js';
 
@@ -146,6 +146,7 @@ export class Dashboard {
           planQuota,
           activeTasks: Object.entries(taskCounts).filter(([status]) => !terminal.some(value => value === status)).reduce((sum, [, count]) => sum + count, 0),
           mcpUrl: this.config.origin + '/mcp',
+          gatewayVersion: projectVersion,
           serverTime: new Date().toISOString()
         });
         return true;

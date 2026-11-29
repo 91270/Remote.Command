@@ -9,11 +9,13 @@ import { parseArgs } from 'node:util';
 import { runAgentCli } from './agent.js';
 import { isStableServiceCliPath, runService } from './agent-service.js';
 import { loadConfig, resolveAgentConfig } from './agent-config.js';
+import { runUpgrade } from './agent-upgrade.js';
 import { endpoint, errorText } from './protocol.js';
 import { deviceReport, identity, identityFile } from './client-commands.js';
 import { inside } from './workspace.js';
 
 const help = `Usage: remote-command remote [options]
+       remote-command upgrade [--config PATH] [--gateway URL] [--check] [--force]
        remote-command agent approvals|decide CONFIG [TASK approve|deny]
        remote-command service render|install|start|stop|status|remove CONFIG
 
@@ -189,6 +191,7 @@ async function main() {
   }
   if (subcommand === 'agent') { await runAgentCli(args); return; }
   if (subcommand === 'service') { await runService(args); return; }
+  if (subcommand === 'upgrade') { await runUpgrade(args); return; }
   if (subcommand !== 'remote') throw new Error('Unknown command. Run remote-command remote --help.');
   await runRemoteCommand(args);
 }

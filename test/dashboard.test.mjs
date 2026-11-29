@@ -10,7 +10,7 @@ import { Dashboard } from '../dist/dashboard.js';
 import { OAuth } from '../dist/oauth.js';
 import { RateLimiter } from '../dist/rate-limit.js';
 import { Store } from '../dist/store.js';
-import { secret, hash } from '../dist/protocol.js';
+import { secret, hash, projectVersion } from '../dist/protocol.js';
 
 test('management dashboard Google session auth, CSRF, pairing, rename, tasks, audit, revocation and logout', async () => {
   const temp = await mkdtemp(join(tmpdir(), 'rcm-dashboard-'));
@@ -97,9 +97,11 @@ test('management dashboard Google session auth, CSRF, pairing, rename, tasks, au
     const dashboardJsRes = await request('/assets/dashboard.js');
     assert.equal(dashboardJsRes.status, 200);
     const dashboardJs = await dashboardJsRes.text();
-    for (const key of ['renderPromptLibrary', 'inspect', 'files', 'debug', 'ops', 'updateDeviceStartCommands', '--install-service', 'install.ps1?service=1', 'download-device-cmd', '/install/remote-windows.cmd', 'renderDevicePolicyDrawer', 'expandedPolicyDevices', 'allowedDirectories', 'blockedCommands']) {
+    for (const key of ['renderPromptLibrary', 'inspect', 'files', 'debug', 'ops', 'updateDeviceStartCommands', '--install-service', 'install.ps1?service=1', 'download-device-cmd', '/install/remote-windows.cmd', 'renderDevicePolicyDrawer', 'expandedPolicyDevices', 'allowedDirectories', 'blockedCommands', 'evaluateDeviceVersion', 'version-outdated', 'remote-command upgrade']) {
       assert.equal(dashboardJs.includes(key), true, `dashboard.js missing ${key}`);
     }
+    assert.equal(dashboardCss.includes('.device-upgrade-bar'), true);
+    assert.equal(dashboardCss.includes('.version-outdated'), true);
     assert.equal(dashboardJs.includes('innerHTML'), false);
     assert.equal(dashboardJs.includes('/manage/api/login'), false);
     const authConfig = await (await request('/api/auth-config')).json();
@@ -126,6 +128,7 @@ test('management dashboard Google session auth, CSRF, pairing, rename, tasks, au
     const overview = await (await request('/api/overview')).json();
     assert.equal(overview.devices.length, 0);
     assert.equal(overview.totalCalls, 0);
+    assert.equal(overview.gatewayVersion, projectVersion);
     const inviteData = { name: 'Laptop', capabilities: ['read', 'write'] };
     assert.equal((await request('/api/invites', inviteData, { 'X-CSRF-Token': secret() })).status, 403);
     assert.equal((await request('/api/invites', { ...inviteData, capabilities: ['read', 'read'] })).status, 400);

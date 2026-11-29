@@ -425,7 +425,7 @@ const server = createServer({ requestTimeout: 65000, headersTimeout: 10000 }, as
       const token = bearer(req), dev = token && store.deviceByToken(token);
       if (!dev) return json(res, 401, { error: 'Device is not authorized.' });
       const p = sync.parse(await readJson(req));
-      const initialReply = store.sync(dev.id, p.boot, p.platform, p.updates, p.catalog, p.ready, p.policy);
+      const initialReply = store.sync(dev.id, p.boot, p.platform, p.updates, p.catalog, p.ready, p.policy, p.agentVersion);
       if (!initialReply) return json(res, 409, { error: 'Agent instance was replaced or revoked.' });
 
       const effectiveWaitMs = Math.min(p.waitMs ?? 0, longPollMs);
@@ -457,12 +457,13 @@ const server = createServer({ requestTimeout: 65000, headersTimeout: 10000 }, as
             cancel: [],
             ack: [],
             approvalMode: initialReply.approvalMode,
+            gatewayVersion: projectVersion,
             ...(initialReply.deviceName ? { deviceName: initialReply.deviceName } : {}),
             ...(initialReply.capabilities ? { capabilities: initialReply.capabilities } : {})
           });
         }
         if (!store.deviceByToken(token)) return json(res, 401, { error: 'Device is not authorized.' });
-        const fresh = store.sync(dev.id, p.boot, p.platform, [], undefined, true);
+        const fresh = store.sync(dev.id, p.boot, p.platform, [], undefined, true, undefined, p.agentVersion);
         return fresh ? json(res, 200, fresh) : json(res, 409, { error: 'Agent instance was replaced or revoked.' });
       } finally {
         res.off('close', onClose);

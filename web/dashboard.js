@@ -43,6 +43,7 @@ const panels = {
 let csrf = '';
 let currentSession = null;
 let currentPlanQuota = null;
+let gatewayVersion = null;
 let devices = [];
 let auditRecords = [];
 let oauthClients = [];
@@ -720,6 +721,50 @@ function formatCapabilities(caps) {
   return caps.map(cap => capabilityNames[cap] || cap).join(' / ');
 }
 
+function parseSemverParts(version) {
+  if (typeof version !== 'string') return null;
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.exec(version.trim());
+  if (!match) return null;
+  return { major: Number(match[1]), minor: Number(match[2]), patch: Number(match[3]), prerelease: match[4] || null };
+}
+
+function compareSemverStrings(a, b) {
+  const pa = parseSemverParts(a);
+  const pb = parseSemverParts(b);
+  if (!pa || !pb) return null;
+  if (pa.major !== pb.major) return pa.major > pb.major ? 1 : -1;
+  if (pa.minor !== pb.minor) return pa.minor > pb.minor ? 1 : -1;
+  if (pa.patch !== pb.patch) return pa.patch > pb.patch ? 1 : -1;
+  if (pa.prerelease === pb.prerelease) return 0;
+  if (!pa.prerelease) return 1;
+  if (!pb.prerelease) return -1;
+  return pa.prerelease > pb.prerelease ? 1 : -1;
+}
+
+function evaluateDeviceVersion(agentVersion, gwVersion, hasSynced) {
+  if (!gwVersion) return { outdated: false, badgeText: '', status: 'unknown' };
+  if (!agentVersion) {
+    if (!hasSynced) return { outdated: false, badgeText: '', status: 'unknown' };
+    return { outdated: true, badgeText: `需升级 · 最新 v${gwVersion}`, status: 'legacy' };
+  }
+  const pa = parseSemverParts(agentVersion);
+  const pb = parseSemverParts(gwVersion);
+  const cmp = compareSemverStrings(agentVersion, gwVersion);
+  if (!pa || !pb || cmp === null) return { outdated: false, badgeText: '', status: 'unknown' };
+  if (cmp >= 0) return { outdated: false, badgeText: '', status: cmp === 0 ? 'current' : 'ahead' };
+  if (pa.major !== pb.major || pa.minor !== pb.minor) {
+    return { outdated: true, badgeText: `需升级 · 最新 v${gwVersion}`, status: 'minor_or_major_behind' };
+  }
+  return { outdated: true, badgeText: `可更新 · v${gwVersion}`, status: 'patch_behind' };
+}
+
+function buildDeviceUpgradeCommand(device) {
+  if (device.agentVersion) return 'remote-command upgrade';
+  const origin = currentSession?.origin || window.location.origin;
+  if (device.platform === 'win32') return `irm ${origin}/install.ps1 | iex`;
+  return `curl -fsSL ${origin}/install.sh | bash`;
+}
+
 function renderDevicePolicyDrawer(device) {
   const drawer = node('div', 'device-policy-drawer');
   const head = node('div', 'policy-drawer-head');
@@ -843,12 +888,35 @@ function renderDevices() {
     const title = node('div', 'device-name');
     title.appendChild(node('span', '', device.name));
     if (device.platform) title.appendChild(node('span', 'pill', platformNames[device.platform] || device.platform));
+    if (device.agentVersion) {
+      title.appendChild(node('span', 'pill version-pill', `v${device.agentVersion}`));
+    } else if (!device.revoked && device.lastSeen) {
+      title.appendChild(node('span', 'pill version-pill', '旧版 Agent'));
+    }
+    const verStatus = !device.revoked ? evaluateDeviceVersion(device.agentVersion, gatewayVersion, Boolean(device.lastSeen)) : { outdated: false, badgeText: '', status: 'unknown' };
+    if (verStatus.outdated && verStatus.badgeText) {
+      title.appendChild(node('span', 'pill version-outdated', verStatus.badgeText));
+    }
     title.appendChild(node('span', 'pill ' + (device.revoked ? 'revoked' : device.online ? 'online' : ''), device.revoked ? '已撤销' : device.online ? 'Online' : 'Offline'));
     info.appendChild(title);
 
     const presetKey = resolveDevicePreset(device);
     const seenText = device.online ? '当前在线' : `最后在线 ${relativeTime(device.lastSeen)}`;
     info.appendChild(node('div', 'device-meta', `${seenText} · 权限模式：${permissionPresets[presetKey].label}`));
+
+    if (verStatus.outdated && gatewayVersion) {
+      const upgradeCmd = buildDeviceUpgradeCommand(device);
+      const upgradeBar = node('div', 'device-upgrade-bar');
+      const hint = device.agentVersion
+        ? `当前 Agent v${device.agentVersion} 低于网关 v${gatewayVersion}，请在本机运行：`
+        : `该设备尚未上报版本号（网关最新 v${gatewayVersion}），请在本机重新安装升级：`;
+      upgradeBar.append(
+        node('span', 'upgrade-hint', hint),
+        node('code', 'upgrade-cmd-code', upgradeCmd),
+        button('复制升级命令', 'text-button', () => copyText(upgradeCmd, '已复制升级命令。'))
+      );
+      info.appendChild(upgradeBar);
+    }
 
     if (device.policy) {
       const p = device.policy;
@@ -1595,6 +1663,7 @@ async function refresh() {
   refreshing = true;
   try {
     const overview = await api('overview');
+    gatewayVersion = typeof overview.gatewayVersion === 'string' ? overview.gatewayVersion : null;
     devices = overview.devices;
     renderDevices();
     if (pendingOnlineDeviceName) {

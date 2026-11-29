@@ -267,8 +267,17 @@ test('Installer serves /install.sh, /install.ps1, /install/remote-windows.cmd an
     const cmdNoShortcut = await cmdNoShortcutRes.text();
     assert.equal(cmdNoShortcut.includes('set "RCM_SCRIPT_URL=https://mcp.example.com/install.ps1"'), true);
 
+    const versionRes = await fetch(localBase + '/install/version');
+    assert.equal(versionRes.status, 200);
+    assert.equal(versionRes.headers.get('cache-control'), 'no-store');
+    const versionJson = await versionRes.json();
+    assert.match(versionJson.version, /^\d+\.\d+\.\d+/);
+    assert.equal(versionJson.tgzUrl, 'https://mcp.example.com/install/agent.tgz');
+    assert.equal(typeof versionJson.bundled, 'boolean');
+
     const tgzRes = await fetch(localBase + '/install/agent.tgz', { redirect: 'manual' });
     assert.ok(tgzRes.status === 200 || tgzRes.status === 302);
+    assert.equal(tgzRes.headers.get('x-remote-command-version'), versionJson.version);
   } finally {
     await new Promise(resolve => server.close(resolve));
   }
