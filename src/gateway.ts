@@ -2,21 +2,25 @@ import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync }
 import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
-import { setTimeout as delay } from 'node:timers/promises';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema, ListResourcesRequestSchema, ReadResourceRequestSchema, ListResourceTemplatesRequestSchema, type Tool } from '@modelcontextprotocol/sdk/types.js';
-import { readJson, json, bearer, HttpError } from './http.js';
+import { readJson, json, bearer, HttpError, ClientAbortedError } from './http.js';
 import { buildCallReviewPreview, renderCallReviewHtml } from './call-review.js';
 import { Installer } from './installer.js';
 import { RotatingLogger } from './logger.js';
 import { OAuth } from './oauth.js';
 import { GoogleAuth } from './google-auth.js';
 import { RateLimiter, ipDigest } from './rate-limit.js';
-import { Store } from './store.js';
+import { Store, evaluateMonthlySoftQuota } from './store.js';
+import { SyncHub } from './sync-hub.js';
 import { Dashboard } from './dashboard.js';
 import { DeviceFlow } from './device-flow.js';
-import { dcCapability, endpoint, uuid, sync, errorText, terminal, catalog, projectVersion, secret } from './protocol.js';
+import {
+  dcCapability, endpoint, uuid, sync, errorText, terminal, catalog, projectVersion, secret,
+  defaultLongPollMs, maxLongPollMs, defaultSyncWaitMs, maxSyncWaitMs,
+  maxUserActive, maxUserWaiting, defaultTaskLeaseMs, maxTaskLifetimeMs
+} from './protocol.js';
 
 const env = process.env;
 function runtimeSecret(value: string | undefined, file: string | undefined, persistentFile: string) {
@@ -51,9 +55,34 @@ function retention(value: string | undefined, fallback: number, max: number) {
   if (!Number.isSafeInteger(days) || days < 1 || days > max) throw new Error('Invalid retention in days.');
   return days;
 }
+function optionalPositiveInt(value: string | undefined, max: number, name: string): number | null {
+  if (value === undefined || value.trim() === '' || value.trim() === '0') return null;
+  const n = Number(value);
+  if (!Number.isSafeInteger(n) || n < 1 || n > max) throw new Error(`Invalid ${name}.`);
+  return n;
+}
+function resultTtl(value: string | undefined, fallback: number, max: number): number {
+  if (value === undefined || value.trim() === '') return fallback;
+  const minutes = Number(value);
+  if (!Number.isSafeInteger(minutes) || minutes < 0 || minutes > max) throw new Error('Invalid RCM_RESULT_TTL_MINUTES.');
+  return minutes;
+}
+function boundedInt(value: string | undefined, fallback: number, min: number, max: number, name: string): number {
+  if (value === undefined || value.trim() === '') return fallback;
+  const n = Number(value);
+  if (!Number.isSafeInteger(n) || n < min || n > max) throw new Error(`Invalid ${name}.`);
+  return n;
+}
 const taskDays = retention(env.RCM_TASK_RETENTION_DAYS, 7, 365);
 const auditDays = retention(env.RCM_AUDIT_RETENTION_DAYS, 90, 3650);
 const dcrClientDays = retention(env.RCM_DCR_CLIENT_TTL_DAYS, 30, 3650);
+const resultTtlMinutes = resultTtl(env.RCM_RESULT_TTL_MINUTES, 30, 525600);
+const monthlySoftQuota = optionalPositiveInt(env.RCM_MONTHLY_SOFT_QUOTA, 10_000_000, 'RCM_MONTHLY_SOFT_QUOTA');
+const syncWaitMs = boundedInt(env.RCM_SYNC_WAIT_MS, defaultSyncWaitMs, 0, maxSyncWaitMs, 'RCM_SYNC_WAIT_MS');
+const longPollMs = boundedInt(env.RCM_LONG_POLL_MS, defaultLongPollMs, 0, maxLongPollMs, 'RCM_LONG_POLL_MS');
+const configuredMaxUserActive = boundedInt(env.RCM_MAX_USER_ACTIVE, maxUserActive, 1, 256, 'RCM_MAX_USER_ACTIVE');
+const configuredMaxUserWaiting = boundedInt(env.RCM_MAX_USER_WAITING, maxUserWaiting, 1, 2048, 'RCM_MAX_USER_WAITING');
+const taskLeaseMs = boundedInt(env.RCM_TASK_LEASE_MS, defaultTaskLeaseMs, 1000, maxTaskLifetimeMs, 'RCM_TASK_LEASE_MS');
 const origin = endpoint(env.PUBLIC_ORIGIN ?? '', env.ALLOW_INSECURE_LOOPBACK === '1').origin;
 const bindHost = env.BIND_HOST ?? '127.0.0.1';
 if (origin.startsWith('http:') && bindHost !== '127.0.0.1') throw new Error('Plaintext test Gateway must bind to 127.0.0.1.');
@@ -85,7 +114,19 @@ const clientSecret = env.OAUTH_CLIENT_ID
   ? runtimeSecret(env.OAUTH_CLIENT_SECRET, env.OAUTH_CLIENT_SECRET_FILE, join(stateDirectory, '.oauth_client_secret'))
   : undefined;
 const ownerKey = runtimeSecret(env.OWNER_KEY, env.OWNER_KEY_FILE, join(stateDirectory, '.owner_key'));
-const store = new Store(stateFile);
+const syncHub = new SyncHub();
+const store = new Store(stateFile, {
+  hooks: {
+    isDeviceConnected: (deviceId, boot) => syncHub.hasActiveWaiter(deviceId, boot),
+    onDeviceWake: deviceId => { syncHub.wakeDevice(deviceId, 'event'); },
+    onTaskEvent: taskId => { syncHub.notifyTask(taskId); }
+  },
+  limits: {
+    maxUserActive: configuredMaxUserActive,
+    maxUserWaiting: configuredMaxUserWaiting,
+    taskLeaseMs
+  }
+});
 if (store.userCount() === 0) {
   logger.info(
     adminGoogleEmails.size > 0
@@ -120,7 +161,7 @@ const oauth = new OAuth(store, {
   rateLimiter
 });
 const deviceFlow = new DeviceFlow(store, origin, rateLimiter);
-const dashboard = new Dashboard(store, { origin, googleEnabled: true, rateLimiter }, deviceFlow);
+const dashboard = new Dashboard(store, { origin, googleEnabled: true, rateLimiter, monthlySoftQuota, defaultResultTtlMinutes: resultTtlMinutes }, deviceFlow);
 const installer = new Installer(origin);
 const pinnedCatalog = catalog.parse(JSON.parse(readFileSync(new URL('../vendor/desktop-commander-full/catalog.json', import.meta.url), 'utf8')));
 const reviewUri = 'ui://remote-command/call-review.html';
@@ -161,12 +202,14 @@ function mcp(accessToken: string, userId?: string) {
     throw new Error('Choose a device using device_id or select_device after calling list_devices.');
   }
   async function waitForTask(id: string, signal: AbortSignal) {
-    for (let i = 0; i < 24; i++) {
-      const task = store.task(id, userId)!;
-      if (terminal.some(status => status === task.status)) return task;
-      await delay(200, undefined, { signal });
-    }
-    return store.task(id, userId)!;
+    const task = await syncHub.waitForTaskEvent(
+      id,
+      () => store.task(id, userId),
+      current => terminal.some(status => status === current.status) || current.status === 'awaiting_approval',
+      syncWaitMs,
+      signal
+    );
+    return task ?? store.task(id, userId)!;
   }
   const remoteControls: Tool[] = [
     { name: 'shutdown', description: 'Disconnect the selected remote Agent after local approval. Use only when asked to stop remote access. Restart locally to reconnect.',
@@ -210,10 +253,19 @@ function mcp(accessToken: string, userId?: string) {
     if (params.uri === reviewUri) return { contents: [{ uri: reviewUri, mimeType: reviewMime, text: reviewHtml }] };
     const device = selectedDevice();
     if (!store.catalog(device, userId).resources.some(resource => resource.uri === params.uri)) throw new Error('Unknown device resource.');
+    if (userId) {
+      const planQuota = store.getUserPlanStatus(userId);
+      if (planQuota?.exceeded) {
+        throw new Error(
+          `Monthly Free plan quota reached (${planQuota.used}/${planQuota.limit}). ` +
+          `Your paired devices remain connected; tool calls will resume on ${planQuota.resetAt} (UTC), or immediately after upgrading to Pro in /manage.`
+        );
+      }
+    }
     const submitted = store.submit(device, 'dc_resource', { uri: params.uri }, userId);
     const task = await waitForTask(submitted.id, signal);
-    if (task.status !== 'succeeded') throw new Error('Resource is not ready. Retry the resource request.');
-    return JSON.parse(JSON.parse(task.mcp_result!).content[0].text);
+    if (task.status !== 'succeeded' || !task.mcp_result) throw new Error('Resource is not ready. Retry the resource request.');
+    return JSON.parse(JSON.parse(task.mcp_result).content[0].text);
   });
   server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => {
     try {
@@ -233,6 +285,7 @@ function mcp(accessToken: string, userId?: string) {
       }
       if (params.name === 'who_am_i') {
         z.strictObject({}).parse(arg);
+        const planQuota = userId ? store.getUserPlanStatus(userId) : null;
         const user = userId ? store.findUserById(userId) : null;
         const activeDevices = store.devices(userId).filter(device => !device.revoked);
         const onlineDevices = activeDevices.filter(device => device.online);
@@ -243,6 +296,8 @@ function mcp(accessToken: string, userId?: string) {
         const activeTasks = Object.entries(taskCounts)
           .filter(([status]) => !terminal.some(value => value === status))
           .reduce((sum, [, count]) => sum + count, 0);
+        const monthlyCalls = store.monthlyCalls(userId);
+        const softQuota = evaluateMonthlySoftQuota(monthlyCalls, monthlySoftQuota);
         return result({
           user: user?.email ?? user?.username ?? 'private-owner',
           displayName: user?.displayName ?? null,
@@ -250,6 +305,7 @@ function mcp(accessToken: string, userId?: string) {
           username: user?.username ?? null,
           role: user?.role ?? 'admin',
           plan: user?.plan ?? 'free',
+          planExpiresAt: planQuota?.planExpiresAt ?? null,
           authMethods: user ? store.userAuthMethods(user.id) : [],
           devices: {
             paired: activeDevices.length,
@@ -259,9 +315,12 @@ function mcp(accessToken: string, userId?: string) {
           },
           usage: {
             retainedCalls: store.totalCalls(userId),
-            monthlyCalls: store.monthlyCalls(userId),
+            monthlyCalls,
+            billableMonthlyCalls: planQuota?.used ?? 0,
             activeTasks,
-            callQuota: user?.plan === 'pro' ? null : (user?.customMonthlyQuota ?? 10000)
+            callQuota: planQuota ? planQuota.limit : (user?.plan === 'pro' ? null : (user?.customMonthlyQuota ?? 10000)),
+            planQuota,
+            softQuota
           },
           version: projectVersion
         });
@@ -280,6 +339,13 @@ function mcp(accessToken: string, userId?: string) {
         const { call_id } = callIdArg.parse(arg);
         const task = store.task(call_id, userId);
         if (!task) throw new Error('Unknown or expired call.');
+        if (task.payload_purged) {
+          return result({
+            ...store.view(task),
+            call_id,
+            notice: 'The tool output payload was automatically purged under the short-lived relay retention policy; only task metadata is retained.'
+          });
+        }
         if (task.mcp_result) return JSON.parse(task.mcp_result);
         return result({ ...store.view(task), call_id });
       }
@@ -289,14 +355,33 @@ function mcp(accessToken: string, userId?: string) {
       }
       const coreTool = currentCatalog(undefined, userId).tools.find(tool => tool.name === params.name);
       if (coreTool) {
+        if (userId) {
+          const planQuota = store.getUserPlanStatus(userId);
+          if (planQuota?.exceeded) {
+            throw new Error(
+              `Monthly Free plan quota reached (${planQuota.used}/${planQuota.limit}). ` +
+              `Your paired devices remain connected; tool calls will resume on ${planQuota.resetAt} (UTC), or immediately after upgrading to Pro in /manage.`
+            );
+          }
+        }
         const id = selectedDevice(requestedDevice(arg));
         const { device_id, ...input } = arg;
         if (!store.catalog(id, userId).tools.some(tool => tool.name === params.name)) throw new Error('The selected device does not expose this tool.');
         const submitted = store.submit(id, 'dc_call', { tool: params.name, arguments: input }, userId);
         const task = await waitForTask(submitted.id, signal);
-        if (task.mcp_result) return JSON.parse(task.mcp_result);
+        const postQuota = userId ? store.getUserPlanStatus(userId) : null;
+        const quotaNotice = postQuota && (postQuota.warning || postQuota.exceeded) && postQuota.limit !== null
+          ? `[Quota Notice] Monthly Free plan usage: ${postQuota.used}/${postQuota.limit} (${postQuota.percent}%). Resets on ${postQuota.resetAt} (UTC). Upgrade to Pro in /manage for unlimited calls.`
+          : undefined;
+        if (task.mcp_result) {
+          const parsed = JSON.parse(task.mcp_result);
+          if (quotaNotice && Array.isArray(parsed.content)) {
+            return { ...parsed, content: [...parsed.content, { type: 'text' as const, text: quotaNotice }] };
+          }
+          return parsed;
+        }
         if (!terminal.some(status => status === task.status)) store.markBackground(submitted.id);
-        return result({ ...store.view(task), call_id: submitted.id });
+        return result({ ...store.view(task), call_id: submitted.id, ...(quotaNotice ? { quotaNotice } : {}) });
       }
       throw new Error('Unknown tool.');
     } catch (e) { return result({ error: errorText(e) }, true); }
@@ -305,7 +390,7 @@ function mcp(accessToken: string, userId?: string) {
 }
 const key = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 let draining = false;
-const server = createServer({ requestTimeout: 20000, headersTimeout: 10000 }, async (req, res) => {
+const server = createServer({ requestTimeout: 65000, headersTimeout: 10000 }, async (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   try {
     const url = new URL(req.url ?? '/', origin);
@@ -340,8 +425,49 @@ const server = createServer({ requestTimeout: 20000, headersTimeout: 10000 }, as
       const token = bearer(req), dev = token && store.deviceByToken(token);
       if (!dev) return json(res, 401, { error: 'Device is not authorized.' });
       const p = sync.parse(await readJson(req));
-      const reply = store.sync(dev.id, p.boot, p.platform, p.updates, p.catalog, p.ready);
-      return reply ? json(res, 200, reply) : json(res, 409, { error: 'Agent instance was replaced or revoked.' });
+      const initialReply = store.sync(dev.id, p.boot, p.platform, p.updates, p.catalog, p.ready, p.policy, p.agentVersion);
+      if (!initialReply) return json(res, 409, { error: 'Agent instance was replaced or revoked.' });
+
+      const effectiveWaitMs = Math.min(p.waitMs ?? 0, longPollMs);
+      const hasImmediatePayload =
+        p.ready === false ||
+        p.updates.length > 0 ||
+        Boolean(p.catalog) ||
+        Boolean(p.policy) ||
+        initialReply.jobs.length > 0 ||
+        initialReply.cancel.length > 0 ||
+        initialReply.ack.length > 0;
+      if (effectiveWaitMs <= 0 || draining || hasImmediatePayload) {
+        return json(res, 200, initialReply);
+      }
+
+      req.socket?.setKeepAlive(true, 10_000);
+      const waitAbort = new AbortController();
+      const onClose = () => {
+        if (!res.writableEnded) waitAbort.abort();
+      };
+      res.once('close', onClose);
+      try {
+        const reason = await syncHub.waitForDevice(dev.id, p.boot, true, effectiveWaitMs, waitAbort.signal);
+        if (res.writableEnded || res.destroyed || waitAbort.signal.aborted) return;
+        if (reason === 'shutdown' || draining) return json(res, 200, initialReply);
+        if (reason === 'superseded') {
+          return json(res, 200, {
+            jobs: [],
+            cancel: [],
+            ack: [],
+            approvalMode: initialReply.approvalMode,
+            gatewayVersion: projectVersion,
+            ...(initialReply.deviceName ? { deviceName: initialReply.deviceName } : {}),
+            ...(initialReply.capabilities ? { capabilities: initialReply.capabilities } : {})
+          });
+        }
+        if (!store.deviceByToken(token)) return json(res, 401, { error: 'Device is not authorized.' });
+        const fresh = store.sync(dev.id, p.boot, p.platform, [], undefined, true, undefined, p.agentVersion);
+        return fresh ? json(res, 200, fresh) : json(res, 409, { error: 'Agent instance was replaced or revoked.' });
+      } finally {
+        res.off('close', onClose);
+      }
     }
     if (url.pathname === '/mcp') {
       const auth = oauth.authenticateAccess(req);
@@ -357,6 +483,10 @@ const server = createServer({ requestTimeout: 20000, headersTimeout: 10000 }, as
     }
     json(res, 404, { error: 'Not found.' });
   } catch (e) {
+    if (e instanceof ClientAbortedError || (req.destroyed && !req.complete) || res.destroyed) {
+      if (!res.writableEnded && !res.destroyed) res.end();
+      return;
+    }
     if (res.headersSent) { res.end(); return; }
     if (e instanceof HttpError) return json(res, e.status, { error: e.message });
     if (e instanceof z.ZodError) return json(res, 400, { error: 'Malformed request.' });
@@ -364,9 +494,9 @@ const server = createServer({ requestTimeout: 20000, headersTimeout: 10000 }, as
     return json(res, 500, { error: 'Internal server error.' });
   }
 });
-store.maintain(taskDays, auditDays, dcrClientDays);
+store.maintain(taskDays, auditDays, dcrClientDays, 210, store.getResultTtlMinutes(resultTtlMinutes));
 const cleanup = setInterval(() => {
-  try { store.maintain(taskDays, auditDays, dcrClientDays); } catch { logger.error('Gateway database maintenance failed.', true); }
+  try { store.maintain(taskDays, auditDays, dcrClientDays, 210, store.getResultTtlMinutes(resultTtlMinutes)); } catch { logger.error('Gateway database maintenance failed.', true); }
 }, 30000);
 cleanup.unref();
 server.listen(Number(env.PORT ?? 8787), bindHost, () => {
@@ -375,8 +505,9 @@ server.listen(Number(env.PORT ?? 8787), bindHost, () => {
 function shutdown() {
   if (draining) return;
   draining = true;
+  syncHub.wakeAll('shutdown');
   clearInterval(cleanup);
-  store.maintain(taskDays, auditDays, dcrClientDays);
+  store.maintain(taskDays, auditDays, dcrClientDays, 210, store.getResultTtlMinutes(resultTtlMinutes));
   const force = setTimeout(() => server.closeAllConnections(), 20000);
   force.unref();
   server.close(() => { clearTimeout(force); store.db.close(); });

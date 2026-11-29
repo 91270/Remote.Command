@@ -73,7 +73,7 @@ docker compose logs --tail 50 gateway
 1. Copy [remote-command.conf](../deploy/nginx/remote-command.conf) into your enabled Nginx site directory (e.g. `/etc/nginx/conf.d/remote-command.conf`) and update `server_name`, `ssl_certificate`, and `ssl_certificate_key` for your domain.
 2. Key settings preserved in the template:
    - `client_max_body_size 40m;`: matches the Gateway's 40 MiB sync body limit.
-   - `proxy_buffering off;` and `proxy_cache off;`: prevents buffering MCP streaming responses.
+   - `proxy_buffering off;`, `proxy_cache off;`, `proxy_read_timeout 65s;`: prevents buffering MCP streaming responses and keeps 25s `/device/sync` HTTP Long Polling connections from timing out prematurely.
    - Forwards `Host`, `X-Forwarded-Proto`, `X-Forwarded-For`, and `X-Real-IP`.
 3. **Control panels (e.g. aaPanel / BT Panel)**: If a generic `location ~ \.well-known` static rule exists, it will intercept OAuth discovery requests with 404. Add a priority prefix block before it:
 
@@ -158,6 +158,25 @@ You can also trigger the **CI & Release** GitHub Actions workflow manually with 
 
 ## 5. Agent Installation & Background Service
 
+### One-Step Install with Background Persistence (Recommended)
+
+When onboarding a device via the Gateway installer scripts or CLI, pass `--install-service` (or `?service=1` for Windows PowerShell) to automatically pair, register, and start the user-level background service and print copy-ready lifecycle commands:
+
+```sh
+# macOS / Linux
+curl -fsSL https://mcp.example.com/install.sh | bash -s -- --install-service
+
+# Or directly via an installed CLI
+remote-command remote --gateway https://mcp.example.com --install-service
+```
+
+```powershell
+# Windows: Download and double-click /install/remote-windows.cmd?service=1 from the dashboard (auto-creates a Desktop shortcut), or run PowerShell:
+irm 'https://mcp.example.com/install.ps1?service=1' | iex
+```
+
+### Manual Tarball Install & Service Registration
+
 Extract the Agent package into a stable user-owned directory, install production dependencies, pair interactively, and register it as a user-level background service:
 
 ### macOS / Linux
@@ -195,7 +214,7 @@ Extract with `tar.exe` into a fixed directory, run `npm ci --omit=dev --ignore-s
 
 ## 6. Online Backup & Restore Drills
 
-Backups contain users, paired devices, tool outputs, and audit logs. Restrict access to administrators only and keep encrypted off-site copies alongside `.env`, `data/.owner_key`, `compose.yaml`, and Nginx configs.
+Backups contain users, paired devices, audit history, and any recent unpurged tool outputs. By default, the Gateway automatically purges completed task payloads (`args` / `output` / `mcp_result`) after **30 minutes** (`RCM_RESULT_TTL_MINUTES`), minimizing sensitive payload exposure inside snapshots. Restrict backup access to administrators only and keep encrypted off-site copies alongside `.env`, `data/.owner_key`, `compose.yaml`, and Nginx configs.
 
 ### Online Backup & Verification
 
@@ -239,7 +258,11 @@ docker compose up -d --wait gateway
 | **Health** | `/healthz` (liveness) and `/readyz` (SQLite readiness) return `200`. |
 | **HTTPS & OAuth** | Verify valid TLS certificates, `/.well-known/oauth-protected-resource/mcp` points to your HTTPS origin, and `/auth/google/start` redirects cleanly to Google. |
 | **Logs & Disk** | Run `docker compose logs --tail 100 gateway` to monitor rate-limit or upstream OIDC errors; check Nginx logs and backup disk capacity. |
-| **Retention** | Completed tasks default to **7 days** (`RCM_TASK_RETENTION_DAYS`), audit logs to **90 days** (`RCM_AUDIT_RETENTION_DAYS`), and DCR clients to **30 days** (`RCM_DCR_CLIENT_TTL_DAYS`). |
+| **Retention** | Completed task payloads (`args` / `output` / `mcp_result`) default to **30 minutes** (`RCM_RESULT_TTL_MINUTES`, set `0` to disable early purge) while task metadata stays **7 days** (`RCM_TASK_RETENTION_DAYS`); desensitized usage metadata (`usage_events`, excluding arguments and outputs) is retained for **210 days** to power 6-month trends, audit logs default to **90 days** (`RCM_AUDIT_RETENTION_DAYS`), and DCR clients to **30 days** (`RCM_DCR_CLIENT_TTL_DAYS`). |
+| **Long Polling & Backpressure** | `/device/sync` uses backward-compatible **HTTP Long Polling** (`RCM_LONG_POLL_MS=25000`), Gateway sync wait defaults to **15s** (`RCM_SYNC_WAIT_MS=15000`), and task leases default to **6 minutes** with automatic Agent renewal (`RCM_TASK_LEASE_MS=360000`). Per-user concurrency and queue caps default to `RCM_MAX_USER_ACTIVE=8` and `RCM_MAX_USER_WAITING=128` (ensure reverse proxies set `proxy_read_timeout 65s;`). |
+| **Monthly Soft Quota Alert** | Optional `RCM_MONTHLY_SOFT_QUOTA` (positive integer; unset or `0` disables). When monthly usage reaches **80%**, both `/manage` and `who_am_i` emit a non-blocking soft alert without interrupting self-hosted calls. |
+| **Free / Pro Plans & Redeem Codes** | Regular users start on **Free (10,000 billable device calls/month, resetting at 00:00 UTC on the 1st)**. Completed device tool/resource executions count as 1 call; control tools and timeouts/cancellations/denials do not count. At 80% a notice is appended; at 100% new device calls are paused while devices remain paired and `who_am_i` / `list_devices` remain available. Users can redeem **Pro codes** (`monthly`/`quarterly`/`yearly`/`lifetime`) in `/manage` → **Plan & billing**, with automatic downgrade to Free upon expiry. |
+| **Admin Console Governance** | Accounts with `role = admin` gain an **Admin Console** section in `/manage` (Overview, Users & Plans, Invites & Redeem Codes, Fleet & Audit, System Policy) to enable/disable users, force sign-outs, override plans/quotas, batch-issue or revoke registration invites and Pro redeem codes, perform cross-tenant emergency device revocations, and update live policies (`registration_mode`, `free_monthly_quota`, `result_ttl_minutes`). All `/manage/api/admin/*` endpoints enforce `403 Forbidden` for regular users. |
 | **Emergency Revoke & Diagnostics** | `/manage` supports revoking individual/all devices and OAuth sessions per user, plus disabling user accounts; Agents can export sanitized bundles with `remote --report`. |
 
 Production sign-off should cover: public TLS certificates, Google OIDC admin + invited user login, real ChatGPT MCP connection, one read call, one local-approval call, one background task query, and a backup/restore drill. See [verification.md](verification.md) for recorded verification results.

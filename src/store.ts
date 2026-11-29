@@ -1,30 +1,191 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { randomUUID } from 'node:crypto';
-import { hash, secret, offlineMs, maxActive, maxWaiting, terminal, capability, names, approvalModes, type ApprovalMode, type Op, type Update, type Capability, type Catalog } from './protocol.js';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { hash, secret, offlineMs, maxActive, maxWaiting, maxUserActive, maxUserWaiting, defaultTaskLeaseMs, maxTaskLifetimeMs, terminal, capability, capabilities, names, approvalModes, devicePolicy, projectVersion, type ApprovalMode, type Op, type Update, type Capability, type Catalog, type DevicePolicy } from './protocol.js';
 
 const day = 86400000;
-const dispatchMs = 16 * 60_000;
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 4;
+export const DEFAULT_FREE_MONTHLY_QUOTA = 10000;
+export const redeemTiers = ['monthly', 'quarterly', 'yearly', 'lifetime'] as const;
+export type RedeemTier = (typeof redeemTiers)[number];
+const tierDurationDays: Record<RedeemTier, number | null> = {
+  monthly: 30,
+  quarterly: 90,
+  yearly: 365,
+  lifetime: null
+};
+const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+function utcMonthKey(now = Date.now()): string {
+  const d = new Date(now);
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+function generateProCode(): string {
+  const bytes = randomBytes(15);
+  let chars = '';
+  for (let i = 0; i < 15; i++) chars += CODE_ALPHABET[bytes[i]! & 31]!;
+  return `PRO-${chars.slice(0, 5)}-${chars.slice(5, 10)}-${chars.slice(10, 15)}`;
+}
 const liveSql = "('dispatched','awaiting_approval','running')";
 const outstandingSql = "('queued','dispatched','awaiting_approval','running')";
 const doneSql = "('succeeded','failed','denied','cancelled','timed_out','interrupted')";
+const failedSql = "('failed','timed_out','interrupted')";
+const deniedOrCancelledSql = "('denied','cancelled')";
 const operationPlaceholders = names.map(() => '?').join(',');
 const normalizeApprovalMode = (raw: unknown): ApprovalMode =>
   typeof raw === 'string' && approvalModes.some(m => m === raw) ? (raw as ApprovalMode) : 'client';
+function parseDeviceCaps(raw: unknown): Capability[] | undefined {
+  if (typeof raw !== 'string') return undefined;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed) || parsed.length === 0 || parsed.length > 3) return undefined;
+    return parsed.every(item => typeof item === 'string' && capabilities.some(c => c === item))
+      ? (parsed as Capability[])
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+export type DevicePolicySummary = DevicePolicy & { updatedAt: string | null };
+function parseDevicePolicy(raw: unknown): DevicePolicy | null {
+  if (typeof raw !== 'string' || !raw) return null;
+  try {
+    const parsed = devicePolicy.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
 
 type DeviceRow = {
   id: string; user_id: string | null; name: string; credential: string; caps: string;
   approval_mode?: string | null;
+  policy?: string | null;
+  policy_updated_at?: number | null;
+  agent_version?: string | null;
   boot: string | null; seen: number | null; last_seen: number | null; platform: string | null; revoked: number;
 };
 type TaskRow = {
   id: string; user_id: string | null; device: string; op: Op; args: string; status: string; boot: string | null;
   created: number; changed: number; deadline: number; cancel: number; output: string | null; seq: number;
-  mcp_result: string | null; tool_name: string | null;
+  mcp_result: string | null; tool_name: string | null; duration_ms?: number | null;
+  payload_purged?: number | null; payload_purged_at?: number | null;
 };
+export type MonthlySoftQuotaStatus = {
+  limit: number;
+  used: number;
+  percent: number;
+  warningThresholdPercent: 80;
+  status: 'ok' | 'warning' | 'exceeded';
+  warning: boolean;
+  blocking: false;
+  resetAt: string;
+  message?: string;
+};
+export type UsageAnalytics = {
+  summary: {
+    monthCalls: number;
+    last30dCalls: number;
+    dailyAverageMonth: number;
+    terminalCalls30d: number;
+    succeededCalls30d: number;
+    failedCalls30d: number;
+    deniedOrCancelledCalls30d: number;
+    successRate30d: number | null;
+    avgDurationMs30d: number | null;
+    activeTasks: number;
+    resetAt: string;
+  };
+  monthlyTrend: { month: string; label: string; calls: number; succeeded: number; failed: number }[];
+  dailyTrend: { date: string; label: string; calls: number; succeeded: number; failed: number }[];
+  topTools: { toolName: string; calls: number; succeeded: number; failed: number; successRate: number | null; avgDurationMs: number | null }[];
+  deviceDistribution: {
+    deviceId: string;
+    deviceName: string | null;
+    revoked: boolean;
+    deleted: boolean;
+    calls: number;
+    succeeded: number;
+    failed: number;
+    successRate: number | null;
+    avgDurationMs: number | null;
+    sharePercent: number;
+  }[];
+  statusBreakdown30d: Record<string, number>;
+  generatedAt: string;
+};
+export type PlanQuotaStatus = {
+  plan: 'free' | 'pro';
+  planExpiresAt: string | null;
+  month: string;
+  used: number;
+  limit: number | null;
+  remaining: number | null;
+  percent: number;
+  status: 'unlimited' | 'ok' | 'warning' | 'exceeded';
+  warning: boolean;
+  exceeded: boolean;
+  resetAt: string;
+};
+export type RedeemHistoryRecord = {
+  id: number;
+  codePrefix: string;
+  tier: RedeemTier;
+  durationDays: number | null;
+  previousPlan: 'free' | 'pro';
+  newPlan: 'free' | 'pro';
+  newExpiresAt: string | null;
+  redeemedAt: string;
+};
+export type RedeemResult =
+  | { status: 'ok'; tier: RedeemTier; durationDays: number | null; planQuota: PlanQuotaStatus }
+  | { status: 'invalid' | 'revoked' | 'expired' | 'exhausted' | 'already_redeemed' | 'already_lifetime' | 'user_not_found' };
+
+export function evaluateMonthlySoftQuota(
+  monthlyCalls: number,
+  limit: number | null | undefined,
+  now = Date.now()
+): MonthlySoftQuotaStatus | null {
+  if (limit === null || limit === undefined || !Number.isSafeInteger(limit) || limit <= 0) return null;
+  const d = new Date(now);
+  const resetAt = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1)).toISOString();
+  const used = Math.max(0, Math.floor(monthlyCalls));
+  const percent = Math.round((used / limit) * 100);
+  const warning = used / limit >= 0.8;
+  const status: MonthlySoftQuotaStatus['status'] = used >= limit ? 'exceeded' : warning ? 'warning' : 'ok';
+  const message = status === 'exceeded'
+    ? `Monthly call usage (${used}/${limit}, ${percent}%) reached the configured soft quota. Self-hosted calls are not blocked; resets at ${resetAt}.`
+    : status === 'warning'
+      ? `Monthly call usage (${used}/${limit}, ${percent}%) reached the 80% soft quota warning threshold. Self-hosted calls are not blocked; resets at ${resetAt}.`
+      : undefined;
+  return {
+    limit,
+    used,
+    percent,
+    warningThresholdPercent: 80,
+    status,
+    warning,
+    blocking: false,
+    resetAt,
+    ...(message ? { message } : {})
+  };
+}
 export type RegistrationMode = 'invite_only' | 'open' | 'closed';
+export type StoreHooks = {
+  isDeviceConnected?: (deviceId: string, boot?: string | null) => boolean;
+  onDeviceWake?: (deviceId: string) => void;
+  onTaskEvent?: (taskId: string) => void;
+};
+export type StoreLimits = {
+  maxUserActive?: number;
+  maxUserWaiting?: number;
+  taskLeaseMs?: number;
+  maxTaskLifetimeMs?: number;
+};
+export type StoreOptions = {
+  hooks?: StoreHooks;
+  limits?: StoreLimits;
+};
 export type UserRecord = {
   id: string;
   username: string | null;
@@ -77,19 +238,29 @@ function mapUser(row: Record<string, unknown>): UserRecord {
 
 export class Store {
   readonly db: DatabaseSync;
-  private readonly liveSeen = new Map<string, { seen: number; boot: string; platform: string; dirty: boolean }>();
+  private readonly liveSeen = new Map<string, { seen: number; boot: string; platform: string; agentVersion: string | null; dirty: boolean }>();
   private readonly liveOAuthActivity = new Map<string, { at: number; flushedAt: number; digest?: string }>();
+  private readonly hooks: StoreHooks;
+  private readonly maxUserActive: number;
+  private readonly maxUserWaiting: number;
+  private readonly taskLeaseMs: number;
+  private readonly maxTaskLifetimeMs: number;
 
   private oauthActivityKey(userId: string, clientId: string): string {
     return `${userId}\0${clientId}`;
   }
 
-  constructor(file: string) {
+  constructor(file: string, options?: StoreOptions) {
+    this.hooks = options?.hooks ?? {};
+    this.maxUserActive = Math.max(1, options?.limits?.maxUserActive ?? maxUserActive);
+    this.maxUserWaiting = Math.max(1, options?.limits?.maxUserWaiting ?? maxUserWaiting);
+    this.taskLeaseMs = Math.max(1000, options?.limits?.taskLeaseMs ?? defaultTaskLeaseMs);
+    this.maxTaskLifetimeMs = Math.max(this.taskLeaseMs, options?.limits?.maxTaskLifetimeMs ?? maxTaskLifetimeMs);
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(file);
     this.db.exec(`PRAGMA trusted_schema = OFF; PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;
       CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, user_id TEXT, name TEXT NOT NULL, credential TEXT UNIQUE NOT NULL,
-        caps TEXT NOT NULL, approval_mode TEXT NOT NULL DEFAULT 'client', boot TEXT, seen INTEGER, last_seen INTEGER, platform TEXT, revoked INTEGER NOT NULL DEFAULT 0);
+        caps TEXT NOT NULL, approval_mode TEXT NOT NULL DEFAULT 'client', policy TEXT, policy_updated_at INTEGER, agent_version TEXT, boot TEXT, seen INTEGER, last_seen INTEGER, platform TEXT, revoked INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS retired_boots (device TEXT NOT NULL, boot TEXT NOT NULL, PRIMARY KEY(device, boot));
       CREATE TABLE IF NOT EXISTS invites (digest TEXT PRIMARY KEY, user_id TEXT, name TEXT NOT NULL, caps TEXT NOT NULL, approval_mode TEXT NOT NULL DEFAULT 'client', expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, user_id TEXT, device TEXT NOT NULL, op TEXT NOT NULL, args TEXT NOT NULL,
@@ -115,7 +286,21 @@ export class Store {
       CREATE TABLE IF NOT EXISTS system_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS registration_invites (code_hash TEXT PRIMARY KEY, code_prefix TEXT NOT NULL, note TEXT,
         max_uses INTEGER NOT NULL DEFAULT 1, used_count INTEGER NOT NULL DEFAULT 0, expires_at INTEGER,
-        created_by TEXT NOT NULL, created_at INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);`);
+        created_by TEXT NOT NULL, created_at INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS usage_events (task_id TEXT PRIMARY KEY, user_id TEXT, device_id TEXT NOT NULL,
+        tool_name TEXT NOT NULL, op TEXT NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL,
+        finished_at INTEGER, duration_ms INTEGER);
+      CREATE TABLE IF NOT EXISTS usage_monthly (user_id TEXT NOT NULL, month TEXT NOT NULL,
+        billable_calls INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL,
+        PRIMARY KEY(user_id, month));
+      CREATE TABLE IF NOT EXISTS redeem_codes (code_hash TEXT PRIMARY KEY, code_prefix TEXT NOT NULL,
+        plan TEXT NOT NULL DEFAULT 'pro', tier TEXT NOT NULL, duration_days INTEGER, note TEXT,
+        max_uses INTEGER NOT NULL DEFAULT 1, used_count INTEGER NOT NULL DEFAULT 0, expires_at INTEGER,
+        revoked INTEGER NOT NULL DEFAULT 0, created_by TEXT, created_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS redeem_redemptions (id INTEGER PRIMARY KEY, code_hash TEXT NOT NULL,
+        code_prefix TEXT NOT NULL, user_id TEXT NOT NULL, tier TEXT NOT NULL, duration_days INTEGER,
+        previous_plan TEXT NOT NULL, new_plan TEXT NOT NULL, new_expires_at INTEGER, redeemed_at INTEGER NOT NULL,
+        UNIQUE(code_hash, user_id));`);
     this.migrate();
   }
 
@@ -137,12 +322,18 @@ export class Store {
       this.ensureColumn('tasks', 'tool_name', 'TEXT');
       this.ensureColumn('tasks', 'background', 'INTEGER NOT NULL DEFAULT 0');
       this.ensureColumn('tasks', 'user_id', 'TEXT');
+      this.ensureColumn('tasks', 'duration_ms', 'INTEGER');
+      this.ensureColumn('tasks', 'payload_purged', 'INTEGER NOT NULL DEFAULT 0');
+      this.ensureColumn('tasks', 'payload_purged_at', 'INTEGER');
 
       if (this.ensureColumn('devices', 'last_seen', 'INTEGER')) {
         this.db.exec('UPDATE devices SET last_seen=seen WHERE seen>0');
       }
       this.ensureColumn('devices', 'user_id', 'TEXT');
       this.ensureColumn('devices', 'approval_mode', "TEXT NOT NULL DEFAULT 'client'");
+      this.ensureColumn('devices', 'policy', 'TEXT');
+      this.ensureColumn('devices', 'policy_updated_at', 'INTEGER');
+      this.ensureColumn('devices', 'agent_version', 'TEXT');
       this.ensureColumn('invites', 'user_id', 'TEXT');
       this.ensureColumn('invites', 'approval_mode', "TEXT NOT NULL DEFAULT 'client'");
       this.ensureColumn('audit', 'user_id', 'TEXT');
@@ -159,7 +350,12 @@ export class Store {
       this.db.exec(`
         CREATE INDEX IF NOT EXISTS devices_user ON devices(user_id, revoked);
         CREATE INDEX IF NOT EXISTS tasks_user ON tasks(user_id, created DESC);
+        CREATE INDEX IF NOT EXISTS tasks_user_status ON tasks(user_id, status);
+        CREATE INDEX IF NOT EXISTS tasks_payload_purge ON tasks(payload_purged, status, changed);
         CREATE INDEX IF NOT EXISTS audit_user ON audit(user_id, id DESC);
+        CREATE INDEX IF NOT EXISTS usage_events_user_created ON usage_events(user_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS usage_events_created ON usage_events(created_at);
+        CREATE INDEX IF NOT EXISTS redeem_redemptions_user ON redeem_redemptions(user_id, redeemed_at DESC);
       `);
 
       if (!this.db.prepare("SELECT 1 FROM counters WHERE name='calls'").get()) {
@@ -169,7 +365,7 @@ export class Store {
         this.db.prepare("INSERT INTO system_settings(key,value,updated_at) VALUES('registration_mode','invite_only',?)").run(Date.now());
       }
 
-      if (currentVersion < SCHEMA_VERSION) {
+      if (currentVersion < 1) {
         const existingAdmin = this.db.prepare("SELECT id FROM users WHERE role='admin' ORDER BY created_at ASC LIMIT 1").get() as { id: string } | undefined;
         if (existingAdmin?.id) {
           this.db.prepare('UPDATE devices SET user_id=? WHERE user_id IS NULL').run(existingAdmin.id);
@@ -179,6 +375,32 @@ export class Store {
         }
         // Clear legacy auth sessions/tokens that have no userId bound
         this.db.exec("DELETE FROM auth WHERE kind IN ('dashboard','code','access','refresh') AND json_extract(data,'$.userId') IS NULL");
+      }
+
+      if (currentVersion < 2) {
+        this.db.exec(`
+          UPDATE tasks SET duration_ms = MAX(0, changed - created)
+          WHERE status IN ${doneSql} AND duration_ms IS NULL;
+          INSERT OR IGNORE INTO usage_events(task_id, user_id, device_id, tool_name, op, status, created_at, finished_at, duration_ms)
+          SELECT id, user_id, device, COALESCE(tool_name, op), op, status, created,
+            CASE WHEN status IN ${doneSql} THEN changed ELSE NULL END,
+            CASE WHEN status IN ${doneSql} THEN COALESCE(duration_ms, MAX(0, changed - created)) ELSE NULL END
+          FROM tasks;
+        `);
+      }
+
+      if (currentVersion < 4) {
+        this.db.exec(`
+          INSERT OR IGNORE INTO usage_monthly(user_id, month, billable_calls, updated_at)
+          SELECT user_id, strftime('%Y-%m', created_at / 1000.0, 'unixepoch') AS month,
+            COUNT(*) AS billable_calls, MAX(COALESCE(finished_at, created_at)) AS updated_at
+          FROM usage_events
+          WHERE user_id IS NOT NULL AND op IN ('dc_call','dc_resource') AND status IN ('succeeded','failed')
+          GROUP BY user_id, month;
+        `);
+      }
+
+      if (currentVersion < SCHEMA_VERSION) {
         this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
       }
     });
@@ -199,6 +421,30 @@ export class Store {
   private deviceLastSeen(id: string, dbLastSeen: number | null): number {
     const mem = this.liveSeen.get(id);
     return Math.max(Number(dbLastSeen ?? 0), mem?.seen ?? 0);
+  }
+
+  private isDeviceOnline(id: string, revoked: number, seen: number, boot: string | null, now = Date.now()): boolean {
+    if (revoked) return false;
+    if (seen > 0 && now - seen < offlineMs) return true;
+    return Boolean(this.hooks.isDeviceConnected?.(id, boot));
+  }
+
+  private emitTaskEvents(taskIds: Iterable<string>) {
+    for (const id of taskIds) this.hooks.onTaskEvent?.(id);
+  }
+
+  private wakeQueuedDevicesForUsers(userIds: Iterable<string>, excludeDevice?: string, now = Date.now()) {
+    if (!this.hooks.onDeviceWake) return;
+    const seenUsers = new Set<string>();
+    for (const userId of userIds) {
+      if (!userId || seenUsers.has(userId)) continue;
+      seenUsers.add(userId);
+      const rows = this.db.prepare("SELECT DISTINCT device FROM tasks WHERE user_id=? AND status='queued' AND deadline>?").all(userId, now) as { device: string }[];
+      for (const row of rows) {
+        const deviceId = String(row.device);
+        if (deviceId !== excludeDevice) this.hooks.onDeviceWake(deviceId);
+      }
+    }
   }
 
   tx<T>(fn: () => T): T {
@@ -230,6 +476,287 @@ export class Store {
 
   setRegistrationMode(mode: RegistrationMode, actorUserId?: string): void {
     this.setSetting('registration_mode', mode, actorUserId);
+  }
+
+  getDefaultFreeMonthlyQuota(): number {
+    const raw = this.getSetting('free_monthly_quota');
+    const n = raw ? Number(raw) : NaN;
+    return Number.isSafeInteger(n) && n >= 1 ? n : DEFAULT_FREE_MONTHLY_QUOTA;
+  }
+
+  getResultTtlMinutes(fallback = 30): number {
+    const raw = this.getSetting('result_ttl_minutes');
+    if (raw === null || raw.trim() === '') return fallback;
+    const n = Number(raw);
+    return Number.isSafeInteger(n) && n >= 0 && n <= 525600 ? n : fallback;
+  }
+
+  getSystemPolicies(fallbackResultTtl = 30): {
+    registrationMode: RegistrationMode;
+    freeMonthlyQuota: number;
+    resultTtlMinutes: number;
+  } {
+    return {
+      registrationMode: this.getRegistrationMode(),
+      freeMonthlyQuota: this.getDefaultFreeMonthlyQuota(),
+      resultTtlMinutes: this.getResultTtlMinutes(fallbackResultTtl)
+    };
+  }
+
+  updateSystemPolicies(
+    input: { registrationMode?: RegistrationMode; freeMonthlyQuota?: number; resultTtlMinutes?: number },
+    actorUserId: string,
+    fallbackResultTtl = 30
+  ) {
+    return this.tx(() => {
+      const now = Date.now();
+      const upsert = this.db.prepare(
+        'INSERT INTO system_settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at'
+      );
+      if (input.registrationMode !== undefined) upsert.run('registration_mode', input.registrationMode, now);
+      if (input.freeMonthlyQuota !== undefined) upsert.run('free_monthly_quota', String(input.freeMonthlyQuota), now);
+      if (input.resultTtlMinutes !== undefined) upsert.run('result_ttl_minutes', String(input.resultTtlMinutes), now);
+      this.audit('admin_system_policies_updated', input, actorUserId);
+      return this.getSystemPolicies(fallbackResultTtl);
+    });
+  }
+
+  billableMonthlyCalls(userId: string, now = Date.now()): number {
+    const row = this.db.prepare('SELECT billable_calls FROM usage_monthly WHERE user_id=? AND month=?')
+      .get(userId, utcMonthKey(now)) as { billable_calls: number } | undefined;
+    return row ? Number(row.billable_calls) : 0;
+  }
+
+  private _downgradeExpiredProUsers(now = Date.now(), userId?: string): number {
+    const rows = userId
+      ? this.db.prepare("SELECT id, plan_expires_at FROM users WHERE id=? AND plan='pro' AND plan_expires_at IS NOT NULL AND plan_expires_at<=?")
+          .all(userId, now) as { id: string; plan_expires_at: number }[]
+      : this.db.prepare("SELECT id, plan_expires_at FROM users WHERE plan='pro' AND plan_expires_at IS NOT NULL AND plan_expires_at<=?")
+          .all(now) as { id: string; plan_expires_at: number }[];
+    let downgraded = 0;
+    for (const row of rows) {
+      const res = this.db.prepare(
+        "UPDATE users SET plan='free', plan_expires_at=NULL WHERE id=? AND plan='pro' AND plan_expires_at IS NOT NULL AND plan_expires_at<=?"
+      ).run(row.id, now);
+      if (res.changes) {
+        downgraded++;
+        this.audit('plan_expired_downgraded', {
+          previousPlan: 'pro',
+          expiredAt: new Date(Number(row.plan_expires_at)).toISOString()
+        }, row.id);
+      }
+    }
+    return downgraded;
+  }
+
+  downgradeExpiredProUsers(now = Date.now(), userId?: string): number {
+    return this.tx(() => this._downgradeExpiredProUsers(now, userId));
+  }
+
+  private _buildUserPlanStatus(userId: string, now = Date.now()): PlanQuotaStatus | null {
+    const user = this.findUserById(userId);
+    if (!user) return null;
+    const d = new Date(now);
+    const month = utcMonthKey(now);
+    const resetAt = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1)).toISOString();
+    const used = this.billableMonthlyCalls(userId, now);
+    if (user.plan === 'pro') {
+      return {
+        plan: 'pro',
+        planExpiresAt: user.planExpiresAt ? new Date(user.planExpiresAt).toISOString() : null,
+        month,
+        used,
+        limit: null,
+        remaining: null,
+        percent: 0,
+        status: 'unlimited',
+        warning: false,
+        exceeded: false,
+        resetAt
+      };
+    }
+    const limit = user.customMonthlyQuota ?? this.getDefaultFreeMonthlyQuota();
+    const remaining = Math.max(0, limit - used);
+    const percent = limit > 0 ? Math.round((used / limit) * 100) : 100;
+    const exceeded = used >= limit;
+    const warning = !exceeded && limit > 0 && used / limit >= 0.8;
+    const status: PlanQuotaStatus['status'] = exceeded ? 'exceeded' : warning ? 'warning' : 'ok';
+    return {
+      plan: 'free',
+      planExpiresAt: null,
+      month,
+      used,
+      limit,
+      remaining,
+      percent,
+      status,
+      warning,
+      exceeded,
+      resetAt
+    };
+  }
+
+  getUserPlanStatus(userId: string, now = Date.now()): PlanQuotaStatus | null {
+    const expired = this.db.prepare(
+      "SELECT 1 FROM users WHERE id=? AND plan='pro' AND plan_expires_at IS NOT NULL AND plan_expires_at<=?"
+    ).get(userId, now);
+    if (expired) {
+      this.tx(() => this._downgradeExpiredProUsers(now, userId));
+    }
+    return this._buildUserPlanStatus(userId, now);
+  }
+
+  grantUserPlan(userId: string, input: {
+    plan: 'free' | 'pro';
+    durationDays?: number | null;
+    source: string;
+    externalRef?: string | null;
+    actorUserId?: string;
+    now?: number;
+  }): PlanQuotaStatus | null {
+    return this.tx(() => {
+      const now = input.now ?? Date.now();
+      this._downgradeExpiredProUsers(now, userId);
+      const user = this.findUserById(userId);
+      if (!user) return null;
+      let newExpiresAt: number | null = null;
+      if (input.plan === 'pro' && input.durationDays !== null && input.durationDays !== undefined) {
+        const base = user.plan === 'pro' && user.planExpiresAt ? Math.max(now, user.planExpiresAt) : now;
+        newExpiresAt = base + input.durationDays * day;
+      }
+      this.db.prepare('UPDATE users SET plan=?, plan_expires_at=? WHERE id=?').run(input.plan, newExpiresAt, userId);
+      this.audit('plan_updated', {
+        source: input.source,
+        previousPlan: user.plan,
+        newPlan: input.plan,
+        durationDays: input.durationDays ?? null,
+        newExpiresAt: newExpiresAt ? new Date(newExpiresAt).toISOString() : null,
+        ...(input.externalRef ? { externalRef: input.externalRef } : {}),
+        ...(input.actorUserId ? { actorUserId: input.actorUserId } : {})
+      }, userId);
+      return this._buildUserPlanStatus(userId, now);
+    });
+  }
+
+  createRedeemCode(createdBy: string, options: {
+    tier: RedeemTier;
+    maxUses?: number;
+    expiresInDays?: number;
+    note?: string;
+    now?: number;
+  }): { code: string; prefix: string; tier: RedeemTier; durationDays: number | null; maxUses: number; expiresAt: string | null } {
+    return this.tx(() => {
+      const now = options.now ?? Date.now();
+      const code = generateProCode();
+      const prefix = code.slice(0, 9);
+      const durationDays = tierDurationDays[options.tier];
+      const maxUses = Math.max(1, Math.min(10000, options.maxUses ?? 1));
+      const expiresAt = options.expiresInDays ? now + options.expiresInDays * day : null;
+      this.db.prepare(
+        'INSERT INTO redeem_codes(code_hash,code_prefix,plan,tier,duration_days,note,max_uses,used_count,expires_at,revoked,created_by,created_at) VALUES(?,?,?,?,?,?,?,0,?,0,?,?)'
+      ).run(hash(code), prefix, 'pro', options.tier, durationDays, options.note ?? null, maxUses, expiresAt, createdBy, now);
+      this.audit('redeem_code_created', { prefix, tier: options.tier, durationDays, maxUses }, createdBy);
+      return {
+        code,
+        prefix,
+        tier: options.tier,
+        durationDays,
+        maxUses,
+        expiresAt: expiresAt ? new Date(expiresAt).toISOString() : null
+      };
+    });
+  }
+
+  revokeRedeemCode(codeHash: string, actorUserId?: string): boolean {
+    return this.tx(() => {
+      const row = this.db.prepare('SELECT code_prefix FROM redeem_codes WHERE code_hash=? AND revoked=0')
+        .get(codeHash) as { code_prefix: string } | undefined;
+      if (!row) return false;
+      this.db.prepare('UPDATE redeem_codes SET revoked=1 WHERE code_hash=?').run(codeHash);
+      this.audit('redeem_code_revoked', { prefix: row.code_prefix }, actorUserId);
+      return true;
+    });
+  }
+
+  redeemProCode(userId: string, rawCode: string, now = Date.now()): RedeemResult {
+    return this.tx(() => {
+      this._downgradeExpiredProUsers(now, userId);
+      const user = this.findUserById(userId);
+      if (!user) return { status: 'user_not_found' };
+
+      const normalized = rawCode.trim().toUpperCase();
+      if (!normalized) return { status: 'invalid' };
+      const codeHash = hash(normalized);
+
+      const codeRow = this.db.prepare('SELECT * FROM redeem_codes WHERE code_hash=?')
+        .get(codeHash) as {
+          code_hash: string; code_prefix: string; tier: string; duration_days: number | null;
+          max_uses: number; used_count: number; expires_at: number | null; revoked: number;
+        } | undefined;
+      if (!codeRow) return { status: 'invalid' };
+
+      const already = this.db.prepare('SELECT 1 FROM redeem_redemptions WHERE code_hash=? AND user_id=?')
+        .get(codeHash, userId);
+      if (already) return { status: 'already_redeemed' };
+
+      if (codeRow.revoked) return { status: 'revoked' };
+      if (codeRow.expires_at !== null && Number(codeRow.expires_at) <= now) return { status: 'expired' };
+      if (Number(codeRow.used_count) >= Number(codeRow.max_uses)) return { status: 'exhausted' };
+
+      const tier = redeemTiers.some(t => t === codeRow.tier) ? (codeRow.tier as RedeemTier) : 'monthly';
+      const durationDays = codeRow.duration_days !== null && codeRow.duration_days !== undefined
+        ? Number(codeRow.duration_days)
+        : null;
+
+      if (user.plan === 'pro' && user.planExpiresAt === null && durationDays !== null) {
+        return { status: 'already_lifetime' };
+      }
+
+      const claimed = this.db.prepare(
+        'UPDATE redeem_codes SET used_count=used_count+1 WHERE code_hash=? AND revoked=0 AND used_count<max_uses AND (expires_at IS NULL OR expires_at>?)'
+      ).run(codeHash, now);
+      if (!claimed.changes) return { status: 'exhausted' };
+
+      const newExpiresAt = durationDays === null
+        ? null
+        : Math.max(now, user.plan === 'pro' && user.planExpiresAt ? user.planExpiresAt : now) + durationDays * day;
+
+      this.db.prepare("UPDATE users SET plan='pro', plan_expires_at=? WHERE id=?").run(newExpiresAt, userId);
+      this.db.prepare(
+        'INSERT INTO redeem_redemptions(code_hash,code_prefix,user_id,tier,duration_days,previous_plan,new_plan,new_expires_at,redeemed_at) VALUES(?,?,?,?,?,?,?,?,?)'
+      ).run(codeHash, codeRow.code_prefix, userId, tier, durationDays, user.plan, 'pro', newExpiresAt, now);
+
+      this.audit('redeem_code_redeemed', {
+        prefix: codeRow.code_prefix,
+        tier,
+        durationDays,
+        previousPlan: user.plan,
+        newExpiresAt: newExpiresAt ? new Date(newExpiresAt).toISOString() : null
+      }, userId);
+
+      return {
+        status: 'ok',
+        tier,
+        durationDays,
+        planQuota: this._buildUserPlanStatus(userId, now)!
+      };
+    });
+  }
+
+  userRedemptions(userId: string, limit = 20): RedeemHistoryRecord[] {
+    const rows = this.db.prepare(
+      'SELECT id,code_prefix,tier,duration_days,previous_plan,new_plan,new_expires_at,redeemed_at FROM redeem_redemptions WHERE user_id=? ORDER BY redeemed_at DESC, id DESC LIMIT ?'
+    ).all(userId, limit) as Record<string, unknown>[];
+    return rows.map(r => ({
+      id: Number(r.id),
+      codePrefix: String(r.code_prefix),
+      tier: (redeemTiers.some(t => t === r.tier) ? r.tier : 'monthly') as RedeemTier,
+      durationDays: r.duration_days !== null && r.duration_days !== undefined ? Number(r.duration_days) : null,
+      previousPlan: r.previous_plan === 'pro' ? 'pro' : 'free',
+      newPlan: r.new_plan === 'pro' ? 'pro' : 'free',
+      newExpiresAt: r.new_expires_at !== null && r.new_expires_at !== undefined ? new Date(Number(r.new_expires_at)).toISOString() : null,
+      redeemedAt: new Date(Number(r.redeemed_at)).toISOString()
+    }));
   }
 
   // --- Users & Identities ---
@@ -490,9 +1017,206 @@ export class Store {
     const d = new Date(now);
     const monthStart = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1);
     const row = userId
-      ? this.db.prepare('SELECT count(*) AS n FROM tasks WHERE user_id=? AND created>=?').get(userId, monthStart) as { n: number }
-      : this.db.prepare('SELECT count(*) AS n FROM tasks WHERE created>=?').get(monthStart) as { n: number };
+      ? this.db.prepare('SELECT count(*) AS n FROM usage_events WHERE user_id=? AND created_at>=?').get(userId, monthStart) as { n: number }
+      : this.db.prepare('SELECT count(*) AS n FROM usage_events WHERE created_at>=?').get(monthStart) as { n: number };
     return Number(row.n);
+  }
+
+  usageAnalytics(userId?: string, options?: { now?: number; windowDays?: number; topLimit?: number }): UsageAnalytics {
+    const now = options?.now ?? Date.now();
+    const windowDays = Math.max(1, Math.min(90, options?.windowDays ?? 30));
+    const topLimit = Math.max(1, Math.min(30, options?.topLimit ?? 10));
+    const d = new Date(now);
+    const monthStart = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1);
+    const nextMonthStart = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1);
+    const sinceWindow = now - windowDays * day;
+    const sixMonthsStart = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 5, 1);
+    const dailyStart = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - (windowDays - 1));
+
+    const userFilter = userId ? 'user_id=? AND ' : '';
+    const userArgs = userId ? [userId] : [];
+    const monthCalls = this.monthlyCalls(userId, now);
+
+    const agg = this.db.prepare(
+      `SELECT
+        COUNT(*) AS total,
+        SUM(CASE WHEN status IN ${doneSql} THEN 1 ELSE 0 END) AS terminal_count,
+        SUM(CASE WHEN status='succeeded' THEN 1 ELSE 0 END) AS succeeded_count,
+        SUM(CASE WHEN status IN ${failedSql} THEN 1 ELSE 0 END) AS failed_count,
+        SUM(CASE WHEN status IN ${deniedOrCancelledSql} THEN 1 ELSE 0 END) AS denied_cancelled_count,
+        AVG(CASE WHEN status IN ${doneSql} AND duration_ms IS NOT NULL THEN duration_ms ELSE NULL END) AS avg_duration
+      FROM usage_events
+      WHERE ${userFilter}created_at>=?`
+    ).get(...userArgs, sinceWindow) as {
+      total: number;
+      terminal_count: number | null;
+      succeeded_count: number | null;
+      failed_count: number | null;
+      denied_cancelled_count: number | null;
+      avg_duration: number | null;
+    };
+
+    const last30dCalls = Number(agg.total ?? 0);
+    const terminalCalls30d = Number(agg.terminal_count ?? 0);
+    const succeededCalls30d = Number(agg.succeeded_count ?? 0);
+    const failedCalls30d = Number(agg.failed_count ?? 0);
+    const deniedOrCancelledCalls30d = Number(agg.denied_cancelled_count ?? 0);
+    const successRate30d = terminalCalls30d > 0
+      ? Number(((succeededCalls30d / terminalCalls30d) * 100).toFixed(1))
+      : null;
+    const avgDurationMs30d = agg.avg_duration !== null && agg.avg_duration !== undefined
+      ? Math.round(Number(agg.avg_duration))
+      : null;
+
+    const taskCounts = this.taskStatusCounts(userId);
+    const activeTasks = Object.entries(taskCounts)
+      .filter(([status]) => !terminal.some(value => value === status))
+      .reduce((sum, [, count]) => sum + count, 0);
+
+    const monthlyRows = this.db.prepare(
+      `SELECT
+        strftime('%Y-%m', created_at / 1000.0, 'unixepoch') AS bucket,
+        COUNT(*) AS calls,
+        SUM(CASE WHEN status='succeeded' THEN 1 ELSE 0 END) AS succeeded,
+        SUM(CASE WHEN status IN ${failedSql} THEN 1 ELSE 0 END) AS failed
+      FROM usage_events
+      WHERE ${userFilter}created_at>=?
+      GROUP BY bucket`
+    ).all(...userArgs, sixMonthsStart) as { bucket: string; calls: number; succeeded: number | null; failed: number | null }[];
+    const monthlyMap = new Map(monthlyRows.map(r => [String(r.bucket), r]));
+    const monthlyTrend: UsageAnalytics['monthlyTrend'] = [];
+    for (let i = 5; i >= 0; i--) {
+      const m = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - i, 1));
+      const key = `${m.getUTCFullYear()}-${String(m.getUTCMonth() + 1).padStart(2, '0')}`;
+      const hit = monthlyMap.get(key);
+      monthlyTrend.push({
+        month: key,
+        label: `${m.getUTCMonth() + 1}月`,
+        calls: hit ? Number(hit.calls) : 0,
+        succeeded: hit ? Number(hit.succeeded ?? 0) : 0,
+        failed: hit ? Number(hit.failed ?? 0) : 0
+      });
+    }
+
+    const dailyRows = this.db.prepare(
+      `SELECT
+        strftime('%Y-%m-%d', created_at / 1000.0, 'unixepoch') AS bucket,
+        COUNT(*) AS calls,
+        SUM(CASE WHEN status='succeeded' THEN 1 ELSE 0 END) AS succeeded,
+        SUM(CASE WHEN status IN ${failedSql} THEN 1 ELSE 0 END) AS failed
+      FROM usage_events
+      WHERE ${userFilter}created_at>=?
+      GROUP BY bucket`
+    ).all(...userArgs, dailyStart) as { bucket: string; calls: number; succeeded: number | null; failed: number | null }[];
+    const dailyMap = new Map(dailyRows.map(r => [String(r.bucket), r]));
+    const dailyTrend: UsageAnalytics['dailyTrend'] = [];
+    for (let i = windowDays - 1; i >= 0; i--) {
+      const dayDate = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - i));
+      const key = `${dayDate.getUTCFullYear()}-${String(dayDate.getUTCMonth() + 1).padStart(2, '0')}-${String(dayDate.getUTCDate()).padStart(2, '0')}`;
+      const hit = dailyMap.get(key);
+      dailyTrend.push({
+        date: key,
+        label: `${dayDate.getUTCMonth() + 1}/${dayDate.getUTCDate()}`,
+        calls: hit ? Number(hit.calls) : 0,
+        succeeded: hit ? Number(hit.succeeded ?? 0) : 0,
+        failed: hit ? Number(hit.failed ?? 0) : 0
+      });
+    }
+
+    const toolRows = this.db.prepare(
+      `SELECT
+        tool_name,
+        COUNT(*) AS calls,
+        SUM(CASE WHEN status IN ${doneSql} THEN 1 ELSE 0 END) AS terminal_count,
+        SUM(CASE WHEN status='succeeded' THEN 1 ELSE 0 END) AS succeeded,
+        SUM(CASE WHEN status IN ${failedSql} THEN 1 ELSE 0 END) AS failed,
+        AVG(CASE WHEN status IN ${doneSql} AND duration_ms IS NOT NULL THEN duration_ms ELSE NULL END) AS avg_duration
+      FROM usage_events
+      WHERE ${userFilter}created_at>=?
+      GROUP BY tool_name
+      ORDER BY calls DESC, tool_name ASC
+      LIMIT ?`
+    ).all(...userArgs, sinceWindow, topLimit) as {
+      tool_name: string; calls: number; terminal_count: number | null; succeeded: number | null; failed: number | null; avg_duration: number | null;
+    }[];
+    const topTools: UsageAnalytics['topTools'] = toolRows.map(r => {
+      const term = Number(r.terminal_count ?? 0);
+      const succ = Number(r.succeeded ?? 0);
+      return {
+        toolName: String(r.tool_name),
+        calls: Number(r.calls),
+        succeeded: succ,
+        failed: Number(r.failed ?? 0),
+        successRate: term > 0 ? Number(((succ / term) * 100).toFixed(1)) : null,
+        avgDurationMs: r.avg_duration !== null && r.avg_duration !== undefined ? Math.round(Number(r.avg_duration)) : null
+      };
+    });
+
+    const eUserFilter = userId ? 'e.user_id=? AND ' : '';
+    const deviceRows = this.db.prepare(
+      `SELECT
+        e.device_id AS device_id,
+        d.name AS device_name,
+        COALESCE(d.revoked, 0) AS revoked,
+        (d.id IS NULL) AS deleted,
+        COUNT(*) AS calls,
+        SUM(CASE WHEN e.status IN ${doneSql} THEN 1 ELSE 0 END) AS terminal_count,
+        SUM(CASE WHEN e.status='succeeded' THEN 1 ELSE 0 END) AS succeeded,
+        SUM(CASE WHEN e.status IN ${failedSql} THEN 1 ELSE 0 END) AS failed,
+        AVG(CASE WHEN e.status IN ${doneSql} AND e.duration_ms IS NOT NULL THEN e.duration_ms ELSE NULL END) AS avg_duration
+      FROM usage_events e
+      LEFT JOIN devices d ON d.id = e.device_id
+      WHERE ${eUserFilter}e.created_at>=?
+      GROUP BY e.device_id
+      ORDER BY calls DESC, e.device_id ASC`
+    ).all(...userArgs, sinceWindow) as {
+      device_id: string; device_name: string | null; revoked: number; deleted: number;
+      calls: number; terminal_count: number | null; succeeded: number | null; failed: number | null; avg_duration: number | null;
+    }[];
+    const deviceDistribution: UsageAnalytics['deviceDistribution'] = deviceRows.map(r => {
+      const calls = Number(r.calls);
+      const term = Number(r.terminal_count ?? 0);
+      const succ = Number(r.succeeded ?? 0);
+      return {
+        deviceId: String(r.device_id),
+        deviceName: r.device_name ? String(r.device_name) : null,
+        revoked: Boolean(r.revoked),
+        deleted: Boolean(r.deleted),
+        calls,
+        succeeded: succ,
+        failed: Number(r.failed ?? 0),
+        successRate: term > 0 ? Number(((succ / term) * 100).toFixed(1)) : null,
+        avgDurationMs: r.avg_duration !== null && r.avg_duration !== undefined ? Math.round(Number(r.avg_duration)) : null,
+        sharePercent: last30dCalls > 0 ? Number(((calls / last30dCalls) * 100).toFixed(1)) : 0
+      };
+    });
+
+    const statusRows = this.db.prepare(
+      `SELECT status, COUNT(*) AS count FROM usage_events WHERE ${userFilter}created_at>=? GROUP BY status`
+    ).all(...userArgs, sinceWindow) as { status: string; count: number }[];
+    const statusBreakdown30d = Object.fromEntries(statusRows.map(r => [String(r.status), Number(r.count)]));
+
+    return {
+      summary: {
+        monthCalls,
+        last30dCalls,
+        dailyAverageMonth: Number((monthCalls / Math.max(1, d.getUTCDate())).toFixed(1)),
+        terminalCalls30d,
+        succeededCalls30d,
+        failedCalls30d,
+        deniedOrCancelledCalls30d,
+        successRate30d,
+        avgDurationMs30d,
+        activeTasks,
+        resetAt: new Date(nextMonthStart).toISOString()
+      },
+      monthlyTrend,
+      dailyTrend,
+      topTools,
+      deviceDistribution,
+      statusBreakdown30d,
+      generatedAt: new Date(now).toISOString()
+    };
   }
 
   // --- Devices & Pairing ---
@@ -534,21 +1258,28 @@ export class Store {
 
   devices(userId?: string) {
     const rows = userId
-      ? this.db.prepare('SELECT id,user_id,name,caps,approval_mode,seen,last_seen,platform,revoked FROM devices WHERE user_id=? ORDER BY name,id').all(userId)
-      : this.db.prepare('SELECT id,user_id,name,caps,approval_mode,seen,last_seen,platform,revoked FROM devices ORDER BY name,id').all();
+      ? this.db.prepare('SELECT id,user_id,name,caps,approval_mode,policy,policy_updated_at,agent_version,boot,seen,last_seen,platform,revoked FROM devices WHERE user_id=? ORDER BY name,id').all(userId)
+      : this.db.prepare('SELECT id,user_id,name,caps,approval_mode,policy,policy_updated_at,agent_version,boot,seen,last_seen,platform,revoked FROM devices ORDER BY name,id').all();
     const now = Date.now();
     return rows.map(row => {
       const id = String(row.id);
       const seen = this.deviceSeen(id, row.seen ? Number(row.seen) : null);
       const lastSeen = this.deviceLastSeen(id, row.last_seen ? Number(row.last_seen) : null);
+      const boot = row.boot ? String(row.boot) : null;
+      const parsedPolicy = parseDevicePolicy(row.policy);
+      const policyUpdatedAt = row.policy_updated_at !== null && row.policy_updated_at !== undefined
+        ? new Date(Number(row.policy_updated_at)).toISOString()
+        : null;
       return {
         id,
         userId: row.user_id ? String(row.user_id) : null,
         name: String(row.name),
         capabilities: JSON.parse(String(row.caps)),
         approvalMode: normalizeApprovalMode(row.approval_mode),
+        policy: parsedPolicy ? { ...parsedPolicy, updatedAt: policyUpdatedAt } as DevicePolicySummary : null,
+        agentVersion: row.agent_version ? String(row.agent_version) : null,
         platform: row.platform ? String(row.platform) : null,
-        online: !row.revoked && seen > 0 && now - seen < offlineMs,
+        online: this.isDeviceOnline(id, Number(row.revoked), seen, boot, now),
         lastSeen: lastSeen > 0 ? new Date(lastSeen).toISOString() : null,
         revoked: !!row.revoked
       };
@@ -556,18 +1287,21 @@ export class Store {
   }
 
   renameDevice(id: string, name: string, userId?: string): boolean {
-    return this.tx(() => {
+    const updated = this.tx(() => {
       const res = userId
         ? this.db.prepare('UPDATE devices SET name=? WHERE id=? AND user_id=? AND revoked=0').run(name, id, userId)
         : this.db.prepare('UPDATE devices SET name=? WHERE id=? AND revoked=0').run(name, id);
       if (!res.changes) return false;
+      this.liveSeen.delete(id);
       this.audit('device_renamed', { device: id, name }, userId);
       return true;
     });
+    if (updated) this.hooks.onDeviceWake?.(id);
+    return updated;
   }
 
   setDeviceApprovalMode(id: string, approvalMode: ApprovalMode, userId?: string): boolean {
-    return this.tx(() => {
+    const updated = this.tx(() => {
       const res = userId
         ? this.db.prepare('UPDATE devices SET approval_mode=? WHERE id=? AND user_id=? AND revoked=0').run(approvalMode, id, userId)
         : this.db.prepare('UPDATE devices SET approval_mode=? WHERE id=? AND revoked=0').run(approvalMode, id);
@@ -575,37 +1309,68 @@ export class Store {
       this.audit('device_approval_mode_updated', { device: id, approvalMode }, userId);
       return true;
     });
+    if (updated) this.hooks.onDeviceWake?.(id);
+    return updated;
+  }
+
+  setDevicePolicy(id: string, caps: Capability[], approvalMode: ApprovalMode, userId?: string): boolean {
+    const updated = this.tx(() => {
+      const encodedCaps = JSON.stringify(caps);
+      const res = userId
+        ? this.db.prepare('UPDATE devices SET caps=?, approval_mode=? WHERE id=? AND user_id=? AND revoked=0').run(encodedCaps, approvalMode, id, userId)
+        : this.db.prepare('UPDATE devices SET caps=?, approval_mode=? WHERE id=? AND revoked=0').run(encodedCaps, approvalMode, id);
+      if (!res.changes) return false;
+      this.audit('device_policy_updated', { device: id, capabilities: caps, approvalMode }, userId);
+      return true;
+    });
+    if (updated) this.hooks.onDeviceWake?.(id);
+    return updated;
   }
 
   revoke(id: string, userId?: string) {
-    return this.tx(() => {
+    const taskEvents: string[] = [];
+    const freedUsers = new Set<string>();
+    const revoked = this.tx(() => {
       const row = userId
         ? this.db.prepare('SELECT user_id FROM devices WHERE id=? AND user_id=? AND revoked=0').get(id, userId) as { user_id: string | null } | undefined
         : this.db.prepare('SELECT user_id FROM devices WHERE id=? AND revoked=0').get(id) as { user_id: string | null } | undefined;
       if (!row) return false;
       this.db.prepare('UPDATE devices SET revoked=1, seen=0 WHERE id=?').run(id);
       this.liveSeen.delete(id);
-      this.interruptRevokedDeviceTasks(id);
+      this.interruptRevokedDeviceTasks(id, taskEvents, freedUsers);
       this.audit('device_revoked', { device: id }, row.user_id ?? userId);
       return true;
     });
+    if (revoked) {
+      this.hooks.onDeviceWake?.(id);
+      this.emitTaskEvents(taskEvents);
+      this.wakeQueuedDevicesForUsers(freedUsers, id);
+    }
+    return revoked;
   }
 
-  private interruptRevokedDeviceTasks(device: string) {
-    for (const t of this.db.prepare(`SELECT id FROM tasks WHERE device=? AND status IN ${outstandingSql}`).all(device)) {
-      this.finish(String(t.id), 'interrupted', 'Device revoked. Work already started on the device may require local cleanup.');
+  private interruptRevokedDeviceTasks(device: string, taskEvents?: string[], freedUsers?: Set<string>) {
+    for (const t of this.db.prepare(`SELECT id,user_id FROM tasks WHERE device=? AND status IN ${outstandingSql}`).all(device) as { id: string; user_id: string | null }[]) {
+      const taskId = String(t.id);
+      this.finish(taskId, 'interrupted', 'Device revoked. Work already started on the device may require local cleanup.');
+      taskEvents?.push(taskId);
+      if (t.user_id) freedUsers?.add(String(t.user_id));
     }
   }
 
   revokeAllDevices(userId?: string) {
-    return this.tx(() => {
+    const revokedDeviceIds: string[] = [];
+    const taskEvents: string[] = [];
+    const freedUsers = new Set<string>();
+    const result = this.tx(() => {
       const revoked = userId
         ? this.db.prepare('UPDATE devices SET revoked=1, seen=0 WHERE revoked=0 AND user_id=? RETURNING id').all(userId)
         : this.db.prepare('UPDATE devices SET revoked=1, seen=0 WHERE revoked=0 RETURNING id').all();
       for (const row of revoked) {
         const id = String(row.id);
+        revokedDeviceIds.push(id);
         this.liveSeen.delete(id);
-        this.interruptRevokedDeviceTasks(id);
+        this.interruptRevokedDeviceTasks(id, taskEvents, freedUsers);
       }
       const invites = userId
         ? this.db.prepare('DELETE FROM invites WHERE user_id=?').run(userId).changes
@@ -613,10 +1378,14 @@ export class Store {
       const pairings = userId
         ? this.db.prepare("DELETE FROM auth WHERE kind='device-enrollment' AND (json_extract(data,'$.userId')=? OR json_extract(data,'$.userId') IS NULL)").run(userId).changes
         : this.db.prepare("DELETE FROM auth WHERE kind='device-enrollment'").run().changes;
-      const result = { revokedDevices: revoked.length, invalidatedPairings: Number(invites) + Number(pairings) };
-      if (result.revokedDevices || result.invalidatedPairings) this.audit('devices_revoked_all', result, userId);
-      return result;
+      const summary = { revokedDevices: revoked.length, invalidatedPairings: Number(invites) + Number(pairings) };
+      if (summary.revokedDevices || summary.invalidatedPairings) this.audit('devices_revoked_all', summary, userId);
+      return summary;
     });
+    for (const id of revokedDeviceIds) this.hooks.onDeviceWake?.(id);
+    this.emitTaskEvents(taskEvents);
+    this.wakeQueuedDevicesForUsers(freedUsers);
+    return result;
   }
 
   private purgeDeviceRecord(id: string) {
@@ -654,20 +1423,31 @@ export class Store {
 
   markOffline(id: string, boot: string | null) {
     if (!boot) return;
-    this.tx(() => {
+    const taskEvents: string[] = [];
+    const freedUsers = new Set<string>();
+    const didMarkOffline = this.tx(() => {
       const dev = this.db.prepare('SELECT user_id, boot FROM devices WHERE id=? AND boot=? AND revoked=0').get(id, boot) as { user_id: string | null; boot: string } | undefined;
-      if (!dev) return;
+      if (!dev) return false;
       const mem = this.liveSeen.get(id);
       const flushedLastSeen = mem?.seen ?? 0;
       this.db.prepare('UPDATE devices SET seen=0, last_seen=MAX(COALESCE(last_seen,0),?) WHERE id=? AND boot=? AND revoked=0')
         .run(flushedLastSeen, id, boot);
       this.liveSeen.delete(id);
-      const outstanding = this.db.prepare(`SELECT id FROM tasks WHERE device=? AND boot=? AND status IN ${liveSql}`).all(id, boot);
+      const outstanding = this.db.prepare(`SELECT id,user_id FROM tasks WHERE device=? AND boot=? AND status IN ${liveSql}`).all(id, boot) as { id: string; user_id: string | null }[];
       for (const task of outstanding) {
-        this.finish(String(task.id), 'interrupted', 'Agent disconnected before reporting the result.');
+        const taskId = String(task.id);
+        this.finish(taskId, 'interrupted', 'Agent disconnected before reporting the result.');
+        taskEvents.push(taskId);
+        if (task.user_id) freedUsers.add(String(task.user_id));
       }
       this.audit('device_offline', { device: id }, dev.user_id);
+      return true;
     });
+    if (didMarkOffline) {
+      this.hooks.onDeviceWake?.(id);
+      this.emitTaskEvents(taskEvents);
+      this.wakeQueuedDevicesForUsers(freedUsers, id);
+    }
   }
 
   deviceByToken(token: string): DeviceRow | undefined {
@@ -705,34 +1485,46 @@ export class Store {
   }
 
   view(t: TaskRow) {
+    const payloadPurged = !!t.payload_purged;
     return {
       id: t.id, device: t.device, operation: t.op, status: t.status,
       toolName: t.tool_name ?? undefined, cancelRequested: !!t.cancel,
       createdAt: new Date(t.created).toISOString(), updatedAt: new Date(t.changed).toISOString(),
-      output: t.output, ...(t.mcp_result ? { result: JSON.parse(t.mcp_result) } : {})
+      durationMs: t.duration_ms !== undefined && t.duration_ms !== null ? Number(t.duration_ms) : null,
+      payloadPurged,
+      ...(t.payload_purged_at ? { payloadPurgedAt: new Date(Number(t.payload_purged_at)).toISOString() } : {}),
+      output: payloadPurged ? null : t.output,
+      ...(!payloadPurged && t.mcp_result ? { result: JSON.parse(t.mcp_result) } : {})
     };
   }
 
   submit(device: string, op: Op, args: object, userId?: string) {
-    return this.tx(() => {
+    const view = this.tx(() => {
       const dev = userId
         ? this.db.prepare('SELECT * FROM devices WHERE id=? AND user_id=? AND revoked=0').get(device, userId) as DeviceRow | undefined
         : this.db.prepare('SELECT * FROM devices WHERE id=? AND revoked=0').get(device) as DeviceRow | undefined;
       if (!dev) throw new Error('Unknown or revoked device.');
       if (!JSON.parse(dev.caps).includes(capability(op, args as Record<string, unknown>))) throw new Error('Device is not paired for this operation.');
+      const now = Date.now();
       const seen = this.deviceSeen(device, dev.seen);
-      if (!seen || Date.now() - seen >= offlineMs) throw new Error('Device is offline.');
+      if (!this.isDeviceOnline(device, dev.revoked, seen, dev.boot, now)) throw new Error('Device is offline.');
       if (Number((this.db.prepare("SELECT count(*) AS n FROM tasks WHERE device=? AND status='queued'").get(device) as { n: number }).n) >= maxWaiting)
         throw new Error('The device queue is full; wait for outstanding jobs.');
-      const id = randomUUID(), now = Date.now(), body = JSON.stringify(args);
+      const owner = dev.user_id ?? userId ?? this.resolveOwner();
+      if (owner && Number((this.db.prepare("SELECT count(*) AS n FROM tasks WHERE user_id=? AND status='queued'").get(owner) as { n: number }).n) >= this.maxUserWaiting)
+        throw new Error('Your account task queue is full; wait for outstanding jobs across your devices.');
+      const id = randomUUID(), body = JSON.stringify(args);
       const tool = (args as { tool?: unknown }).tool;
       const nativeName = op === 'dc_call' && typeof tool === 'string' ? tool : op === 'disconnect' ? 'shutdown' : null;
-      const owner = dev.user_id ?? userId ?? this.resolveOwner();
       this.db.prepare("INSERT INTO tasks(id,user_id,device,op,args,status,created,changed,deadline,tool_name) VALUES(?,?,?,?,?,'queued',?,?,?,?)")
         .run(id, owner, device, op, body, now, now, now + 900000, nativeName);
+      this.db.prepare("INSERT INTO usage_events(task_id,user_id,device_id,tool_name,op,status,created_at) VALUES(?,?,?,?,?,'queued',?)")
+        .run(id, owner, device, nativeName ?? op, op, now);
       this.audit('task_submitted', { id, device, op, argsDigest: hash(body) }, owner);
       return this.view(this.task(id)!);
     });
+    this.hooks.onDeviceWake?.(device);
+    return view;
   }
 
   markBackground(id: string) {
@@ -754,23 +1546,49 @@ export class Store {
   }
 
   finish(id: string, status: string, output: string, result?: Update['result']) {
-    const row = this.db.prepare('SELECT user_id FROM tasks WHERE id=?').get(id) as { user_id: string | null } | undefined;
-    this.db.prepare("UPDATE tasks SET status=?,changed=?,output=?,mcp_result=?,args='{}' WHERE id=?")
-      .run(status, Date.now(), output, result ? JSON.stringify(result) : null, id);
+    const row = this.db.prepare('SELECT user_id, op, status, created FROM tasks WHERE id=?')
+      .get(id) as { user_id: string | null; op: Op; status: string; created: number } | undefined;
+    const now = Date.now();
+    const durationMs = row ? Math.max(0, now - Number(row.created)) : null;
+    this.db.prepare("UPDATE tasks SET status=?,changed=?,duration_ms=?,output=?,mcp_result=?,args='{}' WHERE id=?")
+      .run(status, now, durationMs, output, result ? JSON.stringify(result) : null, id);
+    this.db.prepare('UPDATE usage_events SET status=?,finished_at=?,duration_ms=? WHERE task_id=?')
+      .run(status, now, durationMs, id);
+    if (
+      row?.user_id &&
+      !terminal.some(s => s === row.status) &&
+      (row.op === 'dc_call' || row.op === 'dc_resource') &&
+      (status === 'succeeded' || status === 'failed')
+    ) {
+      this.db.prepare(
+        'INSERT INTO usage_monthly(user_id,month,billable_calls,updated_at) VALUES(?,?,1,?) ON CONFLICT(user_id,month) DO UPDATE SET billable_calls=billable_calls+1, updated_at=excluded.updated_at'
+      ).run(row.user_id, utcMonthKey(now), now);
+    }
     this.audit('task_' + status, { id }, row?.user_id);
   }
 
   cancel(id: string, userId?: string) {
-    return this.tx(() => {
+    const outcome = this.tx(() => {
       const task = this.task(id, userId);
       if (!task) throw new Error('Unknown task.');
-      if (task.status === 'queued') this.finish(id, 'cancelled', 'Cancelled before dispatch.');
-      else if (!task.cancel && !terminal.some(s => s === task.status)) {
+      let becameTerminal = false;
+      let wakeDevice = false;
+      if (task.status === 'queued') {
+        this.finish(id, 'cancelled', 'Cancelled before dispatch.');
+        becameTerminal = true;
+      } else if (!task.cancel && !terminal.some(s => s === task.status)) {
         this.db.prepare('UPDATE tasks SET cancel=1,changed=? WHERE id=?').run(Date.now(), id);
         this.audit('task_cancel_requested', { id }, task.user_id);
+        wakeDevice = true;
       }
-      return this.view(this.task(id)!);
+      return { view: this.view(this.task(id)!), device: task.device, userId: task.user_id, becameTerminal, wakeDevice };
     });
+    if (outcome.wakeDevice) this.hooks.onDeviceWake?.(outcome.device);
+    if (outcome.becameTerminal) {
+      this.hooks.onTaskEvent?.(id);
+      if (outcome.userId) this.wakeQueuedDevicesForUsers([outcome.userId]);
+    }
+    return outcome.view;
   }
 
   flushLiveSeen() {
@@ -806,83 +1624,213 @@ export class Store {
     }
   }
 
-  maintain(taskDays = 7, auditDays = 90, dcrClientDays = 30) {
+  purgeExpiredPayloads(resultTtlMinutes = 30, now = Date.now()): number {
+    if (!Number.isFinite(resultTtlMinutes) || resultTtlMinutes <= 0) return 0;
+    const cutoff = now - resultTtlMinutes * 60_000;
+    const res = this.db.prepare(
+      `UPDATE tasks SET args='{}', output=NULL, mcp_result=NULL, payload_purged=1, payload_purged_at=?
+       WHERE status IN ${doneSql} AND payload_purged=0 AND changed<?`
+    ).run(now, cutoff);
+    return Number(res.changes);
+  }
+
+  maintain(taskDays = 7, auditDays = 90, dcrClientDays = 30, usageDays = 210, resultTtlMinutes = 30) {
+    const taskEvents: string[] = [];
+    const freedUsers = new Set<string>();
     this.tx(() => {
       this.flushLiveSeen();
       const now = Date.now();
       this.flushLiveOAuthActivity(now);
-      for (const t of this.db.prepare(`SELECT id,status FROM tasks WHERE status NOT IN ${doneSql} AND deadline<?`).all(now)) {
-        this.finish(String(t.id), t.status === 'queued' ? 'timed_out' : 'interrupted',
+      this._downgradeExpiredProUsers(now);
+      for (const t of this.db.prepare(`SELECT id,user_id,status FROM tasks WHERE status NOT IN ${doneSql} AND deadline<?`).all(now) as { id: string; user_id: string | null; status: string }[]) {
+        const taskId = String(t.id);
+        this.finish(taskId, t.status === 'queued' ? 'timed_out' : 'interrupted',
           t.status === 'queued' ? 'Expired before dispatch.' : 'Agent result was not received. Check the device before retrying.');
+        taskEvents.push(taskId);
+        if (t.user_id) freedUsers.add(String(t.user_id));
       }
+      this.purgeExpiredPayloads(resultTtlMinutes, now);
       this.db.prepare(`DELETE FROM tasks WHERE status IN ${doneSql} AND changed<?`).run(now - taskDays * day);
+      this.db.prepare('DELETE FROM usage_events WHERE created_at<?').run(now - Math.max(usageDays, 210) * day);
       this.db.prepare('DELETE FROM audit WHERE at<?').run(now - auditDays * day);
       this.db.prepare('DELETE FROM invites WHERE expires<?').run(now);
       this.db.prepare('DELETE FROM auth WHERE expires<?').run(now);
       this.db.prepare('DELETE FROM oauth_clients WHERE COALESCE(last_used_at, created_at)<?').run(now - dcrClientDays * day);
     });
+    this.emitTaskEvents(taskEvents);
+    this.wakeQueuedDevicesForUsers(freedUsers);
   }
 
-  sync(device: string, boot: string, platform: string, updates: Update[], catalog?: Catalog, ready = true) {
+  private applyTaskUpdate(
+    u: Update,
+    expectedDevice: string,
+    expectedBoot: string,
+    now: number,
+    ack: string[],
+    taskEvents: string[],
+    freedUsers: Set<string>
+  ) {
+    const t = this.task(u.id);
+    if (!t || t.device !== expectedDevice || t.boot !== expectedBoot) {
+      ack.push(u.id);
+      return;
+    }
+    if (terminal.some(s => s === t.status)) {
+      ack.push(u.id);
+      return;
+    }
+    if (u.seq <= t.seq || (t.status === 'running' && u.status === 'awaiting_approval')) return;
+
+    if (terminal.some(s => s === u.status)) {
+      const durationMs = Math.max(0, now - Number(t.created));
+      const res = this.db.prepare(
+        `UPDATE tasks SET status=?,seq=?,changed=?,duration_ms=?,output=?,mcp_result=?,args='{}'
+         WHERE id=? AND device=? AND boot=? AND seq<? AND status NOT IN ${doneSql}`
+      ).run(u.status, u.seq, now, durationMs, u.output ?? '', u.result ? JSON.stringify(u.result) : null, u.id, expectedDevice, expectedBoot, u.seq);
+      if (res.changes) {
+        this.db.prepare('UPDATE usage_events SET status=?,finished_at=?,duration_ms=? WHERE task_id=?').run(u.status, now, durationMs, u.id);
+        if (
+          t.user_id &&
+          (t.op === 'dc_call' || t.op === 'dc_resource') &&
+          (u.status === 'succeeded' || u.status === 'failed')
+        ) {
+          this.db.prepare(
+            'INSERT INTO usage_monthly(user_id,month,billable_calls,updated_at) VALUES(?,?,1,?) ON CONFLICT(user_id,month) DO UPDATE SET billable_calls=billable_calls+1, updated_at=excluded.updated_at'
+          ).run(t.user_id, utcMonthKey(now), now);
+        }
+        this.audit('task_' + u.status, { id: u.id }, t.user_id);
+        taskEvents.push(u.id);
+        if (t.user_id) freedUsers.add(String(t.user_id));
+      }
+      ack.push(u.id);
+      return;
+    }
+
+    const allowedCurrent = u.status === 'awaiting_approval'
+      ? "('dispatched','awaiting_approval')"
+      : "('dispatched','awaiting_approval','running')";
+    const newDeadline = Math.min(Number(t.created) + this.maxTaskLifetimeMs, Math.max(Number(t.deadline), now + this.taskLeaseMs));
+    const nextOutput = u.status === t.status && u.output === undefined ? t.output : (u.output ?? null);
+    const res = this.db.prepare(
+      `UPDATE tasks SET status=?,seq=?,changed=?,deadline=?,output=?
+       WHERE id=? AND device=? AND boot=? AND seq<? AND status IN ${allowedCurrent}`
+    ).run(u.status, u.seq, now, newDeadline, nextOutput, u.id, expectedDevice, expectedBoot, u.seq);
+    if (res.changes && t.status !== u.status) {
+      this.audit('task_' + u.status, { id: u.id }, t.user_id);
+      this.db.prepare('UPDATE usage_events SET status=? WHERE task_id=?').run(u.status, u.id);
+      if (u.status === 'awaiting_approval') taskEvents.push(u.id);
+    }
+  }
+
+  sync(device: string, boot: string, platform: string, updates: Update[], catalog?: Catalog, ready = true, policy?: DevicePolicy, agentVersion?: string) {
     const now = Date.now();
-    // Fast read-only path: steady heartbeat with no updates, no catalog change, and no pending/active work
-    if (ready && updates.length === 0 && !catalog) {
+    // Fast read-only path: steady heartbeat with no updates, no catalog change, no policy/version update, and no pending/active work
+    if (ready && updates.length === 0 && !catalog && !policy) {
       const mem = this.liveSeen.get(device);
-      if (mem && mem.boot === boot && mem.platform === platform) {
-        const devCheck = this.db.prepare('SELECT boot,revoked,approval_mode FROM devices WHERE id=?').get(device) as { boot: string | null; revoked: number; approval_mode?: string | null } | undefined;
+      if (mem && mem.boot === boot && mem.platform === platform && (!agentVersion || mem.agentVersion === agentVersion)) {
+        const devCheck = this.db.prepare('SELECT boot,revoked,caps,approval_mode FROM devices WHERE id=?').get(device) as { boot: string | null; revoked: number; caps?: string; approval_mode?: string | null } | undefined;
         if (devCheck && !devCheck.revoked && devCheck.boot === boot) {
           const hasWork = this.db.prepare(`SELECT 1 FROM tasks WHERE device=? AND status IN ${outstandingSql} LIMIT 1`).get(device);
           if (!hasWork) {
             mem.seen = now;
             mem.dirty = true;
-            return { jobs: [], cancel: [], ack: [], approvalMode: normalizeApprovalMode(devCheck.approval_mode) };
+            const fastCaps = parseDeviceCaps(devCheck.caps);
+            return {
+              jobs: [],
+              cancel: [],
+              ack: [],
+              approvalMode: normalizeApprovalMode(devCheck.approval_mode),
+              gatewayVersion: projectVersion,
+              ...(fastCaps ? { capabilities: fastCaps } : {})
+            };
           }
         }
       }
     }
 
-    return this.tx(() => {
+    const taskEvents: string[] = [];
+    const freedUsers = new Set<string>();
+    const reply = this.tx(() => {
       const dev = this.db.prepare('SELECT * FROM devices WHERE id=? AND revoked=0').get(device) as DeviceRow | undefined;
       if (!dev || this.db.prepare('SELECT 1 FROM retired_boots WHERE device=? AND boot=?').get(device, boot)) return;
-      for (const t of this.db.prepare(`SELECT id FROM tasks WHERE device=? AND status IN ${outstandingSql} AND op NOT IN (${operationPlaceholders})`).all(device, ...names))
-        this.finish(String(t.id), 'interrupted', 'This operation is unavailable on the current Agent.');
-      if (dev.boot && dev.boot !== boot) {
-        this.db.prepare('INSERT INTO retired_boots VALUES(?,?)').run(device, dev.boot);
-        for (const t of this.db.prepare(`SELECT id FROM tasks WHERE device=? AND status IN ${liveSql}`).all(device))
-          this.finish(String(t.id), 'interrupted', 'Agent restarted before reporting the result. Work is not replayed.');
+      for (const t of this.db.prepare(`SELECT id,user_id FROM tasks WHERE device=? AND status IN ${outstandingSql} AND op NOT IN (${operationPlaceholders})`).all(device, ...names) as { id: string; user_id: string | null }[]) {
+        const taskId = String(t.id);
+        this.finish(taskId, 'interrupted', 'This operation is unavailable on the current Agent.');
+        taskEvents.push(taskId);
+        if (t.user_id) freedUsers.add(String(t.user_id));
       }
-      if (catalog) this.db.prepare('INSERT INTO device_catalog VALUES(?,?) ON CONFLICT(device) DO UPDATE SET catalog=excluded.catalog').run(device, JSON.stringify(catalog));
-      this.db.prepare('UPDATE devices SET boot=?,seen=?,last_seen=MAX(COALESCE(last_seen,0),?),platform=? WHERE id=?')
-        .run(boot, ready ? now : 0, now, platform, device);
-      if (ready) this.liveSeen.set(device, { seen: now, boot, platform, dirty: false });
-      else this.liveSeen.delete(device);
 
       const ack: string[] = [];
-      for (const u of updates) {
-        const t = this.task(u.id);
-        if (!t || device !== t.device || boot !== t.boot) { ack.push(u.id); continue; }
-        if (terminal.some(s => s === t.status)) { ack.push(u.id); continue; }
-        if (u.seq <= t.seq || (t.status === 'running' && u.status === 'awaiting_approval')) continue;
-        if (terminal.some(s => s === u.status)) {
-          this.finish(u.id, u.status, u.output ?? '', u.result);
-          ack.push(u.id);
-        } else {
-          if (t.status !== u.status) this.audit('task_' + u.status, { id: u.id }, t.user_id);
-          this.db.prepare('UPDATE tasks SET status=?,seq=?,changed=?,output=? WHERE id=?').run(u.status, u.seq, now, u.output ?? null, u.id);
+      if (dev.boot && dev.boot !== boot) {
+        // Flush buffered terminal results from the immediately preceding boot before retiring it.
+        if (!this.db.prepare('SELECT 1 FROM retired_boots WHERE device=? AND boot=?').get(device, dev.boot)) {
+          for (const u of updates) {
+            if (u.boot === dev.boot && terminal.some(s => s === u.status)) {
+              this.applyTaskUpdate(u, device, dev.boot, now, ack, taskEvents, freedUsers);
+            }
+          }
+        }
+        this.db.prepare('INSERT OR IGNORE INTO retired_boots VALUES(?,?)').run(device, dev.boot);
+        for (const t of this.db.prepare(`SELECT id,user_id FROM tasks WHERE device=? AND status IN ${liveSql}`).all(device) as { id: string; user_id: string | null }[]) {
+          const taskId = String(t.id);
+          this.finish(taskId, 'interrupted', 'Agent restarted before reporting the result. Work is not replayed.');
+          taskEvents.push(taskId);
+          if (t.user_id) freedUsers.add(String(t.user_id));
         }
       }
+      if (catalog) this.db.prepare('INSERT INTO device_catalog VALUES(?,?) ON CONFLICT(device) DO UPDATE SET catalog=excluded.catalog').run(device, JSON.stringify(catalog));
+      this.db.prepare('UPDATE devices SET boot=?,seen=?,last_seen=MAX(COALESCE(last_seen,0),?),platform=?,agent_version=COALESCE(?,agent_version) WHERE id=?')
+        .run(boot, ready ? now : 0, now, platform, agentVersion ?? null, device);
+      if (policy) {
+        this.db.prepare('UPDATE devices SET policy=?, policy_updated_at=? WHERE id=?')
+          .run(JSON.stringify(policy), now, device);
+      }
+      const nextAgentVersion = agentVersion ?? (dev.agent_version ? String(dev.agent_version) : null);
+      if (ready) this.liveSeen.set(device, { seen: now, boot, platform, agentVersion: nextAgentVersion, dirty: false });
+      else this.liveSeen.delete(device);
+
+      for (const u of updates) {
+        if (u.boot && u.boot !== boot) {
+          if (!ack.includes(u.id)) ack.push(u.id);
+          continue;
+        }
+        this.applyTaskUpdate(u, device, boot, now, ack, taskEvents, freedUsers);
+      }
       const approvalMode = normalizeApprovalMode(dev.approval_mode);
+      const ownerRow = dev.user_id
+        ? (this.db.prepare('SELECT email FROM users WHERE id=?').get(dev.user_id) as { email?: string | null } | undefined)
+        : undefined;
+      const parsedCaps = parseDeviceCaps(dev.caps);
+      const deviceMeta = {
+        ...(dev.name ? { deviceName: String(dev.name).slice(0, 128) } : {}),
+        ...(ownerRow?.email ? { userEmail: String(ownerRow.email).slice(0, 256) } : {}),
+        ...(parsedCaps ? { capabilities: parsedCaps } : {})
+      };
       const active = this.db.prepare(`SELECT * FROM tasks WHERE device=? AND status IN ${liveSql} ORDER BY created`).all(device) as TaskRow[];
-      if (!ready) return { jobs: [], cancel: active.filter(task => task.cancel).map(task => task.id), ack, approvalMode };
-      const pending = this.db.prepare("SELECT * FROM tasks WHERE device=? AND status='queued' AND deadline>? ORDER BY created LIMIT ?")
-        .all(device, now, Math.max(0, maxActive - active.length)) as TaskRow[];
+      if (!ready) return { jobs: [], cancel: active.filter(task => task.cancel).map(task => task.id), ack, approvalMode, gatewayVersion: projectVersion, ...deviceMeta };
+      const deviceSlots = Math.max(0, maxActive - active.length);
+      let dispatchLimit = deviceSlots;
+      if (dev.user_id && dispatchLimit > 0) {
+        const userLiveRow = this.db.prepare(`SELECT count(*) AS n FROM tasks WHERE user_id=? AND status IN ${liveSql}`).get(dev.user_id) as { n: number };
+        dispatchLimit = Math.min(deviceSlots, Math.max(0, this.maxUserActive - Number(userLiveRow.n)));
+      }
+      const pending = dispatchLimit > 0
+        ? (this.db.prepare("SELECT * FROM tasks WHERE device=? AND status='queued' AND deadline>? ORDER BY created LIMIT ?").all(device, now, dispatchLimit) as TaskRow[])
+        : [];
       for (const t of pending) {
-        this.db.prepare("UPDATE tasks SET status='dispatched',boot=?,changed=?,deadline=? WHERE id=?").run(boot, now, now + dispatchMs, t.id);
+        const leaseDeadline = Math.min(Number(t.created) + this.maxTaskLifetimeMs, now + this.taskLeaseMs);
+        this.db.prepare("UPDATE tasks SET status='dispatched',boot=?,changed=?,deadline=? WHERE id=?").run(boot, now, leaseDeadline, t.id);
+        this.db.prepare("UPDATE usage_events SET status='dispatched' WHERE task_id=?").run(t.id);
         this.audit('task_dispatched', { id: t.id, device }, t.user_id);
       }
       const jobs = [...active.filter(t => t.status === 'dispatched'), ...pending].map(t => ({ id: t.id, op: t.op, args: JSON.parse(t.args) }));
-      return { jobs, cancel: active.filter(t => t.cancel).map(t => t.id), ack, approvalMode };
+      return { jobs, cancel: active.filter(t => t.cancel).map(t => t.id), ack, approvalMode, gatewayVersion: projectVersion, ...deviceMeta };
     });
+    if (reply) {
+      this.emitTaskEvents(taskEvents);
+      this.wakeQueuedDevicesForUsers(freedUsers, device, now);
+    }
+    return reply;
   }
 
   // --- OAuth Clients ---
@@ -1093,5 +2041,393 @@ export class Store {
       createdAt: Number(row.created_at),
       lastUsedAt: row.last_used_at ? Number(row.last_used_at) : null
     };
+  }
+
+  // --- Admin Governance ---
+
+  private _revokeUserSessions(userId: string): number {
+    const res = this.db.prepare(
+      "DELETE FROM auth WHERE kind IN ('dashboard','access','code','refresh') AND json_extract(data,'$.userId')=?"
+    ).run(userId);
+    const prefix = `${userId}\0`;
+    for (const key of this.liveOAuthActivity.keys()) {
+      if (key.startsWith(prefix)) this.liveOAuthActivity.delete(key);
+    }
+    return Number(res.changes);
+  }
+
+  adminOverview(now = Date.now()) {
+    this.downgradeExpiredProUsers(now);
+    const d = new Date(now);
+    const monthStart = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1);
+    const since30d = now - 30 * day;
+    const month = utcMonthKey(now);
+
+    const userStats = this.db.prepare(
+      `SELECT
+        COUNT(*) AS total_users,
+        SUM(CASE WHEN status='active' THEN 1 ELSE 0 END) AS active_users,
+        SUM(CASE WHEN status='disabled' THEN 1 ELSE 0 END) AS disabled_users,
+        SUM(CASE WHEN plan='pro' THEN 1 ELSE 0 END) AS pro_users,
+        SUM(CASE WHEN plan='free' THEN 1 ELSE 0 END) AS free_users,
+        SUM(CASE WHEN role='admin' THEN 1 ELSE 0 END) AS admin_users
+      FROM users`
+    ).get() as Record<string, number | null>;
+
+    const allDevices = this.devices();
+    const activeDevices = allDevices.filter(dev => !dev.revoked);
+    const onlineDevices = activeDevices.filter(dev => dev.online).length;
+
+    const monthCalls = this.monthlyCalls(undefined, now);
+    const monthBillableRow = this.db.prepare('SELECT COALESCE(SUM(billable_calls),0) AS n FROM usage_monthly WHERE month=?')
+      .get(month) as { n: number };
+    const last30dRow = this.db.prepare('SELECT COUNT(*) AS n FROM usage_events WHERE created_at>=?')
+      .get(since30d) as { n: number };
+    const activeTasksRow = this.db.prepare(`SELECT COUNT(*) AS n FROM tasks WHERE status NOT IN ${doneSql}`)
+      .get() as { n: number };
+    const activeInvitesRow = this.db.prepare(
+      'SELECT COUNT(*) AS n FROM registration_invites WHERE revoked=0 AND used_count<max_uses AND (expires_at IS NULL OR expires_at>?)'
+    ).get(now) as { n: number };
+    const activeCodesRow = this.db.prepare(
+      'SELECT COUNT(*) AS n FROM redeem_codes WHERE revoked=0 AND used_count<max_uses AND (expires_at IS NULL OR expires_at>?)'
+    ).get(now) as { n: number };
+    const totalRedemptionsRow = this.db.prepare('SELECT COUNT(*) AS n FROM redeem_redemptions')
+      .get() as { n: number };
+
+    return {
+      users: {
+        total: Number(userStats.total_users ?? 0),
+        active: Number(userStats.active_users ?? 0),
+        disabled: Number(userStats.disabled_users ?? 0),
+        pro: Number(userStats.pro_users ?? 0),
+        free: Number(userStats.free_users ?? 0),
+        admin: Number(userStats.admin_users ?? 0)
+      },
+      devices: {
+        total: activeDevices.length,
+        online: onlineDevices,
+        offline: activeDevices.length - onlineDevices,
+        revoked: allDevices.length - activeDevices.length
+      },
+      usage: {
+        month,
+        monthStart: new Date(monthStart).toISOString(),
+        monthCalls,
+        monthBillableCalls: Number(monthBillableRow.n ?? 0),
+        last30dCalls: Number(last30dRow.n ?? 0),
+        activeTasks: Number(activeTasksRow.n ?? 0)
+      },
+      codes: {
+        activeInvites: Number(activeInvitesRow.n ?? 0),
+        activeRedeemCodes: Number(activeCodesRow.n ?? 0),
+        totalRedemptions: Number(totalRedemptionsRow.n ?? 0)
+      },
+      generatedAt: new Date(now).toISOString()
+    };
+  }
+
+  adminListUsers(options?: { search?: string; role?: string; status?: string; plan?: string; limit?: number; now?: number }) {
+    const now = options?.now ?? Date.now();
+    this.downgradeExpiredProUsers(now);
+    const month = utcMonthKey(now);
+    const defaultQuota = this.getDefaultFreeMonthlyQuota();
+
+    const rows = this.db.prepare('SELECT * FROM users ORDER BY created_at ASC').all() as Record<string, unknown>[];
+    const billableRows = this.db.prepare('SELECT user_id, billable_calls FROM usage_monthly WHERE month=?')
+      .all(month) as { user_id: string; billable_calls: number }[];
+    const billableMap = new Map(billableRows.map(r => [String(r.user_id), Number(r.billable_calls)]));
+
+    const deviceCounts = new Map<string, { total: number; online: number }>();
+    for (const dev of this.devices()) {
+      if (dev.revoked || !dev.userId) continue;
+      const cur = deviceCounts.get(dev.userId) ?? { total: 0, online: 0 };
+      cur.total++;
+      if (dev.online) cur.online++;
+      deviceCounts.set(dev.userId, cur);
+    }
+
+    const search = (options?.search ?? '').trim().toLowerCase();
+    const limit = Math.max(1, Math.min(200, options?.limit ?? 100));
+
+    const items = rows.map(row => {
+      const user = mapUser(row);
+      const devStat = deviceCounts.get(user.id) ?? { total: 0, online: 0 };
+      const billableCalls = billableMap.get(user.id) ?? 0;
+      return {
+        ...user,
+        planExpiresAt: user.planExpiresAt ? new Date(user.planExpiresAt).toISOString() : null,
+        effectiveQuota: user.plan === 'pro' ? null : (user.customMonthlyQuota ?? defaultQuota),
+        billableMonthlyCalls: billableCalls,
+        deviceCount: devStat.total,
+        onlineDeviceCount: devStat.online,
+        createdAt: new Date(Number(row.created_at)).toISOString(),
+        lastLoginAt: row.last_login_at ? new Date(Number(row.last_login_at)).toISOString() : null
+      };
+    }).filter(u => {
+      if (options?.role && u.role !== options.role) return false;
+      if (options?.status && u.status !== options.status) return false;
+      if (options?.plan && u.plan !== options.plan) return false;
+      if (search) {
+        const hay = `${u.email ?? ''} ${u.displayName ?? ''} ${u.id}`.toLowerCase();
+        if (!hay.includes(search)) return false;
+      }
+      return true;
+    });
+
+    return items.slice(0, limit);
+  }
+
+  adminSetUserStatus(targetUserId: string, status: 'active' | 'disabled', actorUserId: string) {
+    return this.tx(() => {
+      if (targetUserId === actorUserId && status === 'disabled') {
+        throw new Error('Cannot disable your own admin account.');
+      }
+      const target = this.findUserById(targetUserId);
+      if (!target) return null;
+      this.db.prepare('UPDATE users SET status=? WHERE id=?').run(status, targetUserId);
+      const revokedSessions = status === 'disabled' ? this._revokeUserSessions(targetUserId) : 0;
+      this.audit('admin_user_status_updated', {
+        targetUserId,
+        email: target.email,
+        status,
+        revokedSessions
+      }, actorUserId);
+      return {
+        user: this.findUserById(targetUserId)!,
+        revokedSessions
+      };
+    });
+  }
+
+  adminForceLogoutUser(targetUserId: string, actorUserId: string): { revokedSessions: number } | null {
+    return this.tx(() => {
+      const target = this.findUserById(targetUserId);
+      if (!target) return null;
+      const revokedSessions = this._revokeUserSessions(targetUserId);
+      this.audit('admin_user_force_logout', {
+        targetUserId,
+        email: target.email,
+        revokedSessions
+      }, actorUserId);
+      return { revokedSessions };
+    });
+  }
+
+  adminUpdateUserPlan(
+    targetUserId: string,
+    input: { plan: 'free' | 'pro'; durationDays?: number | null; customMonthlyQuota?: number | null; now?: number },
+    actorUserId: string
+  ): PlanQuotaStatus | null {
+    return this.tx(() => {
+      const now = input.now ?? Date.now();
+      this._downgradeExpiredProUsers(now, targetUserId);
+      const target = this.findUserById(targetUserId);
+      if (!target) return null;
+
+      let newExpiresAt: number | null = null;
+      if (input.plan === 'pro' && input.durationDays !== null && input.durationDays !== undefined) {
+        const base = target.plan === 'pro' && target.planExpiresAt ? Math.max(now, target.planExpiresAt) : now;
+        newExpiresAt = base + input.durationDays * day;
+      }
+
+      this.db.prepare('UPDATE users SET plan=?, plan_expires_at=? WHERE id=?').run(input.plan, newExpiresAt, targetUserId);
+      if (input.customMonthlyQuota !== undefined) {
+        this.db.prepare('UPDATE users SET custom_monthly_quota=? WHERE id=?').run(input.customMonthlyQuota, targetUserId);
+      }
+
+      this.audit('admin_user_plan_updated', {
+        targetUserId,
+        email: target.email,
+        previousPlan: target.plan,
+        newPlan: input.plan,
+        durationDays: input.durationDays ?? null,
+        newExpiresAt: newExpiresAt ? new Date(newExpiresAt).toISOString() : null,
+        ...(input.customMonthlyQuota !== undefined ? { customMonthlyQuota: input.customMonthlyQuota } : {})
+      }, actorUserId);
+
+      return this._buildUserPlanStatus(targetUserId, now)!;
+    });
+  }
+
+  adminListRegistrationInvites(limit = 100, now = Date.now()) {
+    const rows = this.db.prepare(
+      `SELECT r.*, u.email AS created_by_email
+       FROM registration_invites r
+       LEFT JOIN users u ON u.id = r.created_by
+       ORDER BY r.created_at DESC
+       LIMIT ?`
+    ).all(limit) as Record<string, unknown>[];
+    return rows.map(r => {
+      const expiresAt = r.expires_at !== null && r.expires_at !== undefined ? Number(r.expires_at) : null;
+      const revoked = Boolean(r.revoked);
+      const usedCount = Number(r.used_count ?? 0);
+      const maxUses = Number(r.max_uses ?? 1);
+      const active = !revoked && usedCount < maxUses && (expiresAt === null || expiresAt > now);
+      return {
+        codeHash: String(r.code_hash),
+        prefix: String(r.code_prefix),
+        note: r.note ? String(r.note) : null,
+        maxUses,
+        usedCount,
+        expiresAt: expiresAt ? new Date(expiresAt).toISOString() : null,
+        revoked,
+        active,
+        createdByEmail: r.created_by_email ? String(r.created_by_email) : null,
+        createdAt: new Date(Number(r.created_at)).toISOString()
+      };
+    });
+  }
+
+  revokeRegistrationInvite(codeHash: string, actorUserId?: string): boolean {
+    return this.tx(() => {
+      const row = this.db.prepare('SELECT code_prefix FROM registration_invites WHERE code_hash=? AND revoked=0')
+        .get(codeHash) as { code_prefix: string } | undefined;
+      if (!row) return false;
+      this.db.prepare('UPDATE registration_invites SET revoked=1 WHERE code_hash=?').run(codeHash);
+      this.audit('registration_invite_revoked', { prefix: row.code_prefix }, actorUserId);
+      return true;
+    });
+  }
+
+  adminListRedeemCodes(limit = 100, now = Date.now()) {
+    const rows = this.db.prepare(
+      `SELECT c.*, u.email AS created_by_email
+       FROM redeem_codes c
+       LEFT JOIN users u ON u.id = c.created_by
+       ORDER BY c.created_at DESC
+       LIMIT ?`
+    ).all(limit) as Record<string, unknown>[];
+    return rows.map(r => {
+      const expiresAt = r.expires_at !== null && r.expires_at !== undefined ? Number(r.expires_at) : null;
+      const revoked = Boolean(r.revoked);
+      const usedCount = Number(r.used_count ?? 0);
+      const maxUses = Number(r.max_uses ?? 1);
+      const active = !revoked && usedCount < maxUses && (expiresAt === null || expiresAt > now);
+      return {
+        codeHash: String(r.code_hash),
+        prefix: String(r.code_prefix),
+        tier: (redeemTiers.some(t => t === r.tier) ? r.tier : 'monthly') as RedeemTier,
+        durationDays: r.duration_days !== null && r.duration_days !== undefined ? Number(r.duration_days) : null,
+        note: r.note ? String(r.note) : null,
+        maxUses,
+        usedCount,
+        expiresAt: expiresAt ? new Date(expiresAt).toISOString() : null,
+        revoked,
+        active,
+        createdByEmail: r.created_by_email ? String(r.created_by_email) : null,
+        createdAt: new Date(Number(r.created_at)).toISOString()
+      };
+    });
+  }
+
+  adminListRedemptions(limit = 50) {
+    const rows = this.db.prepare(
+      `SELECT r.*, u.email AS user_email
+       FROM redeem_redemptions r
+       LEFT JOIN users u ON u.id = r.user_id
+       ORDER BY r.redeemed_at DESC, r.id DESC
+       LIMIT ?`
+    ).all(limit) as Record<string, unknown>[];
+    return rows.map(r => ({
+      id: Number(r.id),
+      codePrefix: String(r.code_prefix),
+      userId: String(r.user_id),
+      userEmail: r.user_email ? String(r.user_email) : null,
+      tier: (redeemTiers.some(t => t === r.tier) ? r.tier : 'monthly') as RedeemTier,
+      durationDays: r.duration_days !== null && r.duration_days !== undefined ? Number(r.duration_days) : null,
+      previousPlan: r.previous_plan === 'pro' ? 'pro' : 'free',
+      newPlan: r.new_plan === 'pro' ? 'pro' : 'free',
+      newExpiresAt: r.new_expires_at !== null && r.new_expires_at !== undefined ? new Date(Number(r.new_expires_at)).toISOString() : null,
+      redeemedAt: new Date(Number(r.redeemed_at)).toISOString()
+    }));
+  }
+
+  adminListDevices(options?: { search?: string; status?: string; limit?: number }) {
+    const userRows = this.db.prepare('SELECT id, email, display_name FROM users').all() as {
+      id: string; email: string | null; display_name: string | null;
+    }[];
+    const userMap = new Map(userRows.map(u => [String(u.id), u]));
+    const search = (options?.search ?? '').trim().toLowerCase();
+    const limit = Math.max(1, Math.min(500, options?.limit ?? 200));
+
+    return this.devices()
+      .map(dev => {
+        const { policy: _policy, ...rest } = dev;
+        const owner = dev.userId ? userMap.get(dev.userId) : undefined;
+        return {
+          ...rest,
+          ownerEmail: owner?.email ? String(owner.email) : null,
+          ownerDisplayName: owner?.display_name ? String(owner.display_name) : null
+        };
+      })
+      .filter(dev => {
+        if (options?.status === 'online' && !dev.online) return false;
+        if (options?.status === 'offline' && (dev.online || dev.revoked)) return false;
+        if (options?.status === 'revoked' && !dev.revoked) return false;
+        if (search) {
+          const hay = `${dev.name} ${dev.id} ${dev.ownerEmail ?? ''} ${dev.ownerDisplayName ?? ''}`.toLowerCase();
+          if (!hay.includes(search)) return false;
+        }
+        return true;
+      })
+      .slice(0, limit);
+  }
+
+  adminRevokeDevice(deviceId: string, actorUserId: string): boolean {
+    const taskEvents: string[] = [];
+    const freedUsers = new Set<string>();
+    const revoked = this.tx(() => {
+      const row = this.db.prepare('SELECT id, user_id, name FROM devices WHERE id=? AND revoked=0')
+        .get(deviceId) as { id: string; user_id: string | null; name: string } | undefined;
+      if (!row) return false;
+      this.db.prepare('UPDATE devices SET revoked=1, seen=0 WHERE id=?').run(deviceId);
+      this.liveSeen.delete(deviceId);
+      this.interruptRevokedDeviceTasks(deviceId, taskEvents, freedUsers);
+      this.audit('admin_device_revoked', {
+        device: deviceId,
+        name: row.name,
+        ownerUserId: row.user_id
+      }, actorUserId);
+      return true;
+    });
+    if (revoked) {
+      this.hooks.onDeviceWake?.(deviceId);
+      this.emitTaskEvents(taskEvents);
+      this.wakeQueuedDevicesForUsers(freedUsers, deviceId);
+    }
+    return revoked;
+  }
+
+  adminRecentAudit(options?: { limit?: number; event?: string; search?: string }) {
+    const limit = Math.max(1, Math.min(200, options?.limit ?? 100));
+    const eventFilter = (options?.event ?? '').trim();
+    const search = (options?.search ?? '').trim().toLowerCase();
+    const scanLimit = eventFilter || search ? 500 : limit;
+    const rows = this.db.prepare(
+      `SELECT a.id, a.user_id, a.at, a.event, a.details, u.email AS user_email
+       FROM audit a
+       LEFT JOIN users u ON u.id = a.user_id
+       ORDER BY a.id DESC
+       LIMIT ?`
+    ).all(scanLimit) as Record<string, unknown>[];
+
+    return rows
+      .map(row => ({
+        id: Number(row.id),
+        userId: row.user_id ? String(row.user_id) : null,
+        userEmail: row.user_email ? String(row.user_email) : null,
+        at: new Date(Number(row.at)).toISOString(),
+        event: String(row.event),
+        details: JSON.parse(String(row.details))
+      }))
+      .filter(row => {
+        if (eventFilter && row.event !== eventFilter) return false;
+        if (search) {
+          const hay = `${row.event} ${row.userEmail ?? ''} ${row.userId ?? ''} ${JSON.stringify(row.details)}`.toLowerCase();
+          if (!hay.includes(search)) return false;
+        }
+        return true;
+      })
+      .slice(0, limit);
   }
 }

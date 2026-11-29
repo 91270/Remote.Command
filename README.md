@@ -90,7 +90,8 @@ npx --yes --ignore-scripts --package=./remote-command-0.5.3.tgz remote-command r
 </details>
 
 > [!TIP]
-> 最小化 Debian 环境需安装 `procps`。使用 Markdown 转 PDF 功能需本机安装 Chrome 或 Chromium。
+> 最小化 Debian 环境需安装 `procps`。使用 Markdown 转 PDF 功能需本机安装 Chrome 或 Chromium。  
+> 若需对可执行的终端命令（`exec`）实施操作系统级强隔离，可使用非 root 容器模板运行 Agent，详见 [Agent Docker 强隔离指南](docs/agent-isolation.md)（[English](docs/agent-isolation.en.md)）。
 
 ---
 
@@ -249,6 +250,7 @@ RCM_TEST_TLS=1 RCM_TEST_TTY=1 npm test
 | 文档 | 内容说明 |
 | --- | --- |
 | [架构说明](docs/architecture.md) | Gateway、Agent 与核心执行器的整体架构设计 |
+| [Agent 容器强隔离指南](docs/agent-isolation.md)（[EN](docs/agent-isolation.en.md)） | 非 root Docker 容器部署、最小目录挂载与强隔离验证指南 |
 | [开发环境部署](docs/development.md)（[EN](docs/development.en.md)） | 本地 Gateway、Cloudflare Tunnel、Google OIDC 与联调排查指南 |
 | [生产部署与运维](docs/production.md)（[EN](docs/production.en.md)） | 生产环境部署、Google OAuth、Nginx、镜像打包与备份恢复 |
 | [客户端分析](docs/client-analysis.md) | 官方客户端配对与工具转发机制分析 |

@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
-import { createServer } from 'node:net';
+import { randomUUID } from 'node:crypto';
+import { createConnection, createServer } from 'node:net';
+import { gunzipSync } from 'node:zlib';
 import { createServer as httpsServer, request as httpsRequest } from 'node:https';
 import { request as httpRequest } from 'node:http';
-import { mkdtemp, mkdir, readdir, rm, readFile, writeFile, rename, stat } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, realpath, rm, readFile, writeFile, rename, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -254,8 +256,7 @@ test('OAuth + Streamable HTTP + Gateway + Agent + native tools, including reconn
     await writeFile(join(ws, 'hello.txt'), 'there is a needle\r\nsecond line\r\n');
     await writeFile(oauthSecretFile, clientSecret + '\n');
     await writeFile(ownerKeyFile, owner + '\n');
-    await writeFile(config, JSON.stringify({ gateway: agentOrigin, workspace: ws, stateDir, allowInsecureLoopback: !proxy,
-      capabilities: ['read', 'write', 'exec'] }));
+    await writeFile(config, JSON.stringify({ gateway: agentOrigin, workspace: ws, stateDir, allowInsecureLoopback: !proxy }));
     const seedStore = new Store(db);
     const createdOwner = seedStore.createGoogleUser({
       sub: 'e2e-owner-sub',
@@ -354,6 +355,9 @@ test('OAuth + Streamable HTTP + Gateway + Agent + native tools, including reconn
     assert.ok(Array.isArray(blocked.structuredContent.guidance) && blocked.structuredContent.guidance.length > 0);
     assert.equal((await tool('list_devices')).length, 0);
     const whoBefore = await tool('who_am_i');
+    const nowDate = new Date();
+    const expectedMonth = `${nowDate.getUTCFullYear()}-${String(nowDate.getUTCMonth() + 1).padStart(2, '0')}`;
+    const expectedReset = new Date(Date.UTC(nowDate.getUTCFullYear(), nowDate.getUTCMonth() + 1, 1)).toISOString();
     assert.deepEqual(whoBefore, {
       user: 'owner@example.com',
       displayName: 'Owner',
@@ -361,9 +365,30 @@ test('OAuth + Streamable HTTP + Gateway + Agent + native tools, including reconn
       username: null,
       role: 'admin',
       plan: 'pro',
+      planExpiresAt: null,
       authMethods: ['google'],
       devices: { paired: 0, online: 0, offline: 0, selectedDevice: null },
-      usage: { retainedCalls: 0, monthlyCalls: 0, activeTasks: 0, callQuota: null },
+      usage: {
+        retainedCalls: 0,
+        monthlyCalls: 0,
+        billableMonthlyCalls: 0,
+        activeTasks: 0,
+        callQuota: null,
+        planQuota: {
+          plan: 'pro',
+          planExpiresAt: null,
+          month: expectedMonth,
+          used: 0,
+          limit: null,
+          remaining: null,
+          percent: 0,
+          status: 'unlimited',
+          warning: false,
+          exceeded: false,
+          resetAt: expectedReset
+        },
+        softQuota: null
+      },
       version: pkgVersion
     });
     const store = new Store(db);
@@ -407,6 +432,40 @@ test('OAuth + Streamable HTTP + Gateway + Agent + native tools, including reconn
     assert.equal((await fetch(resource, { headers: jwt(credential) })).status, 401);
     const deviceInfo = async () => (await tool('list_devices')).find(entry => entry.id === device);
     await until(async () => (await deviceInfo())?.online);
+    const realWs = await realpath(ws);
+    const initialPolicyDevice = await until(async () => {
+      const info = await deviceInfo();
+      return info?.policy?.blockedCommandsCount >= 20 ? info : undefined;
+    });
+    assert.equal(initialPolicyDevice.agentVersion, pkgVersion);
+    assert.equal(initialPolicyDevice.policy.workspace, realWs);
+    assert.equal(initialPolicyDevice.policy.allowedDirectories.includes(realWs), true);
+    assert.equal(initialPolicyDevice.policy.blockedCommandsPreview.includes('sudo'), true);
+    assert.equal(initialPolicyDevice.policy.capabilities.includes('read'), true);
+    assert.ok(initialPolicyDevice.policy.updatedAt);
+    const overviewPolicyRes = await fetch(origin + '/manage/api/overview', { headers: { Cookie: dashCookie } });
+    assert.equal(overviewPolicyRes.status, 200);
+    const overviewPolicyBody = await overviewPolicyRes.json();
+    assert.equal(overviewPolicyBody.gatewayVersion, pkgVersion);
+    assert.deepEqual(overviewPolicyBody.devices.find(d => d.id === device)?.policy, initialPolicyDevice.policy);
+
+    const subWs = join(realWs, 'sub-policy');
+    await mkdir(subWs, { recursive: true });
+    const coreCfgPath = join(stateDir, 'core', 'config.json');
+    const coreCfg = JSON.parse((await readFile(coreCfgPath, 'utf8')).replace(/^\uFEFF/, ''));
+    coreCfg.allowedDirectories = [realWs, subWs];
+    coreCfg.blockedCommands = [...(Array.isArray(coreCfg.blockedCommands) ? coreCfg.blockedCommands : []), 'rcm_e2e_blocked_cmd'];
+    await writeFile(coreCfgPath + '.tmp', JSON.stringify(coreCfg, null, 2), 'utf8');
+    await rename(coreCfgPath + '.tmp', coreCfgPath);
+    const updatedPolicyDevice = await until(async () => {
+      const info = await deviceInfo();
+      return info?.policy?.blockedCommandsPreview?.includes('rcm_e2e_blocked_cmd')
+        && info?.policy?.allowedDirectories?.includes(subWs)
+        ? info
+        : undefined;
+    });
+    assert.equal(updatedPolicyDevice.policy.allowedDirectories.includes(subWs), true);
+
     await call('select_device', { device_id: device });
     assert.equal((await call('read_file', { deviceId: device, path: join(ws, 'hello.txt') })).isError, true);
     assert.equal((await call('remote_devices')).isError, true);
@@ -559,4 +618,567 @@ test('OAuth + Streamable HTTP + Gateway + Agent + native tools, including reconn
     await assert.rejects(() => readFile(join(stateDir, 'identity.json')), /ENOENT/);
   } catch (e) { t.diagnostic(stdout()); throw e; }
   finally { await client?.close(); await stop(agent); await stop(gateway); proxy?.closeAllConnections(); proxy?.close(); globalThis.fetch = originalFetch; await rm(temp, { recursive: true, force: true }); }
+});
+
+test('RCM_MONTHLY_SOFT_QUOTA surfaces soft alert in who_am_i without blocking device calls', { timeout: 20000 }, async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'rcm-soft-quota-'));
+  const db = join(temp, 'gateway.sqlite');
+  const p = await port();
+  const origin = `http://127.0.0.1:${p}`;
+  const env = {
+    ...process.env,
+    STATE_DB: db,
+    PUBLIC_ORIGIN: origin,
+    ALLOW_INSECURE_LOOPBACK: '1',
+    PORT: String(p),
+    BIND_HOST: '127.0.0.1',
+    OWNER_KEY: secret(),
+    GOOGLE_CLIENT_ID: 'fixture-google-client',
+    GOOGLE_CLIENT_SECRET: 'fixture-google-secret',
+    RCM_MONTHLY_SOFT_QUOTA: '2',
+    RCM_SYNC_WAIT_MS: '1000'
+  };
+  let gateway, client;
+  try {
+    const seedStore = new Store(db);
+    const created = seedStore.createGoogleUser({
+      sub: 'e2e-soft-quota-sub',
+      email: 'softquota@example.com',
+      displayName: 'Soft Quota User',
+      avatarUrl: null,
+      adminEmails: new Set()
+    });
+    assert.equal(created.status, 'ok');
+    const accessToken = secret();
+    seedStore.putAuth(accessToken, 'access', 3600000, { userId: created.user.id, scope: 'remote:use' });
+    const catalog = JSON.parse(await readFile('vendor/desktop-commander-full/catalog.json', 'utf8'));
+    const dev = seedStore.pair(seedStore.invite('SoftBox', ['read'], created.user.id), secret());
+    const boot = secret();
+    seedStore.sync(dev.id, boot, 'linux', [], catalog);
+    // Seed 2 completed calls in the current month (100% of RCM_MONTHLY_SOFT_QUOTA=2)
+    for (let i = 0; i < 2; i++) {
+      const task = seedStore.submit(dev.id, 'dc_call', { tool: 'read_file', arguments: { path: 'x.txt' } }, created.user.id);
+      seedStore.finish(task.id, 'succeeded', 'ok');
+    }
+    seedStore.db.close();
+
+    gateway = start(['dist/gateway.js'], { env });
+    await until(async () => (await fetch(origin + '/healthz')).ok);
+
+    client = new Client({ name: 'soft-quota-client', version: '1.0.0' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(origin + '/mcp'), { requestInit: { headers: jwt(accessToken) } }));
+    const whoRes = await client.callTool({ name: 'who_am_i', arguments: {} });
+    const who = JSON.parse(whoRes.content[0].text);
+    assert.equal(who.usage.monthlyCalls, 2);
+    assert.equal(who.usage.softQuota.limit, 2);
+    assert.equal(who.usage.softQuota.status, 'exceeded');
+    assert.equal(who.usage.softQuota.warning, true);
+    assert.equal(who.usage.softQuota.blocking, false);
+    assert.match(who.usage.softQuota.message, /not blocked/);
+
+    // Verify self-hosted device calls are NOT blocked when soft quota is exceeded
+    const readRes = await client.callTool({ name: 'read_file', arguments: { device_id: dev.id, path: 'y.txt' } });
+    const readPayload = JSON.parse(readRes.content[0].text);
+    assert.equal(readRes.isError, undefined);
+    assert.ok(readPayload.call_id);
+    assert.equal(readPayload.status, 'queued');
+  } finally {
+    await client?.close();
+    await stop(gateway);
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('RCM_RESULT_TTL_MINUTES purges expired task payloads while get_tool_result returns clear metadata notice', { timeout: 20000 }, async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'rcm-result-ttl-'));
+  const db = join(temp, 'gateway.sqlite');
+  const p = await port();
+  const origin = `http://127.0.0.1:${p}`;
+  const env = {
+    ...process.env,
+    STATE_DB: db,
+    PUBLIC_ORIGIN: origin,
+    ALLOW_INSECURE_LOOPBACK: '1',
+    PORT: String(p),
+    BIND_HOST: '127.0.0.1',
+    OWNER_KEY: secret(),
+    GOOGLE_CLIENT_ID: 'fixture-google-client',
+    GOOGLE_CLIENT_SECRET: 'fixture-google-secret',
+    RCM_RESULT_TTL_MINUTES: '1'
+  };
+  let gateway, client;
+  try {
+    const seedStore = new Store(db);
+    const created = seedStore.createGoogleUser({
+      sub: 'e2e-ttl-sub',
+      email: 'ttl-e2e@example.com',
+      displayName: 'TTL E2E User',
+      avatarUrl: null,
+      adminEmails: new Set()
+    });
+    assert.equal(created.status, 'ok');
+    const accessToken = secret();
+    seedStore.putAuth(accessToken, 'access', 3600000, { userId: created.user.id, scope: 'remote:use' });
+    const dev = seedStore.pair(seedStore.invite('TTLBox', ['read'], created.user.id), secret());
+    seedStore.sync(dev.id, secret(), 'linux', []);
+
+    const expired = seedStore.submit(dev.id, 'dc_call', { tool: 'read_file', arguments: { path: '/secret/expired.txt' } }, created.user.id);
+    seedStore.finish(expired.id, 'succeeded', 'TOP_SECRET_FILE_BODY', { content: [{ type: 'text', text: 'TOP_SECRET_MCP_BODY' }] });
+    seedStore.db.prepare('UPDATE tasks SET changed=? WHERE id=?').run(Date.now() - 2 * 60_000, expired.id);
+    seedStore.db.close();
+
+    gateway = start(['dist/gateway.js'], { env });
+    await until(async () => (await fetch(origin + '/healthz')).ok);
+
+    client = new Client({ name: 'ttl-client', version: '1.0.0' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(origin + '/mcp'), { requestInit: { headers: jwt(accessToken) } }));
+
+    const toolRes = await client.callTool({ name: 'get_tool_result', arguments: { call_id: expired.id } });
+    assert.equal(toolRes.isError, undefined);
+    const body = JSON.parse(toolRes.content[0].text);
+    assert.equal(body.call_id, expired.id);
+    assert.equal(body.status, 'succeeded');
+    assert.equal(body.toolName, 'read_file');
+    assert.equal(body.payloadPurged, true);
+    assert.ok(body.payloadPurgedAt);
+    assert.equal(body.output, null);
+    assert.equal(Object.hasOwn(body, 'result'), false);
+    assert.match(body.notice, /automatically purged/i);
+    assert.equal(JSON.stringify(body).includes('TOP_SECRET'), false);
+  } finally {
+    await client?.close();
+    await stop(gateway);
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('Free plan quota enforces 80% notice, 100% device call pause while keeping devices online, and Pro redeem recovery', { timeout: 25000 }, async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'rcm-free-quota-e2e-'));
+  const db = join(temp, 'gateway.sqlite');
+  const p = await port();
+  const origin = `http://127.0.0.1:${p}`;
+  const env = {
+    ...process.env,
+    STATE_DB: db,
+    PUBLIC_ORIGIN: origin,
+    ALLOW_INSECURE_LOOPBACK: '1',
+    PORT: String(p),
+    BIND_HOST: '127.0.0.1',
+    OWNER_KEY: secret(),
+    GOOGLE_CLIENT_ID: 'fixture-google-client',
+    GOOGLE_CLIENT_SECRET: 'fixture-google-secret'
+  };
+  let gateway, client;
+  let stopDeviceLoop = false;
+  let deviceLoop;
+  try {
+    const catalog = JSON.parse(await readFile('vendor/desktop-commander-full/catalog.json', 'utf8'));
+    const seedStore = new Store(db);
+    const adminRes = seedStore.createGoogleUser({
+      sub: 'e2e-fq-admin',
+      email: 'fq-admin@example.com',
+      displayName: 'FQ Admin',
+      avatarUrl: null,
+      adminEmails: new Set()
+    });
+    assert.equal(adminRes.status, 'ok');
+    seedStore.setRegistrationMode('open');
+    const freeRes = seedStore.createGoogleUser({
+      sub: 'e2e-fq-user',
+      email: 'fq-user@example.com',
+      displayName: 'FQ User',
+      avatarUrl: null,
+      adminEmails: new Set()
+    });
+    assert.equal(freeRes.status, 'ok');
+    const freeId = freeRes.user.id;
+    seedStore.db.prepare('UPDATE users SET custom_monthly_quota=5 WHERE id=?').run(freeId);
+
+    const accessToken = secret();
+    seedStore.putAuth(accessToken, 'access', 3600000, { userId: freeId, scope: 'remote:use' });
+    const dashToken = secret();
+    const dashCsrf = secret();
+    seedStore.putAuth(dashToken, 'dashboard', 3600000, { csrf: dashCsrf, userId: freeId, username: freeRes.user.email, role: 'user' });
+    const dashCookie = `rcm_dashboard=${dashToken}`;
+
+    const devCred = secret();
+    const dev = seedStore.pair(seedStore.invite('FreeBox', ['read'], freeId), devCred);
+    const boot = randomUUID();
+    seedStore.sync(dev.id, boot, 'linux', [], catalog);
+    // Seed 4 billable calls (80% of quota 5)
+    for (let i = 0; i < 4; i++) {
+      const t = seedStore.submit(dev.id, 'dc_call', { tool: 'read_file', arguments: { path: 'a.txt' } }, freeId);
+      seedStore.finish(t.id, 'succeeded', 'ok');
+    }
+    const proCode = seedStore.createRedeemCode(adminRes.user.id, { tier: 'monthly', maxUses: 1 });
+    seedStore.db.close();
+
+    gateway = start(['dist/gateway.js'], { env });
+    await until(async () => (await fetch(origin + '/healthz')).ok);
+
+    // Lightweight simulated device worker answering /device/sync
+    let seq = 1;
+    deviceLoop = (async () => {
+      let updates = [];
+      while (!stopDeviceLoop) {
+        try {
+          const syncRes = await post(origin + '/device/sync', { boot, platform: 'linux', updates, ready: true }, jwt(devCred));
+          if (syncRes.ok) {
+            const reply = await syncRes.json();
+            updates = (reply.jobs || []).map(job => ({
+              id: job.id,
+              seq: seq++,
+              status: 'succeeded',
+              output: 'device ok',
+              result: { content: [{ type: 'text', text: 'device ok' }] }
+            }));
+          }
+        } catch { /* ignore on shutdown */ }
+        await delay(80);
+      }
+    })();
+
+    client = new Client({ name: 'free-quota-client', version: '1.0.0' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(origin + '/mcp'), { requestInit: { headers: jwt(accessToken) } }));
+
+    // 5th call (starting from 4/5 = 80%) is allowed and includes [Quota Notice]
+    const who80 = JSON.parse((await client.callTool({ name: 'who_am_i', arguments: {} })).content[0].text);
+    assert.equal(who80.plan, 'free');
+    assert.equal(who80.usage.billableMonthlyCalls, 4);
+    assert.equal(who80.usage.planQuota.status, 'warning');
+
+    const call5 = await client.callTool({ name: 'read_file', arguments: { device_id: dev.id, path: 'b.txt' } });
+    assert.equal(call5.isError, undefined);
+    assert.equal(call5.content[0].text, 'device ok');
+    assert.match(call5.content[1].text, /Quota Notice.*5\/5 \(100%\)/);
+
+    // 6th call (at 5/5 = 100%) is blocked, while device remains paired/online and control tools still work
+    const call6 = await client.callTool({ name: 'read_file', arguments: { device_id: dev.id, path: 'c.txt' } });
+    assert.equal(call6.isError, true);
+    assert.match(call6.content[0].text, /Monthly Free plan quota reached \(5\/5\)/);
+
+    const devices = JSON.parse((await client.callTool({ name: 'list_devices', arguments: {} })).content[0].text);
+    assert.equal(devices.length, 1);
+    assert.equal(devices[0].online, true);
+    assert.equal(devices[0].revoked, false);
+
+    // Redeem Pro code via dashboard API -> immediately restores device calls
+    const redeemRes = await post(
+      origin + '/manage/api/plan/redeem',
+      { code: proCode.code },
+      { Origin: origin, Cookie: dashCookie, 'X-CSRF-Token': dashCsrf }
+    );
+    assert.equal(redeemRes.status, 200);
+    assert.equal((await redeemRes.json()).planQuota.plan, 'pro');
+
+    const whoPro = JSON.parse((await client.callTool({ name: 'who_am_i', arguments: {} })).content[0].text);
+    assert.equal(whoPro.plan, 'pro');
+    assert.ok(whoPro.planExpiresAt);
+
+    const call7 = await client.callTool({ name: 'read_file', arguments: { device_id: dev.id, path: 'd.txt' } });
+    assert.equal(call7.isError, undefined);
+    assert.equal(call7.content.length, 1);
+    assert.equal(call7.content[0].text, 'device ok');
+  } finally {
+    stopDeviceLoop = true;
+    await deviceLoop;
+    await client?.close();
+    await stop(gateway);
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('HTTP Long Polling achieves low dispatch latency, >95% idle sync reduction, and pending-results recovery without write replay', { timeout: 45000 }, async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'rcm-longpoll-e2e-'));
+  const ws = join(temp, 'workspace'), stateDir = join(temp, 'private'), config = join(temp, 'agent.json');
+  const db = join(temp, 'gateway.sqlite');
+  const gwPort = await port();
+  const proxyPort = await port();
+  const gwOrigin = `http://127.0.0.1:${gwPort}`;
+  const proxyOrigin = `http://127.0.0.1:${proxyPort}`;
+  let syncRequests = 0;
+  let gzipSyncRequests = 0;
+  let lastGzipWireBytes = 0;
+  let dropNextTerminalSync = false;
+  let droppedTerminal = false;
+  const { createServer: httpCreateServer } = await import('node:http');
+  const countingProxy = httpCreateServer((req, res) => {
+    const chunks = [];
+    req.on('data', c => chunks.push(c));
+    req.on('end', () => {
+      const rawBody = Buffer.concat(chunks);
+      if (req.method === 'POST' && req.url === '/device/sync') {
+        syncRequests++;
+        const isGzip = req.headers['content-encoding'] === 'gzip';
+        if (isGzip) {
+          gzipSyncRequests++;
+          lastGzipWireBytes = rawBody.length;
+        }
+        if (dropNextTerminalSync && !droppedTerminal) {
+          try {
+            const bodyText = (isGzip ? gunzipSync(rawBody) : rawBody).toString('utf8');
+            const parsed = JSON.parse(bodyText);
+            if (Array.isArray(parsed.updates) && parsed.updates.some(u => u.status === 'succeeded' || u.status === 'failed')) {
+              droppedTerminal = true;
+              dropNextTerminalSync = false;
+              res.writeHead(502).end('simulated transient disconnect');
+              return;
+            }
+          } catch { /* ignore */ }
+        }
+      }
+      const upstream = httpRequest(gwOrigin + req.url, { method: req.method, headers: req.headers }, r => {
+        res.writeHead(r.statusCode, r.headers);
+        r.pipe(res);
+      });
+      upstream.on('error', () => { if (!res.headersSent) res.writeHead(503).end(); else res.end(); });
+      upstream.end(rawBody);
+    });
+  });
+
+  let gateway, agent, client;
+  try {
+    await countingProxy.listen(proxyPort, '127.0.0.1');
+    await once(countingProxy, 'listening');
+    await mkdir(ws);
+    await mkdir(stateDir, { mode: 0o700 });
+    await writeFile(join(ws, 'lp.txt'), 'fast long poll data\n');
+    await writeFile(join(ws, 'append.txt'), '');
+    await writeFile(config, JSON.stringify({ gateway: proxyOrigin, workspace: ws, stateDir, allowInsecureLoopback: true }));
+
+    const seedStore = new Store(db);
+    const created = seedStore.createGoogleUser({
+      sub: 'e2e-lp-sub',
+      email: 'lp-e2e@example.com',
+      displayName: 'LP E2E',
+      avatarUrl: null,
+      adminEmails: new Set()
+    });
+    assert.equal(created.status, 'ok');
+    const accessToken = secret();
+    seedStore.putAuth(accessToken, 'access', 3600000, { userId: created.user.id, scope: 'remote:use' });
+    const devCred = secret();
+    const dev = seedStore.pair(seedStore.invite('LP-Box', ['read', 'write'], created.user.id, 'client'), devCred);
+    await writeFile(join(stateDir, 'identity.json'), JSON.stringify({ origin: proxyOrigin, id: dev.id, credential: devCred }), { mode: 0o600 });
+    seedStore.db.close();
+
+    const env = {
+      ...process.env,
+      STATE_DB: db,
+      PUBLIC_ORIGIN: proxyOrigin,
+      ALLOW_INSECURE_LOOPBACK: '1',
+      PORT: String(gwPort),
+      BIND_HOST: '127.0.0.1',
+      OWNER_KEY: secret(),
+      GOOGLE_CLIENT_ID: 'fixture-google-client',
+      GOOGLE_CLIENT_SECRET: 'fixture-google-secret',
+      RCM_SYNC_WAIT_MS: '15000',
+      RCM_LONG_POLL_MS: '25000'
+    };
+    const agentEnv = { ...env, RCM_AGENT_LONG_POLL_MS: '25000' };
+
+    gateway = start(['dist/gateway.js'], { env });
+    await until(async () => (await fetch(proxyOrigin + '/healthz')).ok);
+    agent = start(['dist/agent.js', 'run', config], { env: agentEnv });
+
+    client = new Client({ name: 'lp-client', version: '1.0.0' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(proxyOrigin + '/mcp'), { requestInit: { headers: jwt(accessToken) } }));
+    await until(async () => {
+      const devs = JSON.parse((await client.callTool({ name: 'list_devices', arguments: {} })).content[0].text);
+      return devs.find(d => d.id === dev.id)?.online;
+    });
+
+    // Wait briefly for initial catalog sync to settle into an idle long-poll, then check idle traffic
+    await delay(250);
+    const baselineSyncs = syncRequests;
+    await delay(2200);
+    assert.ok(syncRequests - baselineSyncs <= 1, `Expected <=1 idle sync in 2.2s with 25s long polling, got ${syncRequests - baselineSyncs}`);
+
+    // Immediate event wakeup + synchronous return under RCM_SYNC_WAIT_MS=15000
+    const t0 = performance.now();
+    const readRes = await client.callTool({ name: 'read_file', arguments: { device_id: dev.id, path: join(ws, 'lp.txt') } });
+    const elapsedMs = performance.now() - t0;
+    assert.equal(readRes.isError, undefined);
+    assert.match(readRes.content[0].text, /fast long poll data/);
+    assert.ok(elapsedMs < 1500, `Expected fast long-poll roundtrip, took ${Math.round(elapsedMs)}ms`);
+
+    // Simulate transient 502 dropping the terminal /device/sync response on a write call, then kill Agent before ack
+    dropNextTerminalSync = true;
+    const writePromise = client.callTool({
+      name: 'write_file',
+      arguments: { device_id: dev.id, path: join(ws, 'append.txt'), content: 'ONCE_ONLY\n', mode: 'append' }
+    });
+    const pendingDir = join(stateDir, 'pending-results');
+    await until(async () => droppedTerminal && (await readdir(pendingDir)).some(f => f.endsWith('.json')));
+    // Kill crashed Agent abruptly (SIGKILL), remove lock, and start a fresh Agent (new boot)
+    agent.kill('SIGKILL');
+    await once(agent, 'exit');
+    await rm(join(stateDir, 'identity.lock'), { recursive: true, force: true });
+    await rm(join(stateDir + '.lock'), { recursive: true, force: true }).catch(() => {});
+
+    agent = start(['dist/agent.js', 'run', config], { env: agentEnv });
+    const writeOutcome = await writePromise;
+    assert.equal(writeOutcome.isError, undefined);
+    assert.match(writeOutcome.content[0].text, /Successfully|wrote|append/i);
+
+    // Verify buffered file cleaned up after ack and write operation executed strictly once
+    await until(async () => (await readdir(pendingDir)).filter(f => f.endsWith('.json')).length === 0);
+    const writtenText = await readFile(join(ws, 'append.txt'), 'utf8');
+    assert.equal(writtenText.match(/ONCE_ONLY/g)?.length, 1);
+
+    // Large dc_resource (~1.4 MB file-preview) uploads via gzip over /device/sync cleanly
+    await until(async () => {
+      const devs = JSON.parse((await client.callTool({ name: 'list_devices', arguments: {} })).content[0].text);
+      return devs.find(d => d.id === dev.id)?.online;
+    });
+    const beforeGzipSyncs = gzipSyncRequests;
+    const previewRes = await client.readResource({ uri: 'ui://desktop-commander/file-preview' });
+    assert.ok(previewRes.contents[0].text.length > 1_000_000);
+    assert.ok(gzipSyncRequests > beforeGzipSyncs, 'Expected large resource sync to use Content-Encoding: gzip');
+    assert.ok(lastGzipWireBytes > 0 && lastGzipWireBytes < 500_000, `Expected compressed wire size < 500KB, got ${lastGzipWireBytes}`);
+
+    // Aborted upload mid-stream does not log "Gateway request failed" on Gateway
+    await new Promise((resolve, reject) => {
+      const sock = createConnection(gwPort, '127.0.0.1', () => {
+        sock.write(
+          `POST /device/sync HTTP/1.1\r\nHost: 127.0.0.1:${gwPort}\r\nAuthorization: Bearer ${devCred}\r\nContent-Type: application/json\r\nContent-Length: 65536\r\n\r\n{"boot":"`
+        );
+        setTimeout(() => {
+          sock.destroy();
+          resolve();
+        }, 40);
+      });
+      sock.on('error', reject);
+    });
+    await delay(100);
+    assert.equal(gateway.output().includes('Gateway request failed'), false, gateway.output());
+  } finally {
+    await client?.close();
+    await stop(agent);
+    await stop(gateway);
+    countingProxy.closeAllConnections();
+    countingProxy.close();
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('Gateway enforces execution lease renewal and per-user backpressure with cross-device wakeup', { timeout: 25000 }, async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'rcm-lease-backpressure-'));
+  const db = join(temp, 'gateway.sqlite');
+  const p = await port();
+  const origin = `http://127.0.0.1:${p}`;
+  const env = {
+    ...process.env,
+    STATE_DB: db,
+    PUBLIC_ORIGIN: origin,
+    ALLOW_INSECURE_LOOPBACK: '1',
+    PORT: String(p),
+    BIND_HOST: '127.0.0.1',
+    OWNER_KEY: secret(),
+    GOOGLE_CLIENT_ID: 'fixture-google-client',
+    GOOGLE_CLIENT_SECRET: 'fixture-google-secret',
+    RCM_SYNC_WAIT_MS: '3000',
+    RCM_LONG_POLL_MS: '15000',
+    RCM_TASK_LEASE_MS: '1000',
+    RCM_MAX_USER_ACTIVE: '1',
+    RCM_MAX_USER_WAITING: '2'
+  };
+  let gateway, client;
+  const ac = new AbortController();
+  try {
+    const catalog = JSON.parse(await readFile('vendor/desktop-commander-full/catalog.json', 'utf8'));
+    const seedStore = new Store(db);
+    const userRes = seedStore.createGoogleUser({
+      sub: 'e2e-bp-sub',
+      email: 'bp@example.com',
+      displayName: 'BP User',
+      avatarUrl: null,
+      adminEmails: new Set()
+    });
+    assert.equal(userRes.status, 'ok');
+    const accessToken = secret();
+    seedStore.putAuth(accessToken, 'access', 3600000, { userId: userRes.user.id, scope: 'remote:use' });
+    const credA = secret(), credB = secret();
+    const devA = seedStore.pair(seedStore.invite('DevA', ['read'], userRes.user.id), credA);
+    const devB = seedStore.pair(seedStore.invite('DevB', ['read'], userRes.user.id), credB);
+    const bootA = randomUUID(), bootB = randomUUID();
+    seedStore.sync(devA.id, bootA, 'linux', [], catalog);
+    seedStore.sync(devB.id, bootB, 'linux', [], catalog);
+    seedStore.db.close();
+
+    gateway = start(['dist/gateway.js'], { env });
+    await until(async () => (await fetch(origin + '/healthz')).ok);
+
+    client = new Client({ name: 'bp-client', version: '1.0.0' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(origin + '/mcp'), { requestInit: { headers: jwt(accessToken) } }));
+
+    // devA takes Task 1, holds it > 1s while renewing its lease
+    const res1Promise = client.callTool({ name: 'read_file', arguments: { device_id: devA.id, path: 'a.txt' } });
+    const pollA1 = await (await post(origin + '/device/sync', { boot: bootA, platform: 'linux', updates: [], ready: true, waitMs: 5000 }, jwt(credA))).json();
+    assert.equal(pollA1.jobs.length, 1);
+    const job1 = pollA1.jobs[0];
+
+    // Renew lease at 500ms so job1 stays alive past initial 1000ms lease
+    await delay(500);
+    await post(origin + '/device/sync', { boot: bootA, platform: 'linux', updates: [{ id: job1.id, seq: 2, status: 'running', output: 'renewed' }], ready: true }, jwt(credA));
+
+    // Put devB in a long poll, submit b1 (wakes devB immediately with 0 slots), then submit b2 (maxUserWaiting=2) and verify b3 hits limit
+    const pollBPromise = fetch(origin + '/device/sync', {
+      method: 'POST',
+      signal: ac.signal,
+      headers: { 'Content-Type': 'application/json', ...jwt(credB) },
+      body: JSON.stringify({ boot: bootB, platform: 'linux', updates: [], ready: true, waitMs: 5000 })
+    }).then(r => r.json());
+
+    const b1Promise = client.callTool({ name: 'read_file', arguments: { device_id: devB.id, path: 'b1.txt' } });
+    const wokenInitial = await pollBPromise;
+    assert.equal(wokenInitial.jobs.length, 0);
+
+    const b2Promise = client.callTool({ name: 'read_file', arguments: { device_id: devB.id, path: 'b2.txt' } });
+    await delay(80);
+    const b3Res = await client.callTool({ name: 'read_file', arguments: { device_id: devB.id, path: 'b3.txt' } });
+    assert.equal(b3Res.isError, true);
+    assert.match(b3Res.content[0].text, /account task queue is full/);
+
+    const pollBWaiting = fetch(origin + '/device/sync', {
+      method: 'POST',
+      signal: ac.signal,
+      headers: { 'Content-Type': 'application/json', ...jwt(credB) },
+      body: JSON.stringify({ boot: bootB, platform: 'linux', updates: [], ready: true, waitMs: 5000 })
+    }).then(r => r.json());
+
+    // Wait past initial 1000ms lease before completing job1 on devA -> frees userActive slot and wakes devB's long poll!
+    await delay(550);
+    const wakeAt = performance.now();
+    await post(origin + '/device/sync', {
+      boot: bootA,
+      platform: 'linux',
+      updates: [{ id: job1.id, seq: 3, status: 'succeeded', output: 'a-ok', result: { content: [{ type: 'text', text: 'a-ok' }] } }],
+      ready: true
+    }, jwt(credA));
+
+    const res1 = await res1Promise;
+    assert.equal(res1.isError, undefined);
+    assert.equal(res1.content[0].text, 'a-ok');
+
+    const pollBDispatched = await pollBWaiting;
+    assert.ok(performance.now() - wakeAt < 1000, 'Sibling device devB should wake up immediately when devA finishes');
+    assert.equal(pollBDispatched.jobs.length, 1);
+
+    // Finish b1 on devB and cancel/complete b2 so b1Promise resolves cleanly
+    await post(origin + '/device/sync', {
+      boot: bootB,
+      platform: 'linux',
+      updates: [{ id: pollBDispatched.jobs[0].id, seq: 1, status: 'succeeded', output: 'b-ok', result: { content: [{ type: 'text', text: 'b-ok' }] } }],
+      ready: true
+    }, jwt(credB));
+    const b1Res = await b1Promise;
+    assert.equal(b1Res.content[0].text, 'b-ok');
+    await b2Promise;
+  } finally {
+    ac.abort();
+    await client?.close();
+    await stop(gateway);
+    await rm(temp, { recursive: true, force: true });
+  }
 });

@@ -49,7 +49,11 @@
 
         <div id="admin-nav-group" hidden>
           <div class="nav-section-label">管理后台</div>
-          <button type="button" class="nav-link" data-panel="admin-overview">全站管理（即将上线）</button>
+          <button type="button" class="nav-link" data-panel="admin-overview">全站概览</button>
+          <button type="button" class="nav-link" data-panel="admin-users">用户与套餐</button>
+          <button type="button" class="nav-link" data-panel="admin-codes">邀请码与兑换码</button>
+          <button type="button" class="nav-link" data-panel="admin-fleet">全站设备与审计</button>
+          <button type="button" class="nav-link" data-panel="admin-policy">系统策略</button>
         </div>
       </nav>
 
@@ -217,7 +221,7 @@
 
       <!-- Panel 2: Usage -->
       <section id="panel-usage" class="panel" aria-label="用量" hidden>
-        <div class="kpi-grid">
+        <div class="kpi-grid usage-kpi-grid">
           <article class="kpi-card">
             <p class="kpi-label">本月工具调用</p>
             <p id="usage-month-value" class="kpi-value">0 / 10,000</p>
@@ -225,9 +229,19 @@
             <p id="usage-month-sub" class="kpi-sub">0% 已使用 · 每月 1 日 00:00 UTC 重置</p>
           </article>
           <article class="kpi-card">
-            <p class="kpi-label">日均调用</p>
-            <p id="usage-daily-avg" class="kpi-value">0</p>
-            <p class="kpi-sub">本月累计调用 ÷ 本月已过天数</p>
+            <p class="kpi-label">近 30 天调用</p>
+            <p id="usage-30d-value" class="kpi-value">0</p>
+            <p id="usage-daily-avg-sub" class="kpi-sub">本月日均 0 次/天</p>
+          </article>
+          <article class="kpi-card">
+            <p class="kpi-label">成功率（近 30 天）</p>
+            <p id="usage-success-rate" class="kpi-value">—</p>
+            <p id="usage-success-sub" class="kpi-sub">暂无已结束调用</p>
+          </article>
+          <article class="kpi-card">
+            <p class="kpi-label">平均耗时（近 30 天）</p>
+            <p id="usage-avg-duration" class="kpi-value">—</p>
+            <p id="usage-duration-sub" class="kpi-sub">仅统计脱敏元数据</p>
           </article>
         </div>
 
@@ -235,10 +249,36 @@
           <div class="card-head">
             <div>
               <h2>调用趋势</h2>
-              <p>近 6 个月按月统计（不含敏感参数与结果正文）</p>
+              <p id="usage-trend-subtitle">近 30 天按日统计（不含敏感参数与结果正文）</p>
+            </div>
+            <div class="segmented" role="tablist" aria-label="趋势时间范围">
+              <button type="button" class="seg-btn usage-range-btn active" role="tab" aria-selected="true" data-usage-range="30d">近 30 天</button>
+              <button type="button" class="seg-btn usage-range-btn" role="tab" aria-selected="false" data-usage-range="6m">近 6 个月</button>
             </div>
           </div>
-          <div id="usage-chart" class="usage-chart-wrap" aria-label="近 6 个月调用柱状图"></div>
+          <div id="usage-chart" class="usage-chart-wrap" aria-label="调用趋势柱状图"></div>
+        </div>
+
+        <div class="usage-breakdown-grid">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Top 工具排行</h2>
+                <p>近 30 天调用次数前 10</p>
+              </div>
+            </div>
+            <div id="usage-top-tools" class="usage-rank-list" aria-live="polite"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>设备调用分布</h2>
+                <p>近 30 天各设备调用占比与表现</p>
+              </div>
+            </div>
+            <div id="usage-devices" class="usage-rank-list" aria-live="polite"></div>
+          </div>
         </div>
       </section>
 
@@ -252,9 +292,10 @@
                 <span id="badge-plan-free" class="pill online" hidden>当前套餐</span>
               </div>
               <p class="plan-price">$0 <span class="subtle">/ 月</span></p>
+              <p id="plan-free-usage" class="subtle"></p>
             </div>
             <ul class="plan-features">
-              <li>每月 10,000 次工具调用（每月 1 日重置）</li>
+              <li>每月 10,000 次有效设备调用（每月 1 日 00:00 UTC 重置）</li>
               <li>支持 ChatGPT 及标准 Remote MCP 客户端</li>
               <li>工作区隔离、本地人工审批与审计记录</li>
             </ul>
@@ -268,14 +309,33 @@
                 <span id="badge-plan-pro" class="pill online" hidden>当前套餐</span>
               </div>
               <p class="plan-price">Unlimited</p>
+              <p id="plan-pro-expiry" class="subtle" hidden></p>
             </div>
             <ul class="plan-features">
               <li>无限次月度工具调用，重度自动化无限制</li>
               <li>全功能多设备管理与持续演进支持</li>
-              <li>支持管理员授权或兑换码自助激活（#23 即将上线）</li>
+              <li>支持月卡 / 季卡 / 年卡 / 永久兑换码或管理员授权激活</li>
             </ul>
-            <button id="plan-upgrade-btn" type="button" class="primary">兑换码升级（即将上线）</button>
+            <button id="plan-upgrade-btn" type="button" class="primary">输入兑换码激活 Pro</button>
           </article>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Pro 兑换码激活</h2>
+              <p>输入管理员发放的 Pro 兑换码（支持月卡、季卡、年卡、永久卡），激活后立即恢复无限次调用。</p>
+            </div>
+          </div>
+          <form id="redeem-form" class="redeem-row">
+            <input id="redeem-code-input" name="code" type="text" maxlength="64" autocomplete="off" spellcheck="false" placeholder="例如：PRO-XXXXX-XXXXX-XXXXX" aria-label="Pro 兑换码" required>
+            <button id="redeem-submit-btn" type="submit" class="primary">立即激活 Pro</button>
+          </form>
+          <p id="redeem-feedback" class="subtle" role="status"></p>
+          <div id="redeem-history-wrap" hidden>
+            <h3>最近兑换记录</h3>
+            <div id="redeem-history" class="device-list" aria-live="polite"></div>
+          </div>
         </div>
 
         <div class="card">
@@ -328,14 +388,14 @@
           </div>
 
           <div id="activity-tasks-view" class="table-wrap">
-            <table>
+            <table class="tasks-table">
               <thead><tr><th scope="col">工具</th><th scope="col">设备</th><th scope="col">状态</th><th scope="col">创建时间</th><th scope="col">操作</th></tr></thead>
               <tbody id="tasks"></tbody>
             </table>
           </div>
 
           <div id="activity-audit-view" class="table-wrap" hidden>
-            <table>
+            <table class="audit-table">
               <thead><tr><th scope="col">时间</th><th scope="col">事件</th><th scope="col">详细信息</th></tr></thead>
               <tbody id="audit"></tbody>
             </table>
@@ -388,11 +448,194 @@
         </div>
       </section>
 
-      <!-- Admin Placeholder (for #24) -->
-      <section id="panel-admin-overview" class="panel" aria-label="全站管理" hidden>
+      <!-- Admin Panel 1: Site Overview -->
+      <section id="panel-admin-overview" class="panel" aria-label="全站概览" hidden>
+        <div class="kpi-grid usage-kpi-grid">
+          <article class="kpi-card">
+            <p class="kpi-label">全站用户</p>
+            <p id="admin-kpi-users" class="kpi-value">0</p>
+            <p id="admin-kpi-users-sub" class="kpi-sub">Pro 0 · Free 0</p>
+          </article>
+          <article class="kpi-card">
+            <p class="kpi-label">全站在线设备</p>
+            <p id="admin-kpi-devices" class="kpi-value">0</p>
+            <p id="admin-kpi-devices-sub" class="kpi-sub">共 0 台已配对设备</p>
+          </article>
+          <article class="kpi-card">
+            <p class="kpi-label">本月全站调用</p>
+            <p id="admin-kpi-calls" class="kpi-value">0</p>
+            <p id="admin-kpi-calls-sub" class="kpi-sub">有效计费 0 次</p>
+          </article>
+          <article class="kpi-card">
+            <p class="kpi-label">可用邀请与兑换码</p>
+            <p id="admin-kpi-codes" class="kpi-value">0</p>
+            <p id="admin-kpi-codes-sub" class="kpi-sub">已核销 0 次</p>
+          </article>
+        </div>
+
+        <div class="admin-quick-grid">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>成员与套餐治理</h2>
+                <p>查看所有 Google 注册账号，按需启停账号、强制踢下线或调整 Free/Pro 套餐与配额。</p>
+              </div>
+              <button type="button" class="secondary admin-jump" data-jump-panel="admin-users">前往用户管理</button>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>邀请码与兑换码发行</h2>
+                <p>签发注册邀请码或批量生成 Pro 月/季/年/永久兑换码，随时作废并追踪核销记录。</p>
+              </div>
+              <button type="button" class="secondary admin-jump" data-jump-panel="admin-codes">前往发行中心</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Admin Panel 2: Users & Plans -->
+      <section id="panel-admin-users" class="panel" aria-label="用户与套餐" hidden>
         <div class="card">
-          <h2>管理员后台（#24 规划中）</h2>
-          <p class="subtle">你当前以管理员身份登录。用户管理、Free/Pro 套餐治理、邀请码与 Pro 兑换码、全站设备与审计监控将在 Issue #24 中接入此分组。</p>
+          <div class="card-head">
+            <div>
+              <h2>用户与套餐列表</h2>
+              <p>所有账号均通过 Google OIDC 注册登录；禁用账号或强制下线会立即吊销其控制台与 OAuth 会话。</p>
+            </div>
+            <div class="heading-actions filters">
+              <input id="admin-user-search" type="search" aria-label="搜索用户" placeholder="搜索邮箱、昵称或 ID">
+              <select id="admin-user-plan" aria-label="按套餐筛选">
+                <option value="">全部套餐</option>
+                <option value="free">Free</option>
+                <option value="pro">Pro</option>
+              </select>
+              <select id="admin-user-status" aria-label="按状态筛选">
+                <option value="">全部状态</option>
+                <option value="active">正常</option>
+                <option value="disabled">已禁用</option>
+              </select>
+            </div>
+          </div>
+          <div id="admin-users-list" class="device-list" aria-live="polite"></div>
+        </div>
+      </section>
+
+      <!-- Admin Panel 3: Invites & Redeem Codes -->
+      <section id="panel-admin-codes" class="panel" aria-label="邀请码与兑换码" hidden>
+        <div class="card">
+          <div class="card-head">
+            <div class="segmented" role="tablist" aria-label="码管理视图切换">
+              <button type="button" class="seg-btn active" data-admin-codes="invites">注册邀请码</button>
+              <button type="button" class="seg-btn" data-admin-codes="redeem">Pro 兑换码</button>
+            </div>
+          </div>
+
+          <div id="admin-invites-view">
+            <form id="admin-invite-form" class="admin-form-grid">
+              <label>备注说明<input id="admin-invite-note" type="text" maxlength="120" placeholder="例如：团队新成员"></label>
+              <label>可用次数<input id="admin-invite-uses" type="number" min="1" max="1000" value="1" required></label>
+              <label>有效天数（留空永久）<input id="admin-invite-days" type="number" min="1" max="365" placeholder="例如：7"></label>
+              <div class="admin-form-submit"><button type="submit" class="primary">生成注册邀请码</button></div>
+            </form>
+            <div id="admin-invite-created" class="admin-created-box" hidden>
+              <strong>新生成的注册邀请码（仅显示一次，请妥善保存）</strong>
+              <div class="copy-field">
+                <code id="admin-invite-code-value"></code>
+                <button id="copy-admin-invite" type="button" class="secondary">复制</button>
+              </div>
+            </div>
+            <div id="admin-invites-list" class="device-list" aria-live="polite"></div>
+          </div>
+
+          <div id="admin-redeem-view" hidden>
+            <form id="admin-redeem-form" class="admin-form-grid">
+              <label>套餐时长
+                <select id="admin-redeem-tier">
+                  <option value="monthly">Pro 月卡（30 天）</option>
+                  <option value="quarterly">Pro 季卡（90 天）</option>
+                  <option value="yearly">Pro 年卡（365 天）</option>
+                  <option value="lifetime">Pro 永久卡</option>
+                </select>
+              </label>
+              <label>生成数量<input id="admin-redeem-count" type="number" min="1" max="20" value="1" required></label>
+              <label>单码可用人数<input id="admin-redeem-uses" type="number" min="1" max="10000" value="1" required></label>
+              <label>有效天数（留空永久）<input id="admin-redeem-days" type="number" min="1" max="3650" placeholder="例如：90"></label>
+              <label>备注说明<input id="admin-redeem-note" type="text" maxlength="120" placeholder="例如：内测福利"></label>
+              <div class="admin-form-submit"><button type="submit" class="primary">批量生成兑换码</button></div>
+            </form>
+            <div id="admin-redeem-created" class="admin-created-box" hidden>
+              <strong>新生成的 Pro 兑换码（仅显示一次，请立即复制分发）</strong>
+              <pre id="admin-redeem-codes-output" class="output"></pre>
+              <div class="heading-actions"><button id="copy-admin-redeem-codes" type="button" class="secondary">复制全部兑换码</button></div>
+            </div>
+            <div id="admin-redeem-codes-list" class="device-list" aria-live="polite"></div>
+            <div id="admin-redemptions-wrap" class="admin-sub-section">
+              <h3>全站近期核销记录</h3>
+              <div id="admin-redemptions-list" class="device-list" aria-live="polite"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Admin Panel 4: Fleet Devices & Global Audit -->
+      <section id="panel-admin-fleet" class="panel" aria-label="全站设备与审计" hidden>
+        <div class="card">
+          <div class="card-head">
+            <div class="segmented" role="tablist" aria-label="全站监控视图切换">
+              <button type="button" class="seg-btn active" data-admin-fleet="devices">全站设备</button>
+              <button type="button" class="seg-btn" data-admin-fleet="audit">全站审计</button>
+            </div>
+            <div id="admin-fleet-device-filters" class="heading-actions filters">
+              <input id="admin-device-search" type="search" aria-label="搜索全站设备" placeholder="搜索设备名、ID 或归属邮箱">
+              <select id="admin-device-status" aria-label="按设备状态筛选">
+                <option value="">全部状态</option>
+                <option value="online">在线</option>
+                <option value="offline">离线</option>
+                <option value="revoked">已撤销</option>
+              </select>
+            </div>
+            <div id="admin-fleet-audit-filters" class="heading-actions filters" hidden>
+              <input id="admin-audit-search" type="search" aria-label="搜索全站审计" placeholder="搜索事件、用户邮箱或详情">
+            </div>
+          </div>
+
+          <div id="admin-fleet-devices-view">
+            <div id="admin-devices-list" class="device-list" aria-live="polite"></div>
+          </div>
+
+          <div id="admin-fleet-audit-view" class="table-wrap" hidden>
+            <table class="audit-table">
+              <thead><tr><th scope="col">时间</th><th scope="col">事件</th><th scope="col">详细信息（含操作人）</th></tr></thead>
+              <tbody id="admin-audit-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- Admin Panel 5: System Policy -->
+      <section id="panel-admin-policy" class="panel" aria-label="系统策略" hidden>
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>全局运行策略</h2>
+              <p>修改后立即生效（其中正文保留时长会同步作用于 Gateway 下一次定时维护周期）。</p>
+            </div>
+          </div>
+          <form id="admin-policy-form" class="admin-policy-form">
+            <label for="policy-reg-mode">新用户注册模式</label>
+            <select id="policy-reg-mode">
+              <option value="invite_only">仅凭管理员邀请码注册（invite_only）</option>
+              <option value="open">开放 Google 自动注册（open）</option>
+              <option value="closed">关闭新用户注册（closed）</option>
+            </select>
+            <label for="policy-free-quota">Free 套餐默认月度配额（次/月）</label>
+            <input id="policy-free-quota" type="number" min="1" max="10000000" required>
+            <label for="policy-result-ttl">终态任务正文短时保留时长（分钟，0 表示关闭提前清理）</label>
+            <input id="policy-result-ttl" type="number" min="0" max="525600" required>
+            <p id="admin-policy-feedback" class="subtle" role="status"></p>
+            <div class="dialog-actions"><button type="submit" class="primary">保存系统策略</button></div>
+          </form>
         </div>
       </section>
     </main>
@@ -421,6 +664,14 @@
       <button type="button" class="seg-btn os-tab" data-os="linux">Linux</button>
     </div>
 
+    <label class="service-toggle-row" for="device-install-service">
+      <input id="device-install-service" type="checkbox">
+      <span class="service-toggle-text">
+        <strong>注册为后台常驻服务（开机自启）</strong>
+        <small>配对成功后自动注册并启动系统用户后台服务（LaunchAgent / systemd / Task Scheduler），重启电脑自动重连。</small>
+      </span>
+    </label>
+
     <div id="os-panel-unix" class="method-box">
       <strong>快速安装启动 <span class="method-badge">推荐</span></strong>
       <p class="subtle">自动检测或下载便携版 Node.js 24（无需 sudo）并启动 Remote Agent。</p>
@@ -431,8 +682,14 @@
     </div>
 
     <div id="os-panel-windows" class="method-box" hidden>
-      <strong>PowerShell 一键启动 <span class="method-badge">推荐</span></strong>
-      <p class="subtle">自动检测或下载便携版 Node.js 24 并连接当前 Gateway。</p>
+      <strong>一键下载双击安装器 <span class="method-badge">推荐</span></strong>
+      <p class="subtle">无需手动打开 PowerShell，下载后双击即可自动安装便携版 Node.js 24、创建桌面快捷方式并连接。</p>
+      <div class="win-launcher-row">
+        <a id="download-device-cmd" class="primary button-link" href="/install/remote-windows.cmd" download="remote-windows.cmd">下载一键启动器 (.cmd)</a>
+      </div>
+      <div class="win-method-divider">
+        <span class="subtle">或复制 PowerShell 一键命令</span>
+      </div>
       <div class="copy-field">
         <code id="device-start-ps"></code>
         <button id="copy-device-ps" type="button" class="primary">复制命令</button>
@@ -459,36 +716,28 @@
   </dialog>
 
   <!-- One-time Invite Token Dialog -->
-  <dialog id="pair-dialog" aria-labelledby="pair-title">
+  <dialog id="pair-dialog" class="pairing-dialog" aria-labelledby="pair-title">
     <form id="pair-form">
       <div class="dialog-heading"><h2 id="pair-title">创建一次性令牌</h2><button type="button" data-close class="icon-button" aria-label="关闭">×</button></div>
       <p class="dialog-sub">生成一个 10 分钟内有效的配对令牌，用于无浏览器环境的设备接入。</p>
       <label for="device-name">设备名称</label><input id="device-name" name="name" type="text" maxlength="80" placeholder="例如：MacBook-Pro" required>
-      <fieldset class="cap-group"><legend>设备权限</legend>
+      <fieldset class="cap-group"><legend>权限模式</legend>
         <div class="cap-list">
           <label class="cap-option">
-            <input type="checkbox" name="capabilities" value="read" checked>
-            <span class="cap-text"><strong>读取与搜索</strong><small>浏览目录、读取和搜索工作区文件</small></span>
-            <span class="cap-badge readonly">只读</span>
+            <input type="radio" name="permissionPreset" value="full" checked>
+            <span class="cap-text"><strong>完全访问</strong><small>允许读取、写入和运行命令，直接执行</small></span>
+            <span class="cap-badge recommended">推荐</span>
           </label>
           <label class="cap-option">
-            <input type="checkbox" name="capabilities" value="write">
-            <span class="cap-text"><strong>写入与编辑</strong><small>新建、修改或移动工作区内的文件</small></span>
-            <span class="cap-badge">需本机审批</span>
+            <input type="radio" name="permissionPreset" value="safe">
+            <span class="cap-text"><strong>安全模式</strong><small>允许读取和写入，运行命令前需要授权</small></span>
           </label>
           <label class="cap-option">
-            <input type="checkbox" name="capabilities" value="exec">
-            <span class="cap-text"><strong>运行命令</strong><small>启动本地终端命令与管理进程会话</small></span>
-            <span class="cap-badge">需本机审批</span>
+            <input type="radio" name="permissionPreset" value="readonly">
+            <span class="cap-text"><strong>仅读取</strong><small>仅浏览和搜索工作区文件，禁止修改与运行命令</small></span>
           </label>
         </div>
       </fieldset>
-      <label for="pair-approval-mode">本机二次审批</label>
-      <select id="pair-approval-mode" name="approvalMode">
-        <option value="client" selected>信任客户端（免本机二次确认，推荐）</option>
-        <option value="exec-only">仅运行命令需本机终端 y/n 确认</option>
-        <option value="strict">写入与命令均需本机终端 y/n 确认</option>
-      </select>
       <div class="dialog-actions"><button type="button" data-close class="secondary">取消</button><button class="primary" type="submit">生成令牌</button></div>
     </form>
     <div id="pair-result" hidden>
@@ -502,7 +751,7 @@
   </dialog>
 
   <!-- Device Code Verification Dialog -->
-  <dialog id="verify-dialog" aria-labelledby="verify-title">
+  <dialog id="verify-dialog" class="pairing-dialog" aria-labelledby="verify-title">
     <form id="verify-form">
       <div class="dialog-heading"><h2 id="verify-title">确认设备配对</h2><button type="button" data-close class="icon-button" aria-label="关闭">×</button></div>
       <p class="dialog-sub">核对终端显示的配对短码并选择授予该设备的权限边界。</p>
@@ -533,34 +782,23 @@
           </div>
           <span class="pill">待确认</span>
         </div>
-        <label for="verify-name">设备显示名称（可选）</label>
-        <input id="verify-name" name="name" type="text" maxlength="80" placeholder="输入便于识别的设备名">
-        <fieldset class="cap-group"><legend>授予设备的权限</legend>
+        <fieldset class="cap-group"><legend>权限模式</legend>
           <div class="cap-list">
             <label class="cap-option">
-              <input type="checkbox" name="capabilities" value="read" checked>
-              <span class="cap-text"><strong>读取与搜索</strong><small>浏览目录、读取和搜索工作区文件</small></span>
-              <span class="cap-badge readonly">只读</span>
+              <input type="radio" name="permissionPreset" value="full" checked>
+              <span class="cap-text"><strong>完全访问</strong><small>允许读取、写入和运行命令，直接执行</small></span>
+              <span class="cap-badge recommended">推荐</span>
             </label>
             <label class="cap-option">
-              <input type="checkbox" name="capabilities" value="write">
-              <span class="cap-text"><strong>写入与编辑</strong><small>新建、修改或移动工作区内的文件</small></span>
-              <span class="cap-badge">需本机审批</span>
+              <input type="radio" name="permissionPreset" value="safe">
+              <span class="cap-text"><strong>安全模式</strong><small>允许读取和写入，运行命令前需要授权</small></span>
             </label>
             <label class="cap-option">
-              <input type="checkbox" name="capabilities" value="exec">
-              <span class="cap-text"><strong>运行命令</strong><small>启动本地终端命令与管理进程会话</small></span>
-              <span class="cap-badge">需本机审批</span>
+              <input type="radio" name="permissionPreset" value="readonly">
+              <span class="cap-text"><strong>仅读取</strong><small>仅浏览和搜索工作区文件，禁止修改与运行命令</small></span>
             </label>
           </div>
         </fieldset>
-        <label for="verify-approval-mode">本机二次审批</label>
-        <select id="verify-approval-mode" name="approvalMode">
-          <option value="client" selected>信任客户端（免本机二次确认，推荐）</option>
-          <option value="exec-only">仅运行命令需本机终端 y/n 确认</option>
-          <option value="strict">写入与命令均需本机终端 y/n 确认</option>
-        </select>
-        <p class="subtle">实际执行边界同时受设备本地配置限制。</p>
       </div>
       <p id="verify-error" class="error" role="alert"></p>
       <div id="verify-actions" class="dialog-actions" hidden><button id="deny-device" type="button" class="danger">拒绝</button><button type="submit" class="primary">授权设备</button></div>
@@ -573,9 +811,35 @@
     <div class="device-main"><span id="task-detail-status"></span><p id="task-meta" class="subtle"></p></div>
     <div class="copy-field"><code id="task-id"></code><button id="copy-task-id" type="button" class="secondary">复制任务 ID</button></div>
     <p id="task-approval" class="notice" hidden>请在操作设备的终端查看请求并确认。</p>
+    <p id="task-purged-notice" class="notice" hidden></p>
     <h3>输出与结果</h3>
     <pre id="task-output" class="output"></pre>
     <div class="dialog-actions"><button id="cancel-task" type="button" class="danger">请求取消任务</button><button type="button" data-close class="secondary">关闭</button></div>
+  </dialog>
+
+  <!-- Admin User Plan Dialog -->
+  <dialog id="admin-plan-dialog" aria-labelledby="admin-plan-title">
+    <form id="admin-plan-form">
+      <div class="dialog-heading"><h2 id="admin-plan-title">调整用户套餐与配额</h2><button type="button" data-close class="icon-button" aria-label="关闭">×</button></div>
+      <p id="admin-plan-user-label" class="dialog-sub"></p>
+      <label for="admin-plan-select">目标套餐</label>
+      <select id="admin-plan-select">
+        <option value="free">Free（按月计费额度）</option>
+        <option value="pro">Pro（Unlimited 无限次）</option>
+      </select>
+      <div id="admin-plan-duration-wrap">
+        <label for="admin-plan-duration">Pro 授权时长</label>
+        <select id="admin-plan-duration">
+          <option value="permanent">永久有效</option>
+          <option value="30">顺延 30 天（月卡）</option>
+          <option value="90">顺延 90 天（季卡）</option>
+          <option value="365">顺延 365 天（年卡）</option>
+        </select>
+      </div>
+      <label for="admin-plan-custom-quota">单用户月度配额覆盖（仅 Free 生效，留空使用全站默认）</label>
+      <input id="admin-plan-custom-quota" type="number" min="1" max="10000000" placeholder="留空表示继承全站默认额度">
+      <div class="dialog-actions"><button type="button" data-close class="secondary">取消</button><button type="submit" class="primary">保存更改</button></div>
+    </form>
   </dialog>
 
   <!-- Generic Confirm / Rename Dialog -->

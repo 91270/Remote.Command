@@ -73,7 +73,7 @@ docker compose logs --tail 50 gateway
 1. 将 [Nginx 站点示例](../deploy/nginx/remote-command.conf) 复制到宿主机 Nginx 已启用站点目录（如 `/etc/nginx/conf.d/remote-command.conf`），将 `server_name`、`ssl_certificate`、`ssl_certificate_key` 替换为你的生产域名与证书路径。
 2. 示例已包含以下关键配置：
    - `client_max_body_size 40m;`：与 Gateway 的 40 MiB 同步体积上限一致。
-   - `proxy_buffering off;`、`proxy_cache off;`：保障 MCP 流式响应与心跳实时透传。
+   - `proxy_buffering off;`、`proxy_cache off;`、`proxy_read_timeout 65s;`：保障 MCP 流式响应与 25s `/device/sync` HTTP Long Polling 长连接稳定透传不超时。
    - 完整保留 `Host`、`X-Forwarded-Proto`、`X-Forwarded-For`、`X-Real-IP` 请求头。
 3. **宝塔等面板用户必看**：若已有通用静态规则（如 `location ~ \.well-known`），会截获 OAuth 自动发现请求并返回 404，务必添加优先前缀规则将 `/.well-known/oauth-` 转发给 Gateway：
 
@@ -158,7 +158,27 @@ shasum -a 256 -c remote-command-<version>-SHA256SUMS
 
 ## 5. Agent 安装与后台服务托管
 
-将 Agent 解包到当前用户管理的固定目录并按锁文件安装依赖，即可注册为系统用户级后台服务（开机/登录自启）：
+### 一键安装并启用后台常驻（推荐）
+
+首次通过 Gateway 安装脚本或 CLI 接入设备时，可直接附加 `--install-service`（Windows PowerShell 使用 `?service=1`），在配对完成后自动安装并启动当前用户级后台常驻服务，并打印可用的启停与状态管理命令：
+
+```sh
+# macOS / Linux
+curl -fsSL https://mcp.example.com/install.sh | bash -s -- --install-service
+
+# 或在已安装 CLI 中执行
+remote-command remote --gateway https://mcp.example.com --install-service
+```
+
+```powershell
+# Windows：在控制台「添加设备」下载 remote-windows.cmd 双击运行，或执行以下 PowerShell（自动创建桌面快捷方式可选 ?shortcut=1）
+irm 'https://mcp.example.com/install.ps1?service=1' | iex
+# 或下载双击安装器：https://mcp.example.com/install/remote-windows.cmd?service=1
+```
+
+### 手动解包与独立服务注册
+
+将 Agent 解包到当前用户管理的固定目录并按锁文件安装依赖，也可手动注册为系统用户级后台服务（开机/登录自启）：
 
 ### macOS / Linux
 
@@ -195,7 +215,7 @@ node "$rcm_client/dist/remote-cli.js" service install "$HOME/.remote-command/age
 
 ## 6. 在线备份与恢复演练
 
-备份文件包含用户、设备配对、工具结果与审计历史，请仅限管理员读写，并在异机保留加密副本。SQLite 快照之外，还需单独备份 `.env`、`data/.owner_key`、Compose 和 Nginx 配置。
+备份文件包含用户、设备配对、审计历史以及尚未过期的近期工具结果，请仅限管理员读写，并在异机保留加密副本。Gateway 默认在任务结束 **30 分钟**（`RCM_RESULT_TTL_MINUTES`）后自动清空任务正文（`args` / `output` / `mcp_result`），有效缩短敏感正文在备份中的暴露窗口。SQLite 快照之外，还需单独备份 `.env`、`data/.owner_key`、Compose 和 Nginx 配置。
 
 ### 在线备份与校验
 
@@ -241,7 +261,11 @@ docker compose up -d --wait gateway
 | **服务健康** | `/healthz`（存活）与 `/readyz`（数据库可访问）均返回 `200`。 |
 | **HTTPS 与 OAuth** | 确认 TLS 证书有效，`/.well-known/oauth-protected-resource/mcp` 指向你的 HTTPS Gateway，且 `/auth/google/start` 能正常重定向到 Google 授权页。 |
 | **日志与磁盘** | 执行 `docker compose logs --tail 100 gateway`，查看限流或上游 OIDC 错误；检查宿主机 Nginx 日志与备份磁盘空间。 |
-| **数据保留策略** | 已结束任务默认保留 **7 天**（`RCM_TASK_RETENTION_DAYS`），审计日志默认保留 **90 天**（`RCM_AUDIT_RETENTION_DAYS`），DCR 注册客户端默认保留 **30 天**（`RCM_DCR_CLIENT_TTL_DAYS`），均可在环境配置中调整。 |
+| **数据保留策略** | 终态任务正文（`args` / `output` / `mcp_result`）默认保留 **30 分钟**（`RCM_RESULT_TTL_MINUTES`，设为 `0` 可关闭提前清理），到期后仅保留任务元数据（默认 **7 天**，`RCM_TASK_RETENTION_DAYS`）；脱敏用量元数据（`usage_events`，不含参数与输出正文）默认保留 **210 天**以支撑近 6 个月趋势统计，审计日志默认保留 **90 天**（`RCM_AUDIT_RETENTION_DAYS`），DCR 注册客户端默认保留 **30 天**（`RCM_DCR_CLIENT_TTL_DAYS`），均可在环境配置中调整。 |
+| **长轮询与背压策略** | `/device/sync` 默认启用 **HTTP Long Polling**（`RCM_LONG_POLL_MS=25000`，兼容旧版短轮询 Agent），Gateway 同步等待窗口默认 **15 秒**（`RCM_SYNC_WAIT_MS=15000`），长任务执行租约默认 **6 分钟**并由 Agent 自动续期（`RCM_TASK_LEASE_MS=360000`）；多租户按用户默认并发上限 `RCM_MAX_USER_ACTIVE=8`、排队上限 `RCM_MAX_USER_WAITING=128`。 |
+| **月度软配额告警** | 可选配置 `RCM_MONTHLY_SOFT_QUOTA`（正整数；未配置或 `0` 表示关闭）。当月调用量达到 **80%** 阈值时，`/manage` 控制台与 `who_am_i` 工具将返回非阻断软告警（默认不阻断任何自建工具调用）。 |
+| **Free / Pro 套餐与兑换码** | 普通用户默认为 **Free（10,000 次有效设备调用/月，每月 1 日 00:00 UTC 重置）**；到达设备并完成执行的工具/资源调用计 1 次，控制工具与失败超时不计次。达 80% 返回提醒，达 100% 暂停新设备调用（保持设备配对不断开，`who_am_i` / `list_devices` 仍可用）。用户可在 `/manage`「套餐与计费」输入 **Pro 兑换码**（月卡/季卡/年卡/永久卡）自助升级，限时 Pro 到期自动降级回 Free。 |
+| **管理员后台治理** | `role = admin` 账号登录 `/manage` 后可使用专属「管理后台」分组（全站概览、用户与套餐、邀请码与兑换码、全站设备与审计、系统策略），支持用户启停、强制踢下线、一键调整套餐/单用户配额、批量生成与作废邀请码/Pro 兑换码、跨租户紧急撤销设备以及在线调整注册策略、Free 默认配额与正文保留时长（所有 `/manage/api/admin/*` 接口对非管理员返回 `403`）。 |
 | **紧急撤销与诊断** | 控制台 `/manage` 可按用户撤销单台设备、全部设备或 OAuth 授权，管理员还可停用异常成员账号；客户端可使用 `remote --report` 导出脱敏诊断包。 |
 
 真实域名生产验收建议覆盖：外网 TLS 证书、真实 Google OIDC 管理员与邀请用户登录、真实 ChatGPT 账号接入、一次读操作、一次本机审批操作、一次后台任务查询及一次备份恢复演练。当前已验证环境与待测项见 [验收记录](verification.md)。

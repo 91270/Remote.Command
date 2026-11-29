@@ -8,8 +8,9 @@ import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { Dashboard } from '../dist/dashboard.js';
 import { OAuth } from '../dist/oauth.js';
+import { RateLimiter } from '../dist/rate-limit.js';
 import { Store } from '../dist/store.js';
-import { secret, hash } from '../dist/protocol.js';
+import { secret, hash, projectVersion } from '../dist/protocol.js';
 
 test('management dashboard Google session auth, CSRF, pairing, rename, tasks, audit, revocation and logout', async () => {
   const temp = await mkdtemp(join(tmpdir(), 'rcm-dashboard-'));
@@ -70,13 +71,37 @@ test('management dashboard Google session auth, CSRF, pairing, rename, tasks, au
     assert.match(html, /data-prompt-cat="ops"/);
     assert.match(html, /id="chatgpt-troubleshoot"/);
     assert.match(html, /id="chatgpt-custom-instructions"/);
+    assert.match(html, /id="usage-top-tools"/);
+    assert.match(html, /id="usage-devices"/);
+    assert.match(html, /id="usage-success-rate"/);
+    assert.match(html, /id="usage-avg-duration"/);
+    assert.match(html, /id="task-purged-notice"/);
+    assert.match(html, /id="redeem-form"/);
+    assert.match(html, /id="redeem-code-input"/);
+    assert.match(html, /id="panel-admin-overview"/);
+    assert.match(html, /id="panel-admin-users"/);
+    assert.match(html, /id="panel-admin-codes"/);
+    assert.match(html, /id="panel-admin-fleet"/);
+    assert.match(html, /id="panel-admin-policy"/);
+    assert.match(html, /class="tasks-table"/);
+    assert.match(html, /class="audit-table"/);
+    assert.match(html, /id="device-install-service"/);
+    assert.match(html, /id="download-device-cmd"/);
     assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/);
+    const dashboardCssRes = await request('/assets/dashboard.css');
+    assert.equal(dashboardCssRes.status, 200);
+    const dashboardCss = await dashboardCssRes.text();
+    assert.equal(dashboardCss.includes('grid-template-columns: minmax(0, 1fr)'), true);
+    assert.equal(dashboardCss.includes('overflow-wrap: anywhere'), true);
+    assert.equal(dashboardCss.includes('.audit-details'), true);
     const dashboardJsRes = await request('/assets/dashboard.js');
     assert.equal(dashboardJsRes.status, 200);
     const dashboardJs = await dashboardJsRes.text();
-    for (const key of ['renderPromptLibrary', 'inspect', 'files', 'debug', 'ops']) {
+    for (const key of ['renderPromptLibrary', 'inspect', 'files', 'debug', 'ops', 'updateDeviceStartCommands', '--install-service', 'install.ps1?service=1', 'download-device-cmd', '/install/remote-windows.cmd', 'renderDevicePolicyDrawer', 'expandedPolicyDevices', 'allowedDirectories', 'blockedCommands', 'evaluateDeviceVersion', 'version-outdated', 'remote-command upgrade']) {
       assert.equal(dashboardJs.includes(key), true, `dashboard.js missing ${key}`);
     }
+    assert.equal(dashboardCss.includes('.device-upgrade-bar'), true);
+    assert.equal(dashboardCss.includes('.version-outdated'), true);
     assert.equal(dashboardJs.includes('innerHTML'), false);
     assert.equal(dashboardJs.includes('/manage/api/login'), false);
     const authConfig = await (await request('/api/auth-config')).json();
@@ -103,6 +128,7 @@ test('management dashboard Google session auth, CSRF, pairing, rename, tasks, au
     const overview = await (await request('/api/overview')).json();
     assert.equal(overview.devices.length, 0);
     assert.equal(overview.totalCalls, 0);
+    assert.equal(overview.gatewayVersion, projectVersion);
     const inviteData = { name: 'Laptop', capabilities: ['read', 'write'] };
     assert.equal((await request('/api/invites', inviteData, { 'X-CSRF-Token': secret() })).status, 403);
     assert.equal((await request('/api/invites', { ...inviteData, capabilities: ['read', 'read'] })).status, 400);
@@ -695,14 +721,381 @@ test('dashboard sets approvalMode at invite/pairing time and switches it live pe
     assert.equal(store.sync(paired.id, boot, 'linux', []).approvalMode, 'client');
     assert.equal(store.devices(alice.id).find(d => d.id === paired.id).approvalMode, 'client');
 
+    // Unified device policy endpoint switches capabilities + approvalMode live on fast path too
+    assert.equal((await asAlice(`/api/devices/${paired.id}/policy`, { capabilities: ['read', 'read'], approvalMode: 'client' })).status, 400);
+    const readonlyPolicy = await asAlice(`/api/devices/${paired.id}/policy`, { capabilities: ['read'], approvalMode: 'client' });
+    assert.equal(readonlyPolicy.status, 200);
+    assert.deepEqual(await readonlyPolicy.json(), { ok: true, capabilities: ['read'], approvalMode: 'client' });
+    const fastSyncReadonly = store.sync(paired.id, boot, 'linux', []);
+    assert.deepEqual(fastSyncReadonly.capabilities, ['read']);
+    assert.equal(fastSyncReadonly.approvalMode, 'client');
+
+    const safePolicy = await asAlice(`/api/devices/${paired.id}/policy`, { capabilities: ['read', 'write', 'exec'], approvalMode: 'exec-only' });
+    assert.equal(safePolicy.status, 200);
+    const fastSyncSafe = store.sync(paired.id, boot, 'linux', []);
+    assert.deepEqual(fastSyncSafe.capabilities, ['read', 'write', 'exec']);
+    assert.equal(fastSyncSafe.approvalMode, 'exec-only');
+
+    // Overview returns read-only device policy synced from Agent, while remote edits to workspace/allowedDirectories/blockedCommands are rejected
+    const reportedPolicy = {
+      workspace: '/Users/alice/Project',
+      allowedDirectories: ['/Users/alice/Project'],
+      blockedCommandsCount: 2,
+      blockedCommandsPreview: ['sudo', 'dd'],
+      capabilities: ['read', 'write', 'exec'],
+      approvalMode: 'exec-only'
+    };
+    store.sync(paired.id, boot, 'linux', [], undefined, true, reportedPolicy);
+    const overviewAfterPolicy = await (await asAlice('/api/overview')).json();
+    const overviewDevice = overviewAfterPolicy.devices.find(d => d.id === paired.id);
+    assert.equal(overviewDevice.policy.workspace, '/Users/alice/Project');
+    assert.deepEqual(overviewDevice.policy.allowedDirectories, ['/Users/alice/Project']);
+    assert.equal(overviewDevice.policy.blockedCommandsCount, 2);
+    assert.deepEqual(overviewDevice.policy.blockedCommandsPreview, ['sudo', 'dd']);
+    assert.ok(overviewDevice.policy.updatedAt);
+    assert.equal((await asAlice(`/api/devices/${paired.id}/policy`, {
+      capabilities: ['read'],
+      approvalMode: 'client',
+      workspace: '/tmp/hacked',
+      allowedDirectories: ['/'],
+      blockedCommands: []
+    })).status, 400);
+
     // Tenant isolation and revoked devices
     assert.equal((await asBob(`/api/devices/${paired.id}/approval-mode`, { approvalMode: 'strict' })).status, 404);
-    assert.equal(store.devices(alice.id).find(d => d.id === paired.id).approvalMode, 'client');
+    assert.equal((await asBob(`/api/devices/${paired.id}/policy`, { capabilities: ['read'], approvalMode: 'client' })).status, 404);
+    assert.equal(store.devices(alice.id).find(d => d.id === paired.id).approvalMode, 'exec-only');
     store.revoke(paired.id, alice.id);
     assert.equal((await asAlice(`/api/devices/${paired.id}/approval-mode`, { approvalMode: 'strict' })).status, 404);
+    assert.equal((await asAlice(`/api/devices/${paired.id}/policy`, { capabilities: ['read'], approvalMode: 'client' })).status, 404);
 
     const audit = await (await asAlice('/api/audit')).json();
     assert.equal(audit.records.some(r => r.event === 'device_approval_mode_updated' && r.details.approvalMode === 'client'), true);
+    assert.equal(audit.records.some(r => r.event === 'device_policy_updated' && r.details.approvalMode === 'exec-only'), true);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    store.db.close();
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('dashboard /manage/api/usage enforces tenant isolation, desensitization, and 80% monthly soft quota alerts', async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'rcm-usage-api-'));
+  const store = new Store(join(temp, 'gateway.sqlite'));
+  const aliceRes = store.createGoogleUser({ sub: 'sub-alice-u', email: 'alice-u@example.com', displayName: 'Alice', avatarUrl: null, adminEmails: new Set() });
+  store.setRegistrationMode('open');
+  const bobRes = store.createGoogleUser({ sub: 'sub-bob-u', email: 'bob-u@example.com', displayName: 'Bob', avatarUrl: null, adminEmails: new Set() });
+  const alice = aliceRes.user;
+  const bob = bobRes.user;
+  const server = createServer(async (req, res) => {
+    try {
+      const origin = 'http://127.0.0.1:' + server.address().port;
+      const d = new Dashboard(store, { origin, monthlySoftQuota: 5 });
+      if (!await d.route(req, res, new URL(req.url, origin))) res.writeHead(404).end();
+    } catch { res.writeHead(500).end('Internal failure'); }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const session = user => {
+    const token = secret();
+    const csrf = secret();
+    store.putAuth(token, 'dashboard', 3600000, { csrf, userId: user.id, username: user.email, role: user.role });
+    return path => fetch(origin + '/manage' + path, { headers: { Cookie: `rcm_dashboard=${token}` } });
+  };
+  const asAlice = session(alice);
+  const asBob = session(bob);
+  try {
+    assert.equal((await fetch(origin + '/manage/api/usage')).status, 401);
+
+    const devA = store.pair(store.invite('Alice-Mac', ['read', 'write'], alice.id), secret());
+    const devB = store.pair(store.invite('Bob-PC', ['read'], bob.id), secret());
+    store.sync(devA.id, randomUUID(), 'darwin', []);
+    store.sync(devB.id, randomUUID(), 'win32', []);
+
+    // 3 calls (< 80% of 5)
+    for (let i = 0; i < 3; i++) {
+      const task = store.submit(devA.id, 'dc_call', { tool: 'read_file', arguments: { path: `/secret/file-${i}.txt` } }, alice.id);
+      store.finish(task.id, 'succeeded', `SENSITIVE_RESULT_${i}`);
+    }
+    const taskB = store.submit(devB.id, 'dc_call', { tool: 'list_directory', arguments: { path: '/bob' } }, bob.id);
+    store.finish(taskB.id, 'failed', 'BOB_FAILURE');
+
+    const okUsage = await (await asAlice('/api/usage')).json();
+    assert.equal(okUsage.summary.monthCalls, 3);
+    assert.equal(okUsage.summary.successRate30d, 100);
+    assert.equal(okUsage.softQuota.status, 'ok');
+    assert.equal(okUsage.softQuota.warning, false);
+    assert.equal(okUsage.softQuota.blocking, false);
+    const serialized = JSON.stringify(okUsage);
+    assert.equal(serialized.includes('SENSITIVE_RESULT'), false);
+    assert.equal(serialized.includes('/secret/file'), false);
+    assert.equal(serialized.includes('BOB_FAILURE'), false);
+    assert.equal(serialized.includes(devB.id), false);
+
+    // 4th call reaches 80% soft warning threshold
+    const task4 = store.submit(devA.id, 'dc_call', { tool: 'write_file', arguments: { path: '/secret/w.txt', content: 'hi' } }, alice.id);
+    store.finish(task4.id, 'succeeded', 'ok');
+    const warnOverview = await (await asAlice('/api/overview')).json();
+    assert.equal(warnOverview.monthlyCalls, 4);
+    assert.equal(warnOverview.softQuota.status, 'warning');
+    assert.equal(warnOverview.softQuota.percent, 80);
+    assert.equal(warnOverview.softQuota.warning, true);
+    assert.equal(warnOverview.softQuota.blocking, false);
+
+    // 5th call reaches 100% soft quota exceeded (still non-blocking)
+    const task5 = store.submit(devA.id, 'dc_call', { tool: 'read_file', arguments: { path: '/secret/5.txt' } }, alice.id);
+    store.finish(task5.id, 'failed', 'err');
+    const exceededUsage = await (await asAlice('/api/usage')).json();
+    assert.equal(exceededUsage.summary.monthCalls, 5);
+    assert.equal(exceededUsage.topTools[0].toolName, 'read_file');
+    assert.equal(exceededUsage.topTools[0].calls, 4);
+    assert.equal(exceededUsage.deviceDistribution[0].deviceId, devA.id);
+    assert.equal(exceededUsage.softQuota.status, 'exceeded');
+    assert.equal(exceededUsage.softQuota.percent, 100);
+    assert.equal(exceededUsage.softQuota.warning, true);
+    assert.equal(exceededUsage.softQuota.blocking, false);
+
+    // Bob's quota and usage remain isolated
+    const bobUsage = await (await asBob('/api/usage')).json();
+    assert.equal(bobUsage.summary.monthCalls, 1);
+    assert.equal(bobUsage.summary.failedCalls30d, 1);
+    assert.equal(bobUsage.softQuota.status, 'ok');
+    assert.deepEqual(bobUsage.deviceDistribution.map(d => d.deviceId), [devB.id]);
+
+    // Task detail endpoint reports payloadPurged cleanly after TTL purge without leaking prior output
+    store.db.prepare('UPDATE tasks SET changed=? WHERE id=?').run(Date.now() - 45 * 60_000, task4.id);
+    store.maintain(7, 90, 30, 210, 30);
+    const purgedTaskRes = await asAlice('/api/tasks/' + task4.id);
+    assert.equal(purgedTaskRes.status, 200);
+    const purgedTask = await purgedTaskRes.json();
+    assert.equal(purgedTask.id, task4.id);
+    assert.equal(purgedTask.toolName, 'write_file');
+    assert.equal(purgedTask.status, 'succeeded');
+    assert.equal(purgedTask.payloadPurged, true);
+    assert.ok(purgedTask.payloadPurgedAt);
+    assert.equal(purgedTask.output, null);
+    assert.equal(Object.hasOwn(purgedTask, 'result'), false);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    store.db.close();
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('dashboard /manage/api/plan and /manage/api/plan/redeem enforce CSRF, rate limiting, and instant Free->Pro upgrade', async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'rcm-plan-api-'));
+  const store = new Store(join(temp, 'gateway.sqlite'));
+  const rateLimiter = new RateLimiter({ rules: { redeem_code: { max: 3, windowMs: 60_000 } } });
+  const adminRes = store.createGoogleUser({ sub: 'sub-p-admin', email: 'p-admin@example.com', displayName: 'Admin', avatarUrl: null, adminEmails: new Set() });
+  store.setRegistrationMode('open');
+  const userRes = store.createGoogleUser({ sub: 'sub-p-user', email: 'p-user@example.com', displayName: 'User', avatarUrl: null, adminEmails: new Set() });
+  const user = userRes.user;
+  const server = createServer(async (req, res) => {
+    try {
+      const origin = 'http://127.0.0.1:' + server.address().port;
+      const d = new Dashboard(store, { origin, rateLimiter });
+      if (!await d.route(req, res, new URL(req.url, origin))) res.writeHead(404).end();
+    } catch { res.writeHead(500).end('Internal failure'); }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const token = secret();
+  const csrf = secret();
+  store.putAuth(token, 'dashboard', 3600000, { csrf, userId: user.id, username: user.email, role: user.role });
+  const callApi = (path, data, overrides = {}) => fetch(origin + '/manage' + path, {
+    ...(data !== undefined && { method: 'POST', body: JSON.stringify(data) }),
+    headers: {
+      Cookie: `rcm_dashboard=${token}`,
+      ...(data !== undefined && { Origin: origin, 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }),
+      ...overrides
+    }
+  });
+  try {
+    const plan1 = await (await callApi('/api/plan')).json();
+    assert.equal(plan1.planQuota.plan, 'free');
+    assert.equal(plan1.planQuota.limit, 10000);
+    assert.deepEqual(plan1.redemptions, []);
+
+    // CSRF protection
+    assert.equal((await callApi('/api/plan/redeem', { code: 'PRO-AAAAA-BBBBB-CCCCC' }, { 'X-CSRF-Token': secret() })).status, 403);
+
+    const validCode = store.createRedeemCode(adminRes.user.id, { tier: 'yearly', maxUses: 1 });
+
+    // Invalid attempts count against rate limit
+    assert.equal((await callApi('/api/plan/redeem', { code: 'PRO-BAD01-BAD02-BAD03' })).status, 400);
+    assert.equal((await callApi('/api/plan/redeem', { code: 'PRO-BAD04-BAD05-BAD06' })).status, 400);
+
+    // 3rd request succeeds and upgrades immediately
+    const okRes = await callApi('/api/plan/redeem', { code: validCode.code });
+    assert.equal(okRes.status, 200);
+    const okBody = await okRes.json();
+    assert.equal(okBody.ok, true);
+    assert.equal(okBody.tier, 'yearly');
+    assert.equal(okBody.durationDays, 365);
+    assert.equal(okBody.planQuota.plan, 'pro');
+    assert.ok(okBody.planQuota.planExpiresAt);
+    assert.equal(okBody.redemptions.length, 1);
+    assert.equal(okBody.redemptions[0].codePrefix, validCode.prefix);
+    assert.equal(JSON.stringify(okBody).includes(validCode.code), false);
+
+    // Session and overview reflect live Pro upgrade immediately
+    const sessionBody = await (await callApi('/api/session')).json();
+    assert.equal(sessionBody.plan, 'pro');
+    assert.ok(sessionBody.planExpiresAt);
+    const overviewBody = await (await callApi('/api/overview')).json();
+    assert.equal(overviewBody.planQuota.plan, 'pro');
+
+    // 4th attempt hits rate limit 429 with Retry-After
+    const rlRes = await callApi('/api/plan/redeem', { code: validCode.code });
+    assert.equal(rlRes.status, 429);
+    assert.ok(Number(rlRes.headers.get('retry-after')) >= 1);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    store.db.close();
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('dashboard /manage/api/admin/* strictly enforces 403 for regular users and full CRUD governance for admins', async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'rcm-admin-api-'));
+  const store = new Store(join(temp, 'gateway.sqlite'));
+  const adminRes = store.createGoogleUser({ sub: 'sub-adm-api', email: 'adm-api@example.com', displayName: 'Admin', avatarUrl: null, adminEmails: new Set() });
+  store.setRegistrationMode('open');
+  const userRes = store.createGoogleUser({ sub: 'sub-usr-api', email: 'usr-api@example.com', displayName: 'User', avatarUrl: null, adminEmails: new Set() });
+  const admin = adminRes.user;
+  const user = userRes.user;
+
+  const server = createServer(async (req, res) => {
+    try {
+      const origin = 'http://127.0.0.1:' + server.address().port;
+      const d = new Dashboard(store, { origin, defaultResultTtlMinutes: 30 });
+      if (!await d.route(req, res, new URL(req.url, origin))) res.writeHead(404).end();
+    } catch { res.writeHead(500).end('Internal failure'); }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const origin = 'http://127.0.0.1:' + server.address().port;
+
+  const mint = u => {
+    const token = secret();
+    const csrf = secret();
+    store.putAuth(token, 'dashboard', 3600000, { csrf, userId: u.id, username: u.email, role: u.role });
+    return (path, data, overrides = {}) => fetch(origin + '/manage' + path, {
+      ...(data !== undefined && { method: 'POST', body: JSON.stringify(data) }),
+      headers: {
+        Cookie: `rcm_dashboard=${token}`,
+        ...(data !== undefined && { Origin: origin, 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }),
+        ...overrides
+      }
+    });
+  };
+
+  let asAdmin = mint(admin);
+  let asUser = mint(user);
+
+  try {
+    const userDev = store.pair(store.invite('User-Mac', ['read'], user.id), secret());
+    store.sync(userDev.id, randomUUID(), 'darwin', []);
+
+    // Regular user MUST receive 403 Forbidden on every /manage/api/admin/* route
+    const forbiddenChecks = [
+      ['/api/admin/overview'],
+      ['/api/admin/users'],
+      [`/api/admin/users/${user.id}/status`, { status: 'disabled' }],
+      [`/api/admin/users/${user.id}/force-logout`, {}],
+      [`/api/admin/users/${user.id}/plan`, { plan: 'pro', durationDays: 30 }],
+      ['/api/admin/invites'],
+      ['/api/admin/invites', { maxUses: 1 }],
+      ['/api/admin/redeem-codes'],
+      ['/api/admin/redeem-codes', { tier: 'monthly', count: 1 }],
+      ['/api/admin/devices'],
+      [`/api/admin/devices/${userDev.id}/revoke`, {}],
+      ['/api/admin/audit'],
+      ['/api/admin/settings'],
+      ['/api/admin/settings', { registrationMode: 'closed' }]
+    ];
+    for (const [path, body] of forbiddenChecks) {
+      const res = await asUser(path, body);
+      assert.equal(res.status, 403, `Expected 403 for regular user on ${path}, got ${res.status}`);
+    }
+
+    // Admin overview & user search
+    const ov = await (await asAdmin('/api/admin/overview')).json();
+    assert.equal(ov.users.total, 2);
+    assert.equal(ov.devices.online, 1);
+
+    const searched = await (await asAdmin('/api/admin/users?q=usr-api')).json();
+    assert.equal(searched.users.length, 1);
+    assert.equal(searched.users[0].id, user.id);
+
+    // Self-disable forbidden (400)
+    assert.equal((await asAdmin(`/api/admin/users/${admin.id}/status`, { status: 'disabled' })).status, 400);
+
+    // Disable regular user -> existing session immediately invalidates (401)
+    const disableRes = await asAdmin(`/api/admin/users/${user.id}/status`, { status: 'disabled' });
+    assert.equal(disableRes.status, 200);
+    assert.equal((await asUser('/api/session')).status, 401);
+
+    // Re-enable user, mint fresh session, then force-logout -> session returns 401
+    assert.equal((await asAdmin(`/api/admin/users/${user.id}/status`, { status: 'active' })).status, 200);
+    asUser = mint(user);
+    assert.equal((await asUser('/api/session')).status, 200);
+    const forceRes = await asAdmin(`/api/admin/users/${user.id}/force-logout`, {});
+    assert.equal(forceRes.status, 200);
+    assert.equal((await forceRes.json()).revokedSessions, 1);
+    assert.equal((await asUser('/api/session')).status, 401);
+
+    // Admin upgrades user to Pro + custom monthly quota, then downgrades back to Free
+    const upRes = await asAdmin(`/api/admin/users/${user.id}/plan`, { plan: 'pro', durationDays: 90, customMonthlyQuota: 25000 });
+    assert.equal(upRes.status, 200);
+    assert.equal((await upRes.json()).planQuota.plan, 'pro');
+    const downRes = await asAdmin(`/api/admin/users/${user.id}/plan`, { plan: 'free', customMonthlyQuota: 25000 });
+    assert.equal(downRes.status, 200);
+    assert.equal((await downRes.json()).planQuota.limit, 25000);
+
+    // Registration invite create & revoke
+    const invCreate = await (await asAdmin('/api/admin/invites', { note: 'qa', maxUses: 2, expiresInDays: 7 })).json();
+    assert.ok(invCreate.invite.code);
+    const invList = await (await asAdmin('/api/admin/invites')).json();
+    assert.equal(invList.invites.length, 1);
+    assert.equal(JSON.stringify(invList).includes(invCreate.invite.code), false);
+    assert.equal((await asAdmin(`/api/admin/invites/${invList.invites[0].codeHash}/revoke`, {})).status, 200);
+
+    // Batch generate 2 Pro redeem codes, revoke 1, user redeems the other
+    const batch = await (await asAdmin('/api/admin/redeem-codes', { tier: 'monthly', count: 2, maxUses: 1, note: 'vip' })).json();
+    assert.equal(batch.codes.length, 2);
+    const codeList = await (await asAdmin('/api/admin/redeem-codes')).json();
+    assert.equal(codeList.codes.length, 2);
+    const targetRevoke = codeList.codes.find(c => c.prefix === batch.codes[0].prefix);
+    assert.equal((await asAdmin(`/api/admin/redeem-codes/${targetRevoke.codeHash}/revoke`, {})).status, 200);
+
+    asUser = mint(user);
+    assert.equal((await asUser('/api/plan/redeem', { code: batch.codes[1].code })).status, 200);
+    const codeListAfter = await (await asAdmin('/api/admin/redeem-codes')).json();
+    assert.equal(codeListAfter.redemptions.length, 1);
+    assert.equal(codeListAfter.redemptions[0].userEmail, 'usr-api@example.com');
+
+    // Cross-tenant fleet device inspection & emergency revoke
+    const fleet = await (await asAdmin('/api/admin/devices?status=online')).json();
+    assert.equal(fleet.devices.length, 1);
+    assert.equal(fleet.devices[0].ownerEmail, 'usr-api@example.com');
+    assert.equal((await asAdmin(`/api/admin/devices/${userDev.id}/revoke`, {})).status, 200);
+    assert.equal(store.devices(user.id)[0].revoked, true);
+
+    // Update live system policies & check reflection in /api/auth-config and Store
+    const settingsRes = await asAdmin('/api/admin/settings', { registrationMode: 'invite_only', freeMonthlyQuota: 15000, resultTtlMinutes: 10 });
+    assert.equal(settingsRes.status, 200);
+    assert.deepEqual(await settingsRes.json(), { registrationMode: 'invite_only', freeMonthlyQuota: 15000, resultTtlMinutes: 10 });
+    assert.equal((await (await fetch(origin + '/manage/api/auth-config')).json()).registrationMode, 'invite_only');
+    assert.equal(store.getResultTtlMinutes(30), 10);
+
+    // Global audit log records admin governance actions
+    const audit = await (await asAdmin('/api/admin/audit?q=admin_')).json();
+    for (const ev of ['admin_user_status_updated', 'admin_user_force_logout', 'admin_user_plan_updated', 'admin_device_revoked', 'admin_system_policies_updated']) {
+      assert.equal(audit.records.some(r => r.event === ev), true, `Missing audit event ${ev}`);
+    }
   } finally {
     await new Promise(resolve => server.close(resolve));
     store.db.close();
