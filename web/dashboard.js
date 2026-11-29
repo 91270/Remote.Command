@@ -9,6 +9,12 @@ const labels = {
   succeeded: '已完成', failed: '失败', denied: '已拒绝', cancelled: '已取消', timed_out: '已超时', interrupted: '已中断'
 };
 const capabilityNames = { read: '读取', write: '写入', exec: '命令' };
+const approvalModeLabels = {
+  client: '客户端确认',
+  'exec-only': '命令需本机确认',
+  strict: '写入与命令需本机确认'
+};
+const expandedPolicyDevices = new Set();
 const permissionPresets = {
   full: { label: '完全访问', capabilities: ['read', 'write', 'exec'], approvalMode: 'client' },
   safe: { label: '安全模式', capabilities: ['read', 'write', 'exec'], approvalMode: 'exec-only' },
@@ -284,6 +290,7 @@ async function copyElement(id, label) {
 function showLogin() {
   stopOnlineWatch();
   clearNoticeTimer();
+  expandedPolicyDevices.clear();
   pendingOnlineDeviceName = '';
   pendingOnlineBaselineIds.clear();
   csrf = '';
@@ -708,9 +715,99 @@ async function refreshUsage() {
 }
 
 // --- Devices Rendering ---
+function formatCapabilities(caps) {
+  if (!Array.isArray(caps) || !caps.length) return '读取';
+  return caps.map(cap => capabilityNames[cap] || cap).join(' / ');
+}
+
+function renderDevicePolicyDrawer(device) {
+  const drawer = node('div', 'device-policy-drawer');
+  const head = node('div', 'policy-drawer-head');
+  const titleWrap = node('div', 'policy-drawer-title');
+  titleWrap.append(
+    node('strong', '', '本机安全策略边界'),
+    node('span', 'pill', '仅本机生效 · 控制台只读')
+  );
+  head.appendChild(titleWrap);
+  if (device.policy?.updatedAt) {
+    head.appendChild(node('span', 'subtle', `同步于 ${formatTime(device.policy.updatedAt)}`));
+  }
+  drawer.appendChild(head);
+
+  const policy = device.policy;
+  if (policy) {
+    const wsSec = node('div', 'policy-section');
+    wsSec.appendChild(node('div', 'policy-section-label', '工作区根目录（workspace）'));
+    const wsRow = node('div', 'policy-path-row');
+    wsRow.appendChild(node('code', 'policy-path-code', policy.workspace));
+    wsRow.appendChild(button('复制', 'text-button', () => copyText(policy.workspace, '已复制工作区路径。')));
+    wsSec.appendChild(wsRow);
+    drawer.appendChild(wsSec);
+
+    const dirs = Array.isArray(policy.allowedDirectories) && policy.allowedDirectories.length
+      ? policy.allowedDirectories
+      : [policy.workspace];
+    const dirSec = node('div', 'policy-section');
+    dirSec.appendChild(node('div', 'policy-section-label', `允许访问目录（allowedDirectories · ${dirs.length}，仅限工作区目录内）`));
+    const dirList = node('div', 'policy-dir-list');
+    for (const dir of dirs) {
+      dirList.appendChild(node('code', 'policy-path-code', dir));
+    }
+    dirSec.appendChild(dirList);
+    drawer.appendChild(dirSec);
+
+    const totalBlocked = Number(policy.blockedCommandsCount ?? 0);
+    const preview = Array.isArray(policy.blockedCommandsPreview) ? policy.blockedCommandsPreview : [];
+    const cmdSec = node('div', 'policy-section');
+    cmdSec.appendChild(node('div', 'policy-section-label', `拦截命令（blockedCommands · 共 ${totalBlocked} 项）`));
+    if (preview.length) {
+      const cmdList = node('div', 'policy-cmd-list');
+      for (const cmd of preview) {
+        cmdList.appendChild(node('code', 'policy-cmd-chip', cmd));
+      }
+      if (totalBlocked > preview.length) {
+        cmdList.appendChild(node('span', 'pill', `+ 其余 ${totalBlocked - preview.length} 项`));
+      }
+      cmdSec.appendChild(cmdList);
+    } else {
+      cmdSec.appendChild(node('p', 'subtle', '未配置拦截命令（可在本机 core/config.json 中设置 blockedCommands）。'));
+    }
+    drawer.appendChild(cmdSec);
+
+    const capSec = node('div', 'policy-section');
+    capSec.appendChild(node('div', 'policy-section-label', '本机生效能力与审批（capabilities / approvalMode）'));
+    const capRow = node('div', 'policy-cap-row');
+    for (const cap of (Array.isArray(policy.capabilities) ? policy.capabilities : device.capabilities || ['read'])) {
+      capRow.appendChild(node('span', 'pill online', capabilityNames[cap] || cap));
+    }
+    const modeKey = policy.approvalMode || device.approvalMode || 'client';
+    capRow.appendChild(node('span', 'pill', `审批策略：${approvalModeLabels[modeKey] || modeKey}`));
+    capSec.appendChild(capRow);
+    drawer.appendChild(capSec);
+  } else {
+    drawer.appendChild(node('p', 'subtle', '设备上线并完成同步后，将在此只读展示本机工作区、allowedDirectories 与 blockedCommands 策略边界。'));
+  }
+
+  const guide = node('div', 'policy-guide');
+  guide.appendChild(node('strong', '', '本地修改指引（控制台只读，禁止远端放宽本机边界）'));
+  const steps = node('ol', 'steps');
+  steps.append(
+    node('li', '', '修改工作区目录：编辑本机 ~/.remote-command/agent.json（或 --config 指定的配置文件）中的 workspace 字段并重启 Agent。'),
+    node('li', '', '调整 allowedDirectories / blockedCommands：编辑本机 <stateDir>/core/config.json（默认 ~/.remote-command/device/core/config.json），保存后 Desktop Commander 自动热重载并在下次同步时刷新展示。')
+  );
+  guide.appendChild(steps);
+  drawer.appendChild(guide);
+
+  return drawer;
+}
+
 function renderDevices() {
   const container = byId('devices');
   container.replaceChildren();
+  const knownIds = new Set(devices.map(d => d.id));
+  for (const id of expandedPolicyDevices) {
+    if (!knownIds.has(id)) expandedPolicyDevices.delete(id);
+  }
   const activeCount = devices.filter(d => !d.revoked).length;
   const onlineCount = devices.filter(d => d.online).length;
   const revokedCount = devices.filter(d => d.revoked).length;
@@ -737,6 +834,7 @@ function renderDevices() {
   }
 
   for (const device of visible) {
+    const item = node('div', 'device-item');
     const row = node('div', 'device-row');
     const main = node('div', 'device-main');
     main.appendChild(node('span', 'status-dot' + (device.online ? ' online' : '')));
@@ -751,9 +849,35 @@ function renderDevices() {
     const presetKey = resolveDevicePreset(device);
     const seenText = device.online ? '当前在线' : `最后在线 ${relativeTime(device.lastSeen)}`;
     info.appendChild(node('div', 'device-meta', `${seenText} · 权限模式：${permissionPresets[presetKey].label}`));
+
+    if (device.policy) {
+      const p = device.policy;
+      const summary = node('div', 'device-policy-summary');
+      const wsPill = node('code', 'policy-ws-pill', p.workspace);
+      wsPill.title = `工作区：${p.workspace}`;
+      summary.append(
+        wsPill,
+        node('span', '', `允许目录 ${Array.isArray(p.allowedDirectories) ? p.allowedDirectories.length : 1}`),
+        node('span', '', `拦截命令 ${Number(p.blockedCommandsCount ?? 0)}`),
+        node('span', '', `本机生效 ${formatCapabilities(p.capabilities)}`)
+      );
+      info.appendChild(summary);
+    } else if (!device.revoked) {
+      info.appendChild(node('div', 'device-policy-summary subtle', '安全策略：等待设备上线同步（工作区与拦截命令仅在本机生效）'));
+    }
     main.appendChild(info);
 
     const actions = node('div', 'device-actions');
+    const expanded = expandedPolicyDevices.has(device.id);
+    if (!device.revoked || device.policy) {
+      const policyBtn = button(expanded ? '收起策略' : '安全策略', 'secondary', () => {
+        if (expandedPolicyDevices.has(device.id)) expandedPolicyDevices.delete(device.id);
+        else expandedPolicyDevices.add(device.id);
+        renderDevices();
+      });
+      policyBtn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+      actions.appendChild(policyBtn);
+    }
     if (!device.revoked) {
       const modeSelect = document.createElement('select');
       modeSelect.className = 'approval-select';
@@ -806,7 +930,11 @@ function renderDevices() {
       }));
     }
     row.append(main, actions);
-    container.appendChild(row);
+    item.appendChild(row);
+    if (expanded) {
+      item.appendChild(renderDevicePolicyDrawer(device));
+    }
+    container.appendChild(item);
   }
 }
 

@@ -71,13 +71,23 @@ export const defaultSyncWaitMs = 15_000;
 export const maxSyncWaitMs = 55_000;
 export const defaultTaskLeaseMs = 6 * 60_000;
 export const maxTaskLifetimeMs = 60 * 60_000;
+export const devicePolicy = z.strictObject({
+  workspace: z.string().min(1).max(512),
+  allowedDirectories: z.array(z.string().min(1).max(512)).max(32),
+  blockedCommandsCount: z.number().int().min(0).max(10000),
+  blockedCommandsPreview: z.array(z.string().min(1).max(64)).max(64),
+  capabilities: z.array(z.enum(capabilities)).min(1).max(3),
+  approvalMode: z.enum(approvalModes).optional()
+});
+export type DevicePolicy = z.infer<typeof devicePolicy>;
 export const sync = z.strictObject({
   boot: uuid,
   platform: z.enum(['darwin', 'win32', 'linux']),
   updates: z.array(update).max(8),
   catalog: catalog.optional(),
   ready: z.boolean().optional(),
-  waitMs: z.number().int().min(0).max(maxLongPollMs).optional()
+  waitMs: z.number().int().min(0).max(maxLongPollMs).optional(),
+  policy: devicePolicy.optional()
 });
 export const syncReply = z.strictObject({
   jobs: z.array(work).max(8),

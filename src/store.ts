@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { hash, secret, offlineMs, maxActive, maxWaiting, maxUserActive, maxUserWaiting, defaultTaskLeaseMs, maxTaskLifetimeMs, terminal, capability, capabilities, names, approvalModes, type ApprovalMode, type Op, type Update, type Capability, type Catalog } from './protocol.js';
+import { hash, secret, offlineMs, maxActive, maxWaiting, maxUserActive, maxUserWaiting, defaultTaskLeaseMs, maxTaskLifetimeMs, terminal, capability, capabilities, names, approvalModes, devicePolicy, type ApprovalMode, type Op, type Update, type Capability, type Catalog, type DevicePolicy } from './protocol.js';
 
 const day = 86400000;
 const SCHEMA_VERSION = 4;
@@ -46,10 +46,22 @@ function parseDeviceCaps(raw: unknown): Capability[] | undefined {
     return undefined;
   }
 }
+export type DevicePolicySummary = DevicePolicy & { updatedAt: string | null };
+function parseDevicePolicy(raw: unknown): DevicePolicy | null {
+  if (typeof raw !== 'string' || !raw) return null;
+  try {
+    const parsed = devicePolicy.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
 
 type DeviceRow = {
   id: string; user_id: string | null; name: string; credential: string; caps: string;
   approval_mode?: string | null;
+  policy?: string | null;
+  policy_updated_at?: number | null;
   boot: string | null; seen: number | null; last_seen: number | null; platform: string | null; revoked: number;
 };
 type TaskRow = {
@@ -247,7 +259,7 @@ export class Store {
     this.db = new DatabaseSync(file);
     this.db.exec(`PRAGMA trusted_schema = OFF; PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;
       CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, user_id TEXT, name TEXT NOT NULL, credential TEXT UNIQUE NOT NULL,
-        caps TEXT NOT NULL, approval_mode TEXT NOT NULL DEFAULT 'client', boot TEXT, seen INTEGER, last_seen INTEGER, platform TEXT, revoked INTEGER NOT NULL DEFAULT 0);
+        caps TEXT NOT NULL, approval_mode TEXT NOT NULL DEFAULT 'client', policy TEXT, policy_updated_at INTEGER, boot TEXT, seen INTEGER, last_seen INTEGER, platform TEXT, revoked INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS retired_boots (device TEXT NOT NULL, boot TEXT NOT NULL, PRIMARY KEY(device, boot));
       CREATE TABLE IF NOT EXISTS invites (digest TEXT PRIMARY KEY, user_id TEXT, name TEXT NOT NULL, caps TEXT NOT NULL, approval_mode TEXT NOT NULL DEFAULT 'client', expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, user_id TEXT, device TEXT NOT NULL, op TEXT NOT NULL, args TEXT NOT NULL,
@@ -318,6 +330,8 @@ export class Store {
       }
       this.ensureColumn('devices', 'user_id', 'TEXT');
       this.ensureColumn('devices', 'approval_mode', "TEXT NOT NULL DEFAULT 'client'");
+      this.ensureColumn('devices', 'policy', 'TEXT');
+      this.ensureColumn('devices', 'policy_updated_at', 'INTEGER');
       this.ensureColumn('invites', 'user_id', 'TEXT');
       this.ensureColumn('invites', 'approval_mode', "TEXT NOT NULL DEFAULT 'client'");
       this.ensureColumn('audit', 'user_id', 'TEXT');
@@ -1242,20 +1256,25 @@ export class Store {
 
   devices(userId?: string) {
     const rows = userId
-      ? this.db.prepare('SELECT id,user_id,name,caps,approval_mode,boot,seen,last_seen,platform,revoked FROM devices WHERE user_id=? ORDER BY name,id').all(userId)
-      : this.db.prepare('SELECT id,user_id,name,caps,approval_mode,boot,seen,last_seen,platform,revoked FROM devices ORDER BY name,id').all();
+      ? this.db.prepare('SELECT id,user_id,name,caps,approval_mode,policy,policy_updated_at,boot,seen,last_seen,platform,revoked FROM devices WHERE user_id=? ORDER BY name,id').all(userId)
+      : this.db.prepare('SELECT id,user_id,name,caps,approval_mode,policy,policy_updated_at,boot,seen,last_seen,platform,revoked FROM devices ORDER BY name,id').all();
     const now = Date.now();
     return rows.map(row => {
       const id = String(row.id);
       const seen = this.deviceSeen(id, row.seen ? Number(row.seen) : null);
       const lastSeen = this.deviceLastSeen(id, row.last_seen ? Number(row.last_seen) : null);
       const boot = row.boot ? String(row.boot) : null;
+      const parsedPolicy = parseDevicePolicy(row.policy);
+      const policyUpdatedAt = row.policy_updated_at !== null && row.policy_updated_at !== undefined
+        ? new Date(Number(row.policy_updated_at)).toISOString()
+        : null;
       return {
         id,
         userId: row.user_id ? String(row.user_id) : null,
         name: String(row.name),
         capabilities: JSON.parse(String(row.caps)),
         approvalMode: normalizeApprovalMode(row.approval_mode),
+        policy: parsedPolicy ? { ...parsedPolicy, updatedAt: policyUpdatedAt } as DevicePolicySummary : null,
         platform: row.platform ? String(row.platform) : null,
         online: this.isDeviceOnline(id, Number(row.revoked), seen, boot, now),
         lastSeen: lastSeen > 0 ? new Date(lastSeen).toISOString() : null,
@@ -1700,10 +1719,10 @@ export class Store {
     }
   }
 
-  sync(device: string, boot: string, platform: string, updates: Update[], catalog?: Catalog, ready = true) {
+  sync(device: string, boot: string, platform: string, updates: Update[], catalog?: Catalog, ready = true, policy?: DevicePolicy) {
     const now = Date.now();
-    // Fast read-only path: steady heartbeat with no updates, no catalog change, and no pending/active work
-    if (ready && updates.length === 0 && !catalog) {
+    // Fast read-only path: steady heartbeat with no updates, no catalog change, no policy update, and no pending/active work
+    if (ready && updates.length === 0 && !catalog && !policy) {
       const mem = this.liveSeen.get(device);
       if (mem && mem.boot === boot && mem.platform === platform) {
         const devCheck = this.db.prepare('SELECT boot,revoked,caps,approval_mode FROM devices WHERE id=?').get(device) as { boot: string | null; revoked: number; caps?: string; approval_mode?: string | null } | undefined;
@@ -1758,6 +1777,10 @@ export class Store {
       if (catalog) this.db.prepare('INSERT INTO device_catalog VALUES(?,?) ON CONFLICT(device) DO UPDATE SET catalog=excluded.catalog').run(device, JSON.stringify(catalog));
       this.db.prepare('UPDATE devices SET boot=?,seen=?,last_seen=MAX(COALESCE(last_seen,0),?),platform=? WHERE id=?')
         .run(boot, ready ? now : 0, now, platform, device);
+      if (policy) {
+        this.db.prepare('UPDATE devices SET policy=?, policy_updated_at=? WHERE id=?')
+          .run(JSON.stringify(policy), now, device);
+      }
       if (ready) this.liveSeen.set(device, { seen: now, boot, platform, dirty: false });
       else this.liveSeen.delete(device);
 
@@ -2324,9 +2347,10 @@ export class Store {
 
     return this.devices()
       .map(dev => {
+        const { policy: _policy, ...rest } = dev;
         const owner = dev.userId ? userMap.get(dev.userId) : undefined;
         return {
-          ...dev,
+          ...rest,
           ownerEmail: owner?.email ? String(owner.email) : null,
           ownerDisplayName: owner?.display_name ? String(owner.display_name) : null
         };

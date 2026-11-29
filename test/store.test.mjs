@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store, evaluateMonthlySoftQuota } from '../dist/store.js';
-import { endpoint, hash, secret, syncReply } from '../dist/protocol.js';
+import { devicePolicy, endpoint, hash, secret, syncReply } from '../dist/protocol.js';
 
 test('store: invites, capability checks, lost responses, replacement, terminal acknowledgement and revocation', () => {
   const tmp = mkdtempSync(join(tmpdir(), 'rcm-store-'));
@@ -668,5 +668,77 @@ test('Store enforces strict CAS, lease renewal, pre-retirement terminal bufferin
 
     // Old bootB1 is retired
     assert.equal(store.sync(devB.id, bootB1, 'linux', []), undefined);
+  } finally { store.db.close(); rmSync(folder, { recursive: true, force: true }); }
+});
+
+test('store: device policy persistence, fast-path preservation, migration, schema bounds, and admin isolation', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'rcm-device-policy-'));
+  const file = join(folder, 'gateway.sqlite');
+  let store = new Store(file);
+  try {
+    const user = store.createGoogleUser({
+      sub: 'sub-policy-user',
+      email: 'policy@example.com',
+      displayName: 'Policy User',
+      avatarUrl: null,
+      adminEmails: new Set()
+    }).user;
+    const paired = store.pair(store.invite('Policy Box', ['read', 'write'], user.id, 'exec-only'), secret());
+    const boot = randomUUID();
+
+    // Schema rejects unknown keys and oversized blockedCommandsPreview
+    assert.throws(() => devicePolicy.parse({
+      workspace: '/tmp/ws',
+      allowedDirectories: ['/tmp/ws'],
+      blockedCommandsCount: 1,
+      blockedCommandsPreview: ['sudo'],
+      capabilities: ['read'],
+      extra: 'forbidden'
+    }));
+    assert.throws(() => devicePolicy.parse({
+      workspace: '/tmp/ws',
+      allowedDirectories: ['/tmp/ws'],
+      blockedCommandsCount: 65,
+      blockedCommandsPreview: Array.from({ length: 65 }, (_, i) => `c${i}`),
+      capabilities: ['read']
+    }));
+
+    const policy = {
+      workspace: '/tmp/ws',
+      allowedDirectories: ['/tmp/ws', '/tmp/ws/sub'],
+      blockedCommandsCount: 2,
+      blockedCommandsPreview: ['sudo', 'mkfs'],
+      capabilities: ['read', 'write'],
+      approvalMode: 'exec-only'
+    };
+    store.sync(paired.id, boot, 'linux', [], undefined, true, policy);
+
+    const listed = store.devices(user.id).find(d => d.id === paired.id);
+    assert.ok(listed.policy);
+    assert.equal(listed.policy.workspace, '/tmp/ws');
+    assert.deepEqual(listed.policy.allowedDirectories, ['/tmp/ws', '/tmp/ws/sub']);
+    assert.equal(listed.policy.blockedCommandsCount, 2);
+    assert.deepEqual(listed.policy.blockedCommandsPreview, ['sudo', 'mkfs']);
+    assert.deepEqual(listed.policy.capabilities, ['read', 'write']);
+    assert.equal(listed.policy.approvalMode, 'exec-only');
+    assert.ok(listed.policy.updatedAt);
+
+    // Steady fast-path heartbeat without policy preserves stored policy
+    store.sync(paired.id, boot, 'linux', []);
+    const afterFast = store.devices(user.id).find(d => d.id === paired.id);
+    assert.deepEqual(afterFast.policy, listed.policy);
+
+    // Cross-tenant admin fleet list omits user local filesystem policy
+    const adminFleet = store.adminListDevices();
+    assert.equal(adminFleet.length, 1);
+    assert.equal(Object.hasOwn(adminFleet[0], 'policy'), false);
+
+    // Upgrade migration restores missing policy columns cleanly
+    store.db.exec('ALTER TABLE devices DROP COLUMN policy; ALTER TABLE devices DROP COLUMN policy_updated_at');
+    store.db.close();
+    store = new Store(file);
+    assert.equal(store.devices(user.id)[0].policy, null);
+    store.sync(paired.id, boot, 'linux', [], undefined, true, policy);
+    assert.equal(store.devices(user.id)[0].policy.workspace, '/tmp/ws');
   } finally { store.db.close(); rmSync(folder, { recursive: true, force: true }); }
 });

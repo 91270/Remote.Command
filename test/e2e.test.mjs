@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:net';
 import { createServer as httpsServer, request as httpsRequest } from 'node:https';
 import { request as httpRequest } from 'node:http';
-import { mkdtemp, mkdir, readdir, rm, readFile, writeFile, rename, stat } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, realpath, rm, readFile, writeFile, rename, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -431,6 +431,38 @@ test('OAuth + Streamable HTTP + Gateway + Agent + native tools, including reconn
     assert.equal((await fetch(resource, { headers: jwt(credential) })).status, 401);
     const deviceInfo = async () => (await tool('list_devices')).find(entry => entry.id === device);
     await until(async () => (await deviceInfo())?.online);
+    const realWs = await realpath(ws);
+    const initialPolicyDevice = await until(async () => {
+      const info = await deviceInfo();
+      return info?.policy?.blockedCommandsCount >= 20 ? info : undefined;
+    });
+    assert.equal(initialPolicyDevice.policy.workspace, realWs);
+    assert.equal(initialPolicyDevice.policy.allowedDirectories.includes(realWs), true);
+    assert.equal(initialPolicyDevice.policy.blockedCommandsPreview.includes('sudo'), true);
+    assert.equal(initialPolicyDevice.policy.capabilities.includes('read'), true);
+    assert.ok(initialPolicyDevice.policy.updatedAt);
+    const overviewPolicyRes = await fetch(origin + '/manage/api/overview', { headers: { Cookie: dashCookie } });
+    assert.equal(overviewPolicyRes.status, 200);
+    const overviewPolicyBody = await overviewPolicyRes.json();
+    assert.deepEqual(overviewPolicyBody.devices.find(d => d.id === device)?.policy, initialPolicyDevice.policy);
+
+    const subWs = join(realWs, 'sub-policy');
+    await mkdir(subWs, { recursive: true });
+    const coreCfgPath = join(stateDir, 'core', 'config.json');
+    const coreCfg = JSON.parse((await readFile(coreCfgPath, 'utf8')).replace(/^\uFEFF/, ''));
+    coreCfg.allowedDirectories = [realWs, subWs];
+    coreCfg.blockedCommands = [...(Array.isArray(coreCfg.blockedCommands) ? coreCfg.blockedCommands : []), 'rcm_e2e_blocked_cmd'];
+    await writeFile(coreCfgPath + '.tmp', JSON.stringify(coreCfg, null, 2), 'utf8');
+    await rename(coreCfgPath + '.tmp', coreCfgPath);
+    const updatedPolicyDevice = await until(async () => {
+      const info = await deviceInfo();
+      return info?.policy?.blockedCommandsPreview?.includes('rcm_e2e_blocked_cmd')
+        && info?.policy?.allowedDirectories?.includes(subWs)
+        ? info
+        : undefined;
+    });
+    assert.equal(updatedPolicyDevice.policy.allowedDirectories.includes(subWs), true);
+
     await call('select_device', { device_id: device });
     assert.equal((await call('read_file', { deviceId: device, path: join(ws, 'hello.txt') })).isError, true);
     assert.equal((await call('remote_devices')).isError, true);

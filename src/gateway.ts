@@ -425,7 +425,7 @@ const server = createServer({ requestTimeout: 65000, headersTimeout: 10000 }, as
       const token = bearer(req), dev = token && store.deviceByToken(token);
       if (!dev) return json(res, 401, { error: 'Device is not authorized.' });
       const p = sync.parse(await readJson(req));
-      const initialReply = store.sync(dev.id, p.boot, p.platform, p.updates, p.catalog, p.ready);
+      const initialReply = store.sync(dev.id, p.boot, p.platform, p.updates, p.catalog, p.ready, p.policy);
       if (!initialReply) return json(res, 409, { error: 'Agent instance was replaced or revoked.' });
 
       const effectiveWaitMs = Math.min(p.waitMs ?? 0, longPollMs);
@@ -433,6 +433,7 @@ const server = createServer({ requestTimeout: 65000, headersTimeout: 10000 }, as
         p.ready === false ||
         p.updates.length > 0 ||
         Boolean(p.catalog) ||
+        Boolean(p.policy) ||
         initialReply.jobs.length > 0 ||
         initialReply.cancel.length > 0 ||
         initialReply.ack.length > 0;

@@ -11,8 +11,9 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { loadConfig, type AgentConfig } from './agent-config.js';
+import { readDevicePolicySummary, watchCoreConfig } from './agent-policy.js';
 import { createAgentUi, formatDuration } from './agent-ui.js';
-import { agentClientId, approvalMs, capability, catalog, coreResult, clip, defaultLongPollMs, errorText, hash, maxActive, maxLongPollMs, needsLocalApproval, offlineMs, operations, projectVersion, secret, syncReply, terminal, update, uuid, work, type ApprovalMode, type Capability, type Update, type Work, type Catalog } from './protocol.js';
+import { agentClientId, approvalMs, capability, catalog, coreResult, clip, defaultLongPollMs, errorText, hash, maxActive, maxLongPollMs, needsLocalApproval, offlineMs, operations, projectVersion, secret, syncReply, terminal, update, uuid, work, type ApprovalMode, type Capability, type DevicePolicy, type Update, type Work, type Catalog } from './protocol.js';
 import { programEnv } from './workspace.js';
 import { clientEvents } from './client-events.js';
 import { deviceLogin, deviceLogout, deviceReport, deviceStatus, agentLock, keepAwake, identity, identityFile, requireUnpaired, saveIdentity, withIdentityLock, revokeIdentity, type DeviceIdentity } from './client-commands.js';
@@ -209,10 +210,34 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
   let dcConnecting: Promise<Client> | undefined;
   let dcCatalog: Catalog | undefined;
   let catalogSynced = false;
+  let currentPolicy: DevicePolicy | undefined;
+  let currentPolicyJson: string | undefined;
+  let lastSentPolicyJson: string | undefined;
+  let policyWatcher: { close(): void } | undefined;
   const notifyDirty = () => {
     dirtyVersion++;
     inFlightLongPollAbort?.abort('dirty');
     wakeSync?.abort();
+  };
+  const refreshPolicy = async (wake = true) => {
+    try {
+      const next = await readDevicePolicySummary(cfg, grantedCapabilities, approvalMode);
+      const nextJson = JSON.stringify(next);
+      if (nextJson !== currentPolicyJson) {
+        currentPolicy = next;
+        currentPolicyJson = nextJson;
+        if (wake) notifyDirty();
+      }
+    } catch {
+      // Keep previous policy summary if transient read/validation fails.
+    }
+  };
+  const ensurePolicyWatcher = () => {
+    if (!policyWatcher && !shutdown.signal.aborted) {
+      policyWatcher = watchCoreConfig(cfg.stateDir, () => {
+        void refreshPolicy(true);
+      });
+    }
   };
   const leaseTimer = setInterval(() => {
     let renewed = false;
@@ -260,6 +285,8 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
         dcCatalog = catalog.parse({ tools: tools.tools, resources: resources.resources });
         dcClient = c;
         catalogSynced = false;
+        await refreshPolicy(false);
+        ensurePolicyWatcher();
         notifyDirty();
         events.record({ event: 'core_ready', pid: transport.pid ?? undefined });
         if (!hadCoreReady) {
@@ -408,6 +435,9 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
             if (!dcCatalog?.tools.some(tool => tool.name === request.tool)) throw new Error('Unknown local core tool.');
             result = coreResult.parse(await core.callTool({ name: request.tool, arguments: request.arguments },
               CallToolResultSchema, { signal, timeout: 180000 }));
+            if (request.tool === 'set_config_value') {
+              await refreshPolicy(false);
+            }
           } else {
             const request = operations.dc_resource.parse(args);
             const resource = await core.readResource({ uri: request.uri }, { signal, timeout: 20000 });
@@ -444,6 +474,9 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
     const ready = !disconnectTask && !!dcClient;
     const catalogToSend = dcCatalog;
     const needsCatalog = !catalogSynced && !!catalogToSend;
+    const policyToSend = currentPolicy;
+    const policyJsonToSend = currentPolicyJson;
+    const needsPolicy = Boolean(policyToSend && policyJsonToSend !== lastSentPolicyJson);
 
     const updatesToSend: Update[] = [];
     const queuedIds = new Set<string>();
@@ -469,7 +502,7 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
       }
     }
 
-    const canLongPoll = agentLongPollMs > 0 && ready && !disconnectTask && updatesToSend.length === 0 && !needsCatalog;
+    const canLongPoll = agentLongPollMs > 0 && ready && !disconnectTask && updatesToSend.length === 0 && !needsCatalog && !needsPolicy;
     const lpAbort = canLongPoll ? new AbortController() : undefined;
     if (lpAbort) inFlightLongPollAbort = lpAbort;
     const signal = lpAbort ? AbortSignal.any([shutdown.signal, lpAbort.signal]) : shutdown.signal;
@@ -484,6 +517,7 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
         ready,
         updates: updatesToSend,
         ...(needsCatalog ? { catalog: catalogToSend } : {}),
+        ...(needsPolicy ? { policy: policyToSend } : {}),
         ...(canLongPoll ? { waitMs: agentLongPollMs } : {})
       }, auth.credential, { timeoutMs, signal });
       if (response.status === 401 || response.status === 409) {
@@ -515,6 +549,9 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
     hasSynced = true;
     syncOnline = true;
     lastSync = Date.now();
+    if (needsPolicy && policyJsonToSend) {
+      lastSentPolicyJson = policyJsonToSend;
+    }
     for (const u of updatesToSend) {
       if (!terminal.some(s => s === u.status)) {
         syncedSeq.set(u.id, Math.max(syncedSeq.get(u.id) ?? 0, u.seq));
@@ -522,17 +559,23 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
     }
     if (reply.deviceName) deviceName = reply.deviceName;
     if (reply.userEmail) userEmail = reply.userEmail;
+    let policyInputsChanged = false;
     if (reply.capabilities?.length) {
       const same = reply.capabilities.length === grantedCapabilities.length
         && reply.capabilities.every((cap, index) => cap === grantedCapabilities[index]);
       if (!same) {
         grantedCapabilities = reply.capabilities;
+        policyInputsChanged = true;
         if (hasPrintedReady) ui.info(`🛡️ Permissions synced: ${grantedCapabilities.join(', ')}`);
       }
     }
     if (reply.approvalMode && reply.approvalMode !== approvalMode) {
       approvalMode = reply.approvalMode;
+      policyInputsChanged = true;
       if (hasPrintedReady) ui.approvalModeChanged(approvalMode);
+    }
+    if (policyInputsChanged) {
+      void refreshPolicy(true);
     }
     if (catalogToSend && catalogToSend === dcCatalog) catalogSynced = true;
     if (disconnectTask && reply.ack.includes(disconnectTask)) shutdown.abort();
@@ -550,6 +593,8 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
     }
     return { ready, wokeLocally: false };
   }
+  await refreshPolicy(false);
+  ensurePolicyWatcher();
   recoverExecutor();
   let retry = 700, connected = false, disconnectedNotice = false;
   try {
@@ -622,6 +667,8 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
     }
   } finally {
     clearInterval(leaseTimer);
+    policyWatcher?.close();
+    policyWatcher = undefined;
     syncOnline = false;
     for (const sig of ['SIGINT', 'SIGTERM'] as const) process.off(sig, onSignal);
     if (!autoRepairing) ui.disconnecting(disconnectTask ? 'remote disconnect requested' : undefined);

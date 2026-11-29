@@ -97,7 +97,7 @@ test('management dashboard Google session auth, CSRF, pairing, rename, tasks, au
     const dashboardJsRes = await request('/assets/dashboard.js');
     assert.equal(dashboardJsRes.status, 200);
     const dashboardJs = await dashboardJsRes.text();
-    for (const key of ['renderPromptLibrary', 'inspect', 'files', 'debug', 'ops', 'updateDeviceStartCommands', '--install-service', 'install.ps1?service=1', 'download-device-cmd', '/install/remote-windows.cmd']) {
+    for (const key of ['renderPromptLibrary', 'inspect', 'files', 'debug', 'ops', 'updateDeviceStartCommands', '--install-service', 'install.ps1?service=1', 'download-device-cmd', '/install/remote-windows.cmd', 'renderDevicePolicyDrawer', 'expandedPolicyDevices', 'allowedDirectories', 'blockedCommands']) {
       assert.equal(dashboardJs.includes(key), true, `dashboard.js missing ${key}`);
     }
     assert.equal(dashboardJs.includes('innerHTML'), false);
@@ -732,6 +732,31 @@ test('dashboard sets approvalMode at invite/pairing time and switches it live pe
     const fastSyncSafe = store.sync(paired.id, boot, 'linux', []);
     assert.deepEqual(fastSyncSafe.capabilities, ['read', 'write', 'exec']);
     assert.equal(fastSyncSafe.approvalMode, 'exec-only');
+
+    // Overview returns read-only device policy synced from Agent, while remote edits to workspace/allowedDirectories/blockedCommands are rejected
+    const reportedPolicy = {
+      workspace: '/Users/alice/Project',
+      allowedDirectories: ['/Users/alice/Project'],
+      blockedCommandsCount: 2,
+      blockedCommandsPreview: ['sudo', 'dd'],
+      capabilities: ['read', 'write', 'exec'],
+      approvalMode: 'exec-only'
+    };
+    store.sync(paired.id, boot, 'linux', [], undefined, true, reportedPolicy);
+    const overviewAfterPolicy = await (await asAlice('/api/overview')).json();
+    const overviewDevice = overviewAfterPolicy.devices.find(d => d.id === paired.id);
+    assert.equal(overviewDevice.policy.workspace, '/Users/alice/Project');
+    assert.deepEqual(overviewDevice.policy.allowedDirectories, ['/Users/alice/Project']);
+    assert.equal(overviewDevice.policy.blockedCommandsCount, 2);
+    assert.deepEqual(overviewDevice.policy.blockedCommandsPreview, ['sudo', 'dd']);
+    assert.ok(overviewDevice.policy.updatedAt);
+    assert.equal((await asAlice(`/api/devices/${paired.id}/policy`, {
+      capabilities: ['read'],
+      approvalMode: 'client',
+      workspace: '/tmp/hacked',
+      allowedDirectories: ['/'],
+      blockedCommands: []
+    })).status, 400);
 
     // Tenant isolation and revoked devices
     assert.equal((await asBob(`/api/devices/${paired.id}/approval-mode`, { approvalMode: 'strict' })).status, 404);
