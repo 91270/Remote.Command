@@ -10,6 +10,8 @@
 !web/
 !web/**
 !deploy/
+!deploy/agent/
+!deploy/agent/entrypoint.sh
 !deploy/gateway/
 !deploy/gateway/**
 !agent.example.json

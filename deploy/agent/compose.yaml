@@ -1,0 +1,41 @@
+name: remote-command-agent
+
+services:
+  agent:
+    build:
+      context: ../..
+      dockerfile: deploy/agent/Dockerfile
+    image: remote-command-agent:local
+    hostname: ${AGENT_DEVICE_NAME:-rcm-docker-agent}
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 20s
+    environment:
+      # 必填 / Required: 自建 Gateway 的 HTTPS Origin（无路径尾斜杠）
+      RCM_GATEWAY: ${RCM_GATEWAY:?Set RCM_GATEWAY to your Gateway HTTPS origin}
+      RCM_WORKSPACE: /workspace
+      RCM_AGENT_CONFIG: /state/agent.json
+      # 可选 / Optional: 调整长轮询超时（毫秒，默认 25000）
+      # RCM_AGENT_LONG_POLL_MS: 25000
+    volumes:
+      # 仅挂载需要授权给 AI 的宿主机目标工作区目录（严禁挂载 / 或 $HOME）
+      # Mount ONLY the specific host project directory (never / or $HOME).
+      # 将 AGENT_WORKSPACE_MODE 设为 ro 可在宿主机层强制只读挂载。
+      - ${AGENT_WORKSPACE_DIR:?Set AGENT_WORKSPACE_DIR to the host folder to expose}:/workspace:${AGENT_WORKSPACE_MODE:-rw}
+      # 独立的私有状态卷，存放 agent.json、identity.json、core/config.json 等，与 /workspace 物理隔离
+      - agent-state:/state
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=128m
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: ${AGENT_MEM_LIMIT:-1g}
+    cpus: ${AGENT_CPUS:-2.0}
+    logging:
+      driver: local
+
+volumes:
+  agent-state:
