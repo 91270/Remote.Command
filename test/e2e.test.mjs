@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { createServer } from 'node:net';
+import { createConnection, createServer } from 'node:net';
+import { gunzipSync } from 'node:zlib';
 import { createServer as httpsServer, request as httpsRequest } from 'node:https';
 import { request as httpRequest } from 'node:http';
 import { mkdtemp, mkdir, readdir, realpath, rm, readFile, writeFile, rename, stat } from 'node:fs/promises';
@@ -894,6 +895,8 @@ test('HTTP Long Polling achieves low dispatch latency, >95% idle sync reduction,
   const gwOrigin = `http://127.0.0.1:${gwPort}`;
   const proxyOrigin = `http://127.0.0.1:${proxyPort}`;
   let syncRequests = 0;
+  let gzipSyncRequests = 0;
+  let lastGzipWireBytes = 0;
   let dropNextTerminalSync = false;
   let droppedTerminal = false;
   const { createServer: httpCreateServer } = await import('node:http');
@@ -904,9 +907,15 @@ test('HTTP Long Polling achieves low dispatch latency, >95% idle sync reduction,
       const rawBody = Buffer.concat(chunks);
       if (req.method === 'POST' && req.url === '/device/sync') {
         syncRequests++;
+        const isGzip = req.headers['content-encoding'] === 'gzip';
+        if (isGzip) {
+          gzipSyncRequests++;
+          lastGzipWireBytes = rawBody.length;
+        }
         if (dropNextTerminalSync && !droppedTerminal) {
           try {
-            const parsed = JSON.parse(rawBody.toString('utf8'));
+            const bodyText = (isGzip ? gunzipSync(rawBody) : rawBody).toString('utf8');
+            const parsed = JSON.parse(bodyText);
             if (Array.isArray(parsed.updates) && parsed.updates.some(u => u.status === 'succeeded' || u.status === 'failed')) {
               droppedTerminal = true;
               dropNextTerminalSync = false;
@@ -1014,6 +1023,33 @@ test('HTTP Long Polling achieves low dispatch latency, >95% idle sync reduction,
     await until(async () => (await readdir(pendingDir)).filter(f => f.endsWith('.json')).length === 0);
     const writtenText = await readFile(join(ws, 'append.txt'), 'utf8');
     assert.equal(writtenText.match(/ONCE_ONLY/g)?.length, 1);
+
+    // Large dc_resource (~1.4 MB file-preview) uploads via gzip over /device/sync cleanly
+    await until(async () => {
+      const devs = JSON.parse((await client.callTool({ name: 'list_devices', arguments: {} })).content[0].text);
+      return devs.find(d => d.id === dev.id)?.online;
+    });
+    const beforeGzipSyncs = gzipSyncRequests;
+    const previewRes = await client.readResource({ uri: 'ui://desktop-commander/file-preview' });
+    assert.ok(previewRes.contents[0].text.length > 1_000_000);
+    assert.ok(gzipSyncRequests > beforeGzipSyncs, 'Expected large resource sync to use Content-Encoding: gzip');
+    assert.ok(lastGzipWireBytes > 0 && lastGzipWireBytes < 500_000, `Expected compressed wire size < 500KB, got ${lastGzipWireBytes}`);
+
+    // Aborted upload mid-stream does not log "Gateway request failed" on Gateway
+    await new Promise((resolve, reject) => {
+      const sock = createConnection(gwPort, '127.0.0.1', () => {
+        sock.write(
+          `POST /device/sync HTTP/1.1\r\nHost: 127.0.0.1:${gwPort}\r\nAuthorization: Bearer ${devCred}\r\nContent-Type: application/json\r\nContent-Length: 65536\r\n\r\n{"boot":"`
+        );
+        setTimeout(() => {
+          sock.destroy();
+          resolve();
+        }, 40);
+      });
+      sock.on('error', reject);
+    });
+    await delay(100);
+    assert.equal(gateway.output().includes('Gateway request failed'), false, gateway.output());
   } finally {
     await client?.close();
     await stop(agent);

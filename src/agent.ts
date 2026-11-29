@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { readFile, writeFile, unlink, readdir, rename } from 'node:fs/promises';
 import { createInterface } from 'node:readline/promises';
 import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
+import { gzip as gzipCallback } from 'node:zlib';
 import { z } from 'zod';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -87,19 +89,29 @@ async function loadPendingTerminals(cfg: AgentConfig, deviceId: string): Promise
   }
   return new Map(kept.map(item => [item.entry.id, item.entry]));
 }
-const fetchJson = (
+const gzipAsync = promisify(gzipCallback);
+const gzipMinBytes = 16 * 1024;
+const fetchJson = async (
   cfg: AgentConfig,
   path: string,
   payload: object,
   credential?: string,
-  options?: { timeoutMs?: number; signal?: AbortSignal }
+  options?: { timeoutMs?: number; signal?: AbortSignal; compress?: boolean; onCompressed?: (used: boolean) => void }
 ) => {
-  const timeoutSignal = AbortSignal.timeout(options?.timeoutMs ?? 7000);
+  const raw = Buffer.from(JSON.stringify(payload), 'utf8');
+  const useGzip = Boolean(options?.compress && raw.length >= gzipMinBytes);
+  const body: BodyInit = useGzip ? new Uint8Array(await gzipAsync(raw)) : raw;
+  options?.onCompressed?.(useGzip);
+  const timeoutSignal = AbortSignal.timeout(options?.timeoutMs ?? 10_000);
   const signal = options?.signal ? AbortSignal.any([timeoutSignal, options.signal]) : timeoutSignal;
   return fetch(cfg.origin + path, {
     method: 'POST', redirect: 'error', signal,
-    headers: { 'Content-Type': 'application/json', ...(credential ? { Authorization: 'Bearer ' + credential } : {}) },
-    body: JSON.stringify(payload)
+    headers: {
+      'Content-Type': 'application/json',
+      ...(useGzip ? { 'Content-Encoding': 'gzip' } : {}),
+      ...(credential ? { Authorization: 'Bearer ' + credential } : {})
+    },
+    body
   });
 };
 async function ask(prompt: string) {
@@ -177,7 +189,9 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
   ui.info(`⏳ Connecting to Remote Gateway ${cfg.origin}`);
 
   const agentLongPollMs = agentIntEnv('RCM_AGENT_LONG_POLL_MS', defaultLongPollMs, 0, maxLongPollMs);
+  const uploadTimeoutMs = agentIntEnv('RCM_AGENT_UPLOAD_TIMEOUT_MS', 30_000, 5_000, 120_000);
   const leaseRenewMs = agentIntEnv('RCM_AGENT_LEASE_RENEW_MS', 30_000, 200, 120_000);
+  let gatewaySupportsGzip = true;
   const events = clientEvents(cfg.stateDir);
   events.record({ event: 'starting' });
   const boot = randomUUID(), shutdown = new AbortController();
@@ -366,6 +380,7 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
       abort: new AbortController()
     };
     jobs.set(job.id, active);
+    if (requiresApproval) dirtyVersion++;
     if (cancel) active.abort.abort();
     const startedAt = Date.now();
     const toolName = job.op === 'dc_call' ? String(job.args.tool ?? 'dc_call') : job.op;
@@ -502,16 +517,17 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
       }
     }
 
-    const canLongPoll = agentLongPollMs > 0 && ready && !disconnectTask && updatesToSend.length === 0 && !needsCatalog && !needsPolicy;
+    const hasUploadPayload = updatesToSend.length > 0 || needsCatalog || needsPolicy;
+    const canLongPoll = agentLongPollMs > 0 && ready && !disconnectTask && !hasUploadPayload && jobs.size === 0 && pendingTerminals.size === 0;
     const lpAbort = canLongPoll ? new AbortController() : undefined;
     if (lpAbort) inFlightLongPollAbort = lpAbort;
     const signal = lpAbort ? AbortSignal.any([shutdown.signal, lpAbort.signal]) : shutdown.signal;
-    const timeoutMs = canLongPoll ? agentLongPollMs + 10_000 : 7000;
+    const timeoutMs = canLongPoll ? agentLongPollMs + 10_000 : hasUploadPayload ? uploadTimeoutMs : 10_000;
 
     let response: Response;
     let replyJson: unknown;
     try {
-      response = await fetchJson(cfg, '/device/sync', {
+      const syncBody = {
         boot,
         platform: process.platform,
         ready,
@@ -519,7 +535,22 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
         ...(needsCatalog ? { catalog: catalogToSend } : {}),
         ...(needsPolicy ? { policy: policyToSend } : {}),
         ...(canLongPoll ? { waitMs: agentLongPollMs } : {})
-      }, auth.credential, { timeoutMs, signal });
+      };
+      let usedGzip = false;
+      response = await fetchJson(cfg, '/device/sync', syncBody, auth.credential, {
+        timeoutMs,
+        signal,
+        compress: gatewaySupportsGzip,
+        onCompressed: used => { usedGzip = used; }
+      });
+      if (response.status === 415 && usedGzip) {
+        gatewaySupportsGzip = false;
+        response = await fetchJson(cfg, '/device/sync', syncBody, auth.credential, {
+          timeoutMs,
+          signal,
+          compress: false
+        });
+      }
       if (response.status === 401 || response.status === 409) {
         const revokedOnStartup = response.status === 401 && !hasSynced;
         const err = new EnrollmentEnded('Agent pairing was revoked or replaced; stop and check device enrollment.', revokedOnStartup);
@@ -657,7 +688,7 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
         retry = Math.min(7000, retry * 2);
         ui.gatewayUnreachable(errorText(e), retry, unreachableAttempts);
       }
-      if (wokeLocally || (synced && (completed !== sentCompletion || dirtyVersion !== sentDirty || (ready && !disconnectTask && agentLongPollMs > 0)))) {
+      if (wokeLocally || (synced && (completed !== sentCompletion || dirtyVersion !== sentDirty || pendingTerminals.size > 0 || (ready && !disconnectTask && jobs.size === 0 && agentLongPollMs > 0)))) {
         continue;
       }
       wakeSync = synced ? new AbortController() : undefined;

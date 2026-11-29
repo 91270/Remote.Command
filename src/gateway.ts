@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema, ListResourcesRequestSchema, ReadResourceRequestSchema, ListResourceTemplatesRequestSchema, type Tool } from '@modelcontextprotocol/sdk/types.js';
-import { readJson, json, bearer, HttpError } from './http.js';
+import { readJson, json, bearer, HttpError, ClientAbortedError } from './http.js';
 import { buildCallReviewPreview, renderCallReviewHtml } from './call-review.js';
 import { Installer } from './installer.js';
 import { RotatingLogger } from './logger.js';
@@ -482,6 +482,10 @@ const server = createServer({ requestTimeout: 65000, headersTimeout: 10000 }, as
     }
     json(res, 404, { error: 'Not found.' });
   } catch (e) {
+    if (e instanceof ClientAbortedError || (req.destroyed && !req.complete) || res.destroyed) {
+      if (!res.writableEnded && !res.destroyed) res.end();
+      return;
+    }
     if (res.headersSent) { res.end(); return; }
     if (e instanceof HttpError) return json(res, e.status, { error: e.message });
     if (e instanceof z.ZodError) return json(res, 400, { error: 'Malformed request.' });
