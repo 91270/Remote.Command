@@ -3,7 +3,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { realpathSync, existsSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
-import { readFile, writeFile, unlink, readdir, rename } from 'node:fs/promises';
+import { readFile, writeFile, unlink, readdir, rename, rm } from 'node:fs/promises';
 import { createInterface } from 'node:readline/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -281,6 +281,7 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
         }
       };
       const coreState = join(cfg.stateDir, 'core');
+      await rm(join(coreState, 'config.json.lock'), { recursive: true, force: true }).catch(() => {});
       const transport = new StdioClientTransport({
         command: process.execPath,
         args: [fileURLToPath(new URL('dc-core.js', import.meta.url))],
