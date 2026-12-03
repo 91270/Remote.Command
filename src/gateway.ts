@@ -51,7 +51,8 @@ function runtimeSecret(value: string | undefined, file: string | undefined, pers
   } finally { rmSync(staging, { recursive: true, force: true }); }
 }
 function retention(value: string | undefined, fallback: number, max: number) {
-  const days = value === undefined ? fallback : Number(value);
+  if (value === undefined || value.trim() === '') return fallback;
+  const days = Number(value);
   if (!Number.isSafeInteger(days) || days < 1 || days > max) throw new Error('Invalid retention in days.');
   return days;
 }
@@ -83,10 +84,6 @@ const longPollMs = boundedInt(env.RCM_LONG_POLL_MS, defaultLongPollMs, 0, maxLon
 const configuredMaxUserActive = boundedInt(env.RCM_MAX_USER_ACTIVE, maxUserActive, 1, 256, 'RCM_MAX_USER_ACTIVE');
 const configuredMaxUserWaiting = boundedInt(env.RCM_MAX_USER_WAITING, maxUserWaiting, 1, 2048, 'RCM_MAX_USER_WAITING');
 const taskLeaseMs = boundedInt(env.RCM_TASK_LEASE_MS, defaultTaskLeaseMs, 1000, maxTaskLifetimeMs, 'RCM_TASK_LEASE_MS');
-const origin = endpoint(env.PUBLIC_ORIGIN ?? '', env.ALLOW_INSECURE_LOOPBACK === '1').origin;
-const bindHost = env.BIND_HOST ?? '127.0.0.1';
-if (origin.startsWith('http:') && bindHost !== '127.0.0.1') throw new Error('Plaintext test Gateway must bind to 127.0.0.1.');
-const origins = new Set([origin, 'https://chatgpt.com', ...(env.MCP_ALLOWED_ORIGINS ?? '').split(',').filter(Boolean)]);
 const stateFile = env.STATE_DB ?? 'state/gateway.sqlite';
 const stateDirectory = dirname(stateFile);
 const logger = new RotatingLogger({
@@ -94,6 +91,21 @@ const logger = new RotatingLogger({
   maxBytes: env.LOG_MAX_BYTES ? Number(env.LOG_MAX_BYTES) : undefined,
   maxFiles: env.LOG_MAX_FILES ? Number(env.LOG_MAX_FILES) : undefined
 });
+const rawPublicOrigin = (env.PUBLIC_ORIGIN ?? '').trim();
+let origin: string;
+try {
+  origin = endpoint(rawPublicOrigin, env.ALLOW_INSECURE_LOOPBACK === '1').origin;
+} catch {
+  logger.error(
+    `Gateway startup aborted: missing or invalid PUBLIC_ORIGIN (${rawPublicOrigin ? 'invalid format' : 'empty'}). ` +
+    'Set PUBLIC_ORIGIN to your bare public HTTPS origin without a path or trailing slash (e.g. https://mcp.example.com).',
+    true
+  );
+  process.exit(1);
+}
+const bindHost = env.BIND_HOST ?? '127.0.0.1';
+if (origin.startsWith('http:') && bindHost !== '127.0.0.1') throw new Error('Plaintext test Gateway must bind to 127.0.0.1.');
+const origins = new Set([origin, 'https://chatgpt.com', ...(env.MCP_ALLOWED_ORIGINS ?? '').split(',').map(s => s.trim()).filter(Boolean)]);
 
 const googleClientId = (env.GOOGLE_CLIENT_ID ?? '').trim();
 const googleClientSecret = (env.GOOGLE_CLIENT_SECRET ?? '').trim();
@@ -135,12 +147,10 @@ if (store.userCount() === 0) {
     true
   );
 }
-const allowedRedirectHosts = env.OAUTH_ALLOWED_REDIRECT_HOSTS
-  ? new Set(env.OAUTH_ALLOWED_REDIRECT_HOSTS.split(',').map(s => s.trim()).filter(Boolean))
-  : undefined;
-const staticRedirects = env.OAUTH_REDIRECT_URIS
-  ? new Set(env.OAUTH_REDIRECT_URIS.split(',').map(s => s.trim()).filter(Boolean))
-  : undefined;
+const allowedRedirectHostList = (env.OAUTH_ALLOWED_REDIRECT_HOSTS ?? '').split(',').map(s => s.trim()).filter(Boolean);
+const allowedRedirectHosts = allowedRedirectHostList.length > 0 ? new Set(allowedRedirectHostList) : undefined;
+const staticRedirectList = (env.OAUTH_REDIRECT_URIS ?? '').split(',').map(s => s.trim()).filter(Boolean);
+const staticRedirects = staticRedirectList.length > 0 ? new Set(staticRedirectList) : undefined;
 const rateLimiter = new RateLimiter({ trustProxy: env.TRUST_PROXY === '1' });
 const googleAuth = new GoogleAuth(store, {
   origin,

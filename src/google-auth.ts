@@ -94,8 +94,13 @@ export class GoogleAuth {
     if (this.discoveryCache && Date.now() - this.discoveryCache.fetchedAt < jwksTtlMs) {
       return this.discoveryCache.doc;
     }
-    const res = await fetch(this.discoveryUrl, { signal: AbortSignal.timeout(10000) });
-    if (!res.ok) throw new HttpError(502, 'Failed to fetch Google OIDC discovery document.');
+    let res: Response;
+    try {
+      res = await fetch(this.discoveryUrl, { signal: AbortSignal.timeout(10000) });
+    } catch {
+      throw new HttpError(502, '无法连接 Google OIDC 发现服务，请检查 Gateway 服务器出站 HTTPS 网络。');
+    }
+    if (!res.ok) throw new HttpError(502, `Google OIDC 发现服务返回异常状态 (${res.status})，请检查网络或稍后重试。`);
     const doc = await res.json() as Partial<OidcDiscovery>;
     if (!doc.issuer || !doc.authorization_endpoint || !doc.token_endpoint || !doc.jwks_uri) {
       throw new HttpError(502, 'Invalid Google OIDC discovery document.');
@@ -112,8 +117,13 @@ export class GoogleAuth {
 
   private async getJwk(jwksUri: string, kid: string | undefined): Promise<JsonWebKey> {
     const fetchKeys = async () => {
-      const res = await fetch(jwksUri, { signal: AbortSignal.timeout(10000) });
-      if (!res.ok) throw new HttpError(502, 'Failed to fetch Google JWKS.');
+      let res: Response;
+      try {
+        res = await fetch(jwksUri, { signal: AbortSignal.timeout(10000) });
+      } catch {
+        throw new HttpError(502, '无法连接 Google JWKS 公钥服务，请检查 Gateway 服务器出站 HTTPS 网络。');
+      }
+      if (!res.ok) throw new HttpError(502, `获取 Google JWKS 公钥失败 (${res.status})。`);
       const data = await res.json() as { keys?: (JsonWebKey & { kid?: string; kty?: string })[] };
       if (!Array.isArray(data.keys)) throw new HttpError(502, 'Invalid Google JWKS.');
       this.jwksCache = { keys: data.keys, fetchedAt: Date.now() };
@@ -271,7 +281,16 @@ export class GoogleAuth {
     if (!url.pathname.startsWith('/auth/google/')) return false;
 
     if (req.method === 'GET' && url.pathname === '/auth/google/start') {
-      const discovery = await this.getDiscovery();
+      let discovery: OidcDiscovery;
+      try {
+        discovery = await this.getDiscovery();
+      } catch (e) {
+        const message = e instanceof HttpError
+          ? e.message
+          : '无法连接 Google OIDC 服务，请检查 Gateway 服务器出站 HTTPS 网络。';
+        this.renderError(res, e instanceof HttpError ? e.status : 502, message);
+        return true;
+      }
       const state = secret();
       const nonce = secret();
       const verifier = secret() + secret();
@@ -310,13 +329,31 @@ export class GoogleAuth {
       const clearOidc = this.cookieHeader(this.oidcCookieName, '', 0, 'Lax');
       const errorParam = url.searchParams.get('error');
       if (errorParam) {
+        if (errorParam === 'redirect_uri_mismatch') {
+          this.renderError(
+            res,
+            400,
+            `Google OAuth 回调地址不匹配 (redirect_uri_mismatch)。请确认 Google Cloud Console 中已获授权的重定向 URI 精确填写为 ${this.callbackUrl}，且与 PUBLIC_ORIGIN 一致。`,
+            [clearOidc]
+          );
+          return true;
+        }
         this.renderError(res, 400, `Google 授权已取消或失败 (${errorParam})。`, [clearOidc]);
         return true;
       }
       const code = url.searchParams.get('code') ?? '';
       const state = url.searchParams.get('state') ?? '';
       const cookieState = readCookie(req, this.oidcCookieName) ?? '';
-      if (!code || !state || !cookieState || !match(state, cookieState)) {
+      if (!cookieState) {
+        this.renderError(
+          res,
+          400,
+          `缺少登录状态 Cookie。请确认通过与 PUBLIC_ORIGIN (${this.config.origin}) 一致的 HTTPS 地址访问，且反向代理保留了 Host 与 X-Forwarded-Proto 请求头。`,
+          [clearOidc]
+        );
+        return true;
+      }
+      if (!code || !state || !match(state, cookieState)) {
         this.renderError(res, 400, '登录状态校验失败或已过期，请重新点击 Google 登录。', [clearOidc]);
         return true;
       }
@@ -334,23 +371,69 @@ export class GoogleAuth {
       const nonce = String(saved.data.nonce ?? '');
       const verifier = String(saved.data.verifier ?? '');
       const returnTo = sanitizeReturnTo(typeof saved.data.returnTo === 'string' ? saved.data.returnTo : '/manage');
-      const discovery = await this.getDiscovery();
-
-      const tokenRes = await fetch(discovery.token_endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        signal: AbortSignal.timeout(10000),
-        body: new URLSearchParams({
-          grant_type: 'authorization_code',
-          code,
-          client_id: this.config.clientId,
-          client_secret: this.config.clientSecret,
-          redirect_uri: this.callbackUrl,
-          code_verifier: verifier
-        })
-      });
+      let discovery: OidcDiscovery;
+      let tokenRes: Response;
+      try {
+        discovery = await this.getDiscovery();
+        tokenRes = await fetch(discovery.token_endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          signal: AbortSignal.timeout(10000),
+          body: new URLSearchParams({
+            grant_type: 'authorization_code',
+            code,
+            client_id: this.config.clientId,
+            client_secret: this.config.clientSecret,
+            redirect_uri: this.callbackUrl,
+            code_verifier: verifier
+          })
+        });
+      } catch (e) {
+        const message = e instanceof HttpError
+          ? e.message
+          : '连接 Google 令牌端点失败，请检查 Gateway 服务器出站 HTTPS 网络后重试。';
+        this.renderError(res, e instanceof HttpError ? e.status : 502, message, [clearOidc]);
+        return true;
+      }
       if (!tokenRes.ok) {
-        this.renderError(res, 502, '无法从 Google 换取登录令牌，请稍后重试。', [clearOidc]);
+        let oauthError = '';
+        try {
+          const errJson = await tokenRes.json() as { error?: unknown };
+          if (typeof errJson?.error === 'string' && /^[a-z0-9_.-]{1,64}$/i.test(errJson.error)) {
+            oauthError = errJson.error;
+          }
+        } catch {
+          // Ignore non-JSON error responses; never surface raw upstream payloads.
+        }
+        if (oauthError === 'invalid_client') {
+          this.renderError(
+            res,
+            502,
+            'Google 令牌交换失败 (invalid_client)：请检查 .env 中的 GOOGLE_CLIENT_ID 与 GOOGLE_CLIENT_SECRET 是否正确且属于同一 Web 应用客户端。',
+            [clearOidc]
+          );
+          return true;
+        }
+        if (oauthError === 'redirect_uri_mismatch') {
+          this.renderError(
+            res,
+            502,
+            `Google 令牌交换失败 (redirect_uri_mismatch)：请确认 Google Cloud Console 的重定向 URI 与 ${this.callbackUrl} 完全一致。`,
+            [clearOidc]
+          );
+          return true;
+        }
+        if (oauthError === 'invalid_grant') {
+          this.renderError(
+            res,
+            400,
+            'Google 登录授权码已失效或重复使用 (invalid_grant)，请返回登录页重新发起 Google 登录。',
+            [clearOidc]
+          );
+          return true;
+        }
+        const suffix = oauthError ? ` (${oauthError})` : ` (HTTP ${tokenRes.status})`;
+        this.renderError(res, 502, `无法从 Google 换取登录令牌${suffix}，请检查 OAuth 凭据与回调地址后重试。`, [clearOidc]);
         return true;
       }
       const tokenJson = await tokenRes.json() as { id_token?: string };

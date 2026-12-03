@@ -39,14 +39,14 @@ flowchart LR
 在已安装 Docker Compose 和 Nginx 的 Linux 服务器上部署。将自定义域名解析到这台服务器，并在宿主机 Nginx 配置好 TLS 证书，公网客户端统一访问 HTTPS `443`（本地开发环境与 Cloudflare Tunnel 联调见 [开发环境指南](docs/development.md) · [English](docs/development.en.md)）。
 
 1. 先在 Google Cloud Console 创建 **Web 应用** OAuth 客户端，将回调地址设为 `https://mcp.example.com/auth/google/callback`（详见 [生产部署与运维指南](docs/production.md#1-首次部署) · [English](docs/production.en.md)）。
-2. 将 [compose.yaml](compose.yaml) 保存到服务器，在同目录的 `.env`（权限 `0600`）中配置 `PUBLIC_ORIGIN`（如 `https://mcp.example.com`）、`GOOGLE_CLIENT_ID`、`GOOGLE_CLIENT_SECRET`、`ADMIN_GOOGLE_EMAILS` 与 `TRUST_PROXY=1`，并按 [部署指南](docs/production.md#1-首次部署) 准备 `./data` 目录。
+2. 在服务器解压 Release 中的 `remote-command-<版本>-deploy.tar.gz`（或保存 [compose.yaml](compose.yaml) 与 [deploy/production.env.example](deploy/production.env.example)），执行 `cp deploy/production.env.example .env && chmod 600 .env`，配置 `PUBLIC_ORIGIN`（如 `https://mcp.example.com`）、`GOOGLE_CLIENT_ID`、`GOOGLE_CLIENT_SECRET`、`ADMIN_GOOGLE_EMAILS` 与 `TRUST_PROXY=1`（同机 Nginx 反代可取消注释 `GATEWAY_BIND_IP=127.0.0.1`），并按 [部署指南](docs/production.md#1-首次部署) 准备 `./data` 目录。
 3. 执行以下命令启动服务：
 
 ```sh
 docker compose up -d --wait
 ```
 
-4. 在宿主机 Nginx 为域名配置证书并代理到 `127.0.0.1:8787`。配置示例见 [remote-command.conf](deploy/nginx/remote-command.conf)。运行日志写入 `data/logs/YYYYMMDD-HHmm.log`（按大小自动分段存储，可通过 `LOG_DIR`、`LOG_MAX_BYTES`、`LOG_MAX_FILES` 调整）。部署完成后访问 `https://mcp.example.com/manage`，通过 **Google 账号** 完成首个管理员初始化注册与登录。
+4. 在宿主机 Nginx 为域名配置证书并代理到 `127.0.0.1:8787`。配置示例见 [remote-command.conf](deploy/nginx/remote-command.conf)。运行日志写入 `data/logs/YYYYMMDD-HHmm.log`（按大小自动分段存储，可通过 `LOG_DIR`、`LOG_MAX_BYTES`、`LOG_MAX_FILES` 调整）。部署完成后可执行 `node scripts/verify-deploy.mjs` 验证端口、HTTPS 与回调，再访问 `https://mcp.example.com/manage` 通过 **Google 账号** 完成首个管理员初始化注册与登录。
 
 > [!IMPORTANT]
 > 若宿主机 Nginx（如宝塔面板）包含 `location ~ \.well-known` 静态目录规则，会拦截 OAuth 自动发现请求返回 404。请增加优先前缀匹配，将 `/.well-known/oauth-` 转发给 Gateway：

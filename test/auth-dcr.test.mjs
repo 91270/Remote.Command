@@ -278,6 +278,7 @@ test('Installer serves /install.sh, /install.ps1, /install/remote-windows.cmd an
     const tgzRes = await fetch(localBase + '/install/agent.tgz', { redirect: 'manual' });
     assert.ok(tgzRes.status === 200 || tgzRes.status === 302);
     assert.equal(tgzRes.headers.get('x-remote-command-version'), versionJson.version);
+    await tgzRes.body?.cancel();
   } finally {
     await new Promise(resolve => server.close(resolve));
   }

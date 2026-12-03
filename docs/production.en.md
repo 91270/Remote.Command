@@ -36,7 +36,12 @@ The Gateway exclusively authenticates users via **Google OIDC** (no local passwo
 
 ### 1.3 Prepare Deployment Directory, Secrets & Start Gateway
 
-1. Create a deployment directory on the server and place [compose.yaml](../compose.yaml) there (or download `remote-command-<version>-compose.yaml` from a GitHub Release and save it as `compose.yaml`). If your GHCR package is private, authenticate with `docker login ghcr.io` using a token with `read:packages`.
+1. Create a deployment directory on the server and extract the release bundle `remote-command-<version>-deploy.tar.gz` into it (it includes `compose.yaml`, `deploy/production.env.example`, `deploy/nginx/remote-command.conf`, `scripts/verify-deploy.mjs`, and docs out of the box; alternatively copy those files from the repo). If your GHCR package is private, authenticate with `docker login ghcr.io` using a token with `read:packages`:
+
+```sh
+mkdir -p remote-command && cd remote-command
+tar -xzf /path/to/remote-command-<version>-deploy.tar.gz --strip-components=1
+```
 
 2. Copy [deploy/production.env.example](../deploy/production.env.example) to `.env` beside `compose.yaml` and restrict permissions (automatically read by Docker Compose; **never hardcode real secrets into tracked YAML files or commit `.env` to Git**):
 
@@ -45,12 +50,26 @@ cp deploy/production.env.example .env && chmod 600 .env
 # Edit .env with your production PUBLIC_ORIGIN, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, ADMIN_GOOGLE_EMAILS, and TRUST_PROXY=1
 ```
 
-   - **`ADMIN_GOOGLE_EMAILS` (strongly recommended)**: Comma-separated list of Google emails allowed to claim the initial admin role on an empty database. If left empty, the very first Google user to sign in becomes admin.
+   - **`ADMIN_GOOGLE_EMAILS` (strongly recommended)**: Comma-separated list of Google emails allowed to claim the initial admin role on an empty database. When set, any other Google account signing in before initialization is rejected with `403`; if left empty, the first Google user to sign in becomes admin.
    - **`TRUST_PROXY=1`**: Enable when running behind Nginx or another trusted reverse proxy so rate limiters inspect `X-Forwarded-For` / `X-Real-IP`.
-   - **Port binding hardening**: Default `compose.yaml` maps `"8787:8787"`. If host Nginx proxies local traffic, tighten it to `"127.0.0.1:8787:8787"` so port `8787` is not exposed directly to the public internet.
+   - **`GATEWAY_DATA_DIR` (optional)**: Defaults to `./data` beside `compose.yaml`; set an explicit host path (e.g. `GATEWAY_DATA_DIR=/srv/remote-command/data`) if storing SQLite state elsewhere.
+   - **Port binding & network layout overrides**:
+     - Default `compose.yaml` binds `"${GATEWAY_BIND_IP:-0.0.0.0}:${GATEWAY_PORT:-8787}:8787"` (`0.0.0.0:8787`) so cross-host proxies, hosting panels, and containerized proxies work out of the box. **Ensure your host firewall or cloud security group blocks direct public internet traffic to port `8787`.**
+     - **Same-host Nginx / private IP tightening**: Uncomment `GATEWAY_BIND_IP=127.0.0.1` in `.env` (loopback only), or bind to a private/Tailscale IP such as `GATEWAY_BIND_IP=10.0.0.5`.
+     - **Containerized reverse proxy (Caddy / Traefik / Nginx Proxy Manager sharing a Docker network)**: Create a `compose.override.yaml` in the deployment directory to drop host port publishing and attach to the proxy network (point the proxy upstream to `http://gateway:8787`):
+       ```yaml
+       services:
+         gateway:
+           ports: !reset []
+           networks:
+             - proxy_net
+       networks:
+         proxy_net:
+           external: true
+       ```
    - **OAuth DCR**: ChatGPT and Codex automatically register via `/.well-known/oauth-*` and `/oauth/register`; no static `OAUTH_CLIENT_ID` or `OAUTH_REDIRECT_URIS` are required.
 
-3. Prepare the host data directory. The Gateway container runs as UID/GID `1000:1000` and needs write access:
+3. Prepare the host data directory. The Gateway container runs as UID/GID `1000:1000` and needs write access (adjust `./data` if you set `GATEWAY_DATA_DIR`):
 
 ```sh
 sudo install -d -m 0700 -o 1000 -g 1000 ./data
@@ -96,13 +115,19 @@ sudo nginx -t && sudo systemctl reload nginx
 
 ### 1.5 Initial Sign-In & Production Verification
 
-1. Verify local and public endpoints:
+1. **Run the deployment verification script (recommended)**: If Node.js 24+ is available on the host, run [scripts/verify-deploy.mjs](../scripts/verify-deploy.mjs) from the deployment directory to check configuration, port binding, public HTTPS endpoints, OAuth discovery, and Google callback routing with actionable diagnostics on failure:
+   ```sh
+   node scripts/verify-deploy.mjs
+   # If GATEWAY_BIND_IP=127.0.0.1 is set in .env, pass --require-loopback to enforce loopback binding
+   node scripts/verify-deploy.mjs --require-loopback
+   ```
+2. Manual local and public endpoint checks:
    - Host: `curl -fsS http://127.0.0.1:8787/readyz`
    - Public client: `curl -fsS https://mcp.example.com/readyz`
    - Confirm `https://mcp.example.com/.well-known/oauth-protected-resource/mcp` returns `"resource": "https://mcp.example.com/mcp"`.
-2. **Claim initial admin account**: Open `https://mcp.example.com/manage` in your browser, click **Continue with Google**, and sign in with an email listed in `ADMIN_GOOGLE_EMAILS`.
-3. **Set registration policy**: Under **Members & Invites**, confirm the new-user registration mode (`invite` by default for invite-code activation, `closed`, or `open`).
-4. **Pair Devices & Connect ChatGPT**: Install the matching Agent version on your target machine per [README Quick Start](../README.md) and connect ChatGPT to `https://mcp.example.com/mcp` using OAuth.
+3. **Claim initial admin account**: Open `https://mcp.example.com/manage` in your browser, click **Continue with Google**, and sign in with an email listed in `ADMIN_GOOGLE_EMAILS` (unlisted accounts receive `403`).
+4. **Set registration policy**: Under **Members & Invites**, confirm the new-user registration mode (`invite` by default for invite-code activation, `closed`, or `open`).
+5. **Pair Devices & Connect ChatGPT**: Install the matching Agent version on your target machine per [README Quick Start](../README.md) and connect ChatGPT to `https://mcp.example.com/mcp` using OAuth.
 
 ---
 

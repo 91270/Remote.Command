@@ -101,17 +101,30 @@ jobs:
           node --test test/device-flow.test.mjs test/service.test.mjs
           node --test --test-concurrency=1 test/dc-core.test.mjs test/e2e.test.mjs
   compose:
-    name: Docker Compose 部署与 HTTPS 代理验证
+    name: Docker Compose 发布包部署与 HTTPS 代理验证
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - name: 检出部署源码
         uses: actions/checkout@v4
+      - name: 配置 Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: 安装 Node.js 依赖并生成部署发布包
+        run: |
+          npm ci --ignore-scripts
+          npm run package:release
       - name: 配置 Docker Buildx
         uses: docker/setup-buildx-action@v3
-      - name: 解析 Gateway 镜像名称
+      - name: 解析 Gateway 镜像名称与发布包版本
         id: meta
-        run: echo "image=$(awk '$1 == "image:" {print $2}' compose.yaml)" >> "$GITHUB_OUTPUT"
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "image=$(awk '$1 == "image:" {print $2}' compose.yaml)" >> "$GITHUB_OUTPUT"
       - name: 构建 Gateway 镜像
         uses: docker/build-push-action@v6
         with:
@@ -122,23 +135,140 @@ jobs:
           cache-to: type=gha,mode=max,scope=gateway
       - name: 安装宿主机轻量 Nginx
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends nginx-light
-      - name: 验证部署镜像、数据持久化和 Nginx HTTPS 反向代理
+      - name: 从解压的发布包空目录验证端口绑定、数据持久化、HTTPS 代理与管理员白名单回调
         run: |
-          sudo install -d -m 0700 -o 1000 -g 1000 data
+          version="${{ steps.meta.outputs.version }}"
+          deploy_root=$(mktemp -d "$RUNNER_TEMP/rcm-deploy.XXXXXX")
           nginx_dir=$(mktemp -d "$RUNNER_TEMP/rcm-nginx.XXXXXX")
-          trap 'docker compose down' EXIT
-          export PUBLIC_ORIGIN=https://mcp.example.com
-          export GOOGLE_CLIENT_ID=ci-google-client-id.apps.googleusercontent.com
-          export GOOGLE_CLIENT_SECRET=ci-google-client-secret
-          export TRUST_PROXY=1
+          oidc_pid=""
+          nginx_started=0
+          cleanup() {
+            if [ -n "$oidc_pid" ]; then kill "$oidc_pid" 2>/dev/null || true; fi
+            if [ "$nginx_started" = 1 ]; then sudo nginx -s quit -c "$nginx_dir/nginx.conf" || true; fi
+            if [ -d "$deploy_root/bundle" ]; then
+              (cd "$deploy_root/bundle" && docker compose -f compose.yaml -f compose.ci-oidc.yaml down || true)
+            fi
+          }
+          trap cleanup EXIT
+
+          mkdir -p "$deploy_root/bundle"
+          tar -xzf "releases/remote-command-$version-deploy.tar.gz" -C "$deploy_root/bundle" --strip-components=1
+          cd "$deploy_root/bundle"
+          for required in compose.yaml deploy/production.env.example deploy/nginx/remote-command.conf docs/production.md docs/production.en.md scripts/verify-deploy.mjs scripts/backup.mjs; do
+            test -f "$required"
+          done
+
+          data_dir="$deploy_root/custom-data"
+          sudo install -d -m 0700 -o 1000 -g 1000 "$data_dir"
+
+          cat > "$deploy_root/mock-oidc.mjs" <<'EOF'
+          import { createServer } from 'node:http';
+          import { generateKeyPairSync, sign as cryptoSign } from 'node:crypto';
+          import { writeFileSync } from 'node:fs';
+
+          const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+          const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'ci-kid-1', alg: 'RS256', use: 'sig' };
+          let profile = { sub: 'ci-sub-1', email: 'admin@example.com', name: 'CI Admin', picture: 'https://example.com/a.png', email_verified: true };
+          let captured = { nonce: '', code_challenge: '' };
+
+          const server = createServer(async (req, res) => {
+            const url = new URL(req.url, 'http://127.0.0.1');
+            const issuer = `http://${req.headers.host || 'host.docker.internal:' + server.address().port}`;
+            if (req.method === 'POST' && url.pathname === '/__profile') {
+              const chunks = [];
+              for await (const c of req) chunks.push(c);
+              profile = { email_verified: true, picture: 'https://example.com/a.png', ...JSON.parse(Buffer.concat(chunks).toString()) };
+              res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: true }));
+              return;
+            }
+            if (req.method === 'POST' && url.pathname === '/__capture') {
+              const chunks = [];
+              for await (const c of req) chunks.push(c);
+              captured = { ...captured, ...JSON.parse(Buffer.concat(chunks).toString()) };
+              res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ok: true }));
+              return;
+            }
+            if (url.pathname === '/.well-known/openid-configuration') {
+              res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+                issuer,
+                authorization_endpoint: issuer + '/authorize',
+                token_endpoint: issuer + '/token',
+                jwks_uri: issuer + '/jwks'
+              }));
+              return;
+            }
+            if (url.pathname === '/jwks') {
+              res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ keys: [jwk] }));
+              return;
+            }
+            if (url.pathname === '/token' && req.method === 'POST') {
+              const chunks = [];
+              for await (const c of req) chunks.push(c);
+              const params = new URLSearchParams(Buffer.concat(chunks).toString());
+              const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT', kid: 'ci-kid-1' })).toString('base64url');
+              const now = Math.floor(Date.now() / 1000);
+              const payload = Buffer.from(JSON.stringify({
+                iss: issuer,
+                aud: params.get('client_id'),
+                sub: profile.sub,
+                email: profile.email,
+                email_verified: profile.email_verified,
+                name: profile.name,
+                picture: profile.picture,
+                nonce: captured.nonce,
+                iat: now,
+                exp: now + 3600
+              })).toString('base64url');
+              const sig = cryptoSign('RSA-SHA256', Buffer.from(`${header}.${payload}`), privateKey).toString('base64url');
+              res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ id_token: `${header}.${payload}.${sig}` }));
+              return;
+            }
+            res.writeHead(404).end();
+          });
+          server.listen(0, '0.0.0.0', () => {
+            writeFileSync(process.argv[2], String(server.address().port));
+          });
+          EOF
+
+          node "$deploy_root/mock-oidc.mjs" "$deploy_root/oidc.port" &
+          oidc_pid=$!
+          for _ in $(seq 1 30); do
+            [ -s "$deploy_root/oidc.port" ] && break
+            sleep 0.1
+          done
+          oidc_port=$(cat "$deploy_root/oidc.port")
+          test -n "$oidc_port"
+
+          cp deploy/production.env.example .env
+          chmod 600 .env
+          cat > .env <<EOF
+          PUBLIC_ORIGIN=https://mcp.example.com
+          GOOGLE_CLIENT_ID=ci-google-client-id.apps.googleusercontent.com
+          GOOGLE_CLIENT_SECRET=ci-google-client-secret
+          ADMIN_GOOGLE_EMAILS=admin@example.com
+          TRUST_PROXY=1
+          GATEWAY_DATA_DIR=$data_dir
+          EOF
+
+          cat > compose.ci-oidc.yaml <<EOF
+          services:
+            gateway:
+              environment:
+                GOOGLE_OIDC_DISCOVERY_URL: http://host.docker.internal:$oidc_port/.well-known/openid-configuration
+              extra_hosts:
+                - "host.docker.internal:host-gateway"
+          EOF
+
           docker compose config -q
           test "$(docker compose config --services)" = gateway
-          docker compose up -d --pull never --wait --wait-timeout 40
+          docker compose -f compose.yaml -f compose.ci-oidc.yaml up -d --pull never --wait --wait-timeout 40
           docker compose port gateway 8787 | grep -qx '0\.0\.0\.0:8787'
           test "$(docker compose exec -T gateway id -u)" = 1000
-          sudo test -f data/gateway.sqlite
-          test "$(sudo stat -c '%a' data/.owner_key)" = 600
-          credentials_before=$(sudo sha256sum data/.owner_key)
+          sudo test -f "$data_dir/gateway.sqlite"
+          test "$(sudo stat -c '%a' "$data_dir/.owner_key")" = 600
+          credentials_before=$(sudo sha256sum "$data_dir/.owner_key")
+          docker compose logs gateway | grep -q 'restricted to ADMIN_GOOGLE_EMAILS'
+          sudo sh -c "ls -1 '$data_dir/logs' | grep -Eq '^[0-9]{8}-[0-9]{4}\.log$'"
 
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=mcp.example.com \
             -addext subjectAltName=DNS:mcp.example.com -keyout "$nginx_dir/key.pem" -out "$nginx_dir/cert.pem"
@@ -155,35 +285,31 @@ jobs:
           EOF
           sudo nginx -t -c "$nginx_dir/nginx.conf"
           sudo nginx -c "$nginx_dir/nginx.conf"
-          trap 'sudo nginx -s quit -c "$nginx_dir/nginx.conf"; docker compose down' EXIT
+          nginx_started=1
+
+          node scripts/verify-deploy.mjs \
+            --env-file .env \
+            --cacert "$nginx_dir/cert.pem" \
+            --connect-to 127.0.0.1:18443 \
+            --mock-oidc-url "http://127.0.0.1:$oidc_port"
 
           origin=https://mcp.example.com
           request() {
             curl --silent --show-error --noproxy '*' --cacert "$nginx_dir/cert.pem" \
               --connect-to mcp.example.com:443:127.0.0.1:18443 "$@"
           }
-          request --fail "$origin/readyz"
           request --fail "$origin/" | grep -q 'Remote.Command'
           request --fail "$origin/manage" -o /dev/null
-          docker compose logs gateway | grep -q 'Gateway awaiting first admin sign-in via Google OAuth'
-          sudo sh -c 'ls -1 data/logs | grep -Eq "^[0-9]{8}-[0-9]{4}\.log$"'
-          request --fail "$origin/manage/api/auth-config" \
-            | jq -e '.googleEnabled == true and .registrationMode == "invite_only" and .initialized == false'
-          test "$(request -o /dev/null -w '%{http_code}' "$origin/manage/api/overview")" = 401
-          request --fail "$origin/.well-known/oauth-protected-resource/mcp" \
-            | jq -e --arg resource "$origin/mcp" '.resource == $resource'
-          request --fail "$origin/.well-known/oauth-authorization-server" \
-            | jq -e --arg reg "$origin/oauth/register" '.registration_endpoint == $reg'
           node -e "process.stdout.write(' '.repeat(2 * 1024 * 1024))" > "$nginx_dir/sync-body"
           test "$(request -o /dev/null -w '%{http_code}' --data-binary "@$nginx_dir/sync-body" "$origin/device/sync")" = 401
 
           node scripts/backup.mjs "$RUNNER_TEMP/rcm.sqlite"
           docker compose exec -T gateway node dist/admin.js verify-backup < "$RUNNER_TEMP/rcm.sqlite"
           docker compose run --rm --no-deps -T -e STATE_DB=/data/restored.sqlite gateway node dist/admin.js restore < "$RUNNER_TEMP/rcm.sqlite"
-          docker compose down
-          docker compose up -d --pull never --wait --wait-timeout 40
-          sudo test -f data/restored.sqlite
-          test "$credentials_before" = "$(sudo sha256sum data/.owner_key)"
+          docker compose -f compose.yaml -f compose.ci-oidc.yaml down
+          docker compose -f compose.yaml -f compose.ci-oidc.yaml up -d --pull never --wait --wait-timeout 40
+          sudo test -f "$data_dir/restored.sqlite"
+          test "$credentials_before" = "$(sudo sha256sum "$data_dir/.owner_key")"
           request --fail "$origin/readyz"
   package:
     name: 生成发布安装包

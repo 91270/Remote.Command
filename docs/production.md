@@ -36,21 +36,40 @@ Gateway 已统一采用 **Google OIDC** 鉴权，不再使用本地账号密码�
 
 ### 1.3 准备部署目录、环境变量与启动 Gateway
 
-1. 在服务器创建专用部署目录，并保存仓库中的 [compose.yaml](../compose.yaml)（包含独立 `remote-command-<版本>-compose.yaml` 的 Release 也可直接下载重命名为 `compose.yaml`）。若 GHCR 镜像包为私有，先用具备 `read:packages` 权限的账号执行 `docker login ghcr.io`。
+1. 在服务器创建专用部署目录，解压官方发布包 `remote-command-<版本>-deploy.tar.gz` 到该目录（开箱即包含 `compose.yaml`、`deploy/production.env.example`、`deploy/nginx/remote-command.conf`、`scripts/verify-deploy.mjs` 等全部部署文件；也可直接从仓库保存这些文件）。若 GHCR 镜像包为私有，先用具备 `read:packages` 权限的账号执行 `docker login ghcr.io`：
 
-2. 参考模板 [deploy/production.env.example](../deploy/production.env.example)，在与 `compose.yaml` 同目录创建受保护的 `.env` 文件（Docker Compose 会自动读取，**切勿将真实密钥直接硬编码进版本控制中的 YAML 或提交到 Git**）：
+```sh
+mkdir -p remote-command && cd remote-command
+tar -xzf /path/to/remote-command-<version>-deploy.tar.gz --strip-components=1
+```
+
+2. 复制模板 [deploy/production.env.example](../deploy/production.env.example) 为同目录下的受保护 `.env` 文件（Docker Compose 会自动读取，**切勿将真实密钥直接硬编码进版本控制中的 YAML 或提交到 Git**）：
 
 ```sh
 cp deploy/production.env.example .env && chmod 600 .env
 # 编辑 .env，填入生产 PUBLIC_ORIGIN、GOOGLE_CLIENT_ID、GOOGLE_CLIENT_SECRET、ADMIN_GOOGLE_EMAILS 与 TRUST_PROXY=1
 ```
 
-   - **`ADMIN_GOOGLE_EMAILS`（强烈建议填写）**：指定首个允许初始化注册为管理员的 Google 邮箱（多个用英文逗号分隔）。若留空，空库状态下第一个完成 Google 登录的人将成为管理员。
+   - **`ADMIN_GOOGLE_EMAILS`（强烈建议填写）**：指定允许初始化注册首个管理员的 Google 邮箱（多个用英文逗号分隔）。配置后，空库状态下其他 Google 账号登录将被 `403` 拦截，无法抢注成为管理员；若留空，则首个完成 Google 登录的人成为管理员。
    - **`TRUST_PROXY=1`**：容器运行在宿主机 Nginx 反向代理之后时开启，确保速率限制器依据 `X-Forwarded-For` / `X-Real-IP` 识别真实来源 IP。
-   - **端口映射安全建议**：默认 `compose.yaml` 使用 `"8787:8787"`；若宿主机已通过本机 Nginx 终止 TLS，建议改为 `"127.0.0.1:8787:8787"`，避免公网绕过 HTTPS 直线访问 `8787`。
+   - **`GATEWAY_DATA_DIR`（可选）**：默认挂载当前目录下的 `./data`；如需存放到独立磁盘路径，可在 `.env` 中指定（如 `GATEWAY_DATA_DIR=/srv/remote-command/data`）。
+   - **端口绑定与网络布局覆盖**：
+     - 默认 `compose.yaml` 使用 `"${GATEWAY_BIND_IP:-0.0.0.0}:${GATEWAY_PORT:-8787}:8787"`（监听 `0.0.0.0:8787`），以开箱兼容跨机反代、面板与容器网络；**务必通过宿主机防火墙或云安全组限制 `8787` 端口对公网直接访问**。
+     - **同机 Nginx / 内网 IP 收紧**：可在 `.env` 中取消注释 `GATEWAY_BIND_IP=127.0.0.1`（仅本机回环访问），或设为特定内网 / Tailscale IP（如 `GATEWAY_BIND_IP=10.0.0.5`）。
+     - **同机容器化反代（Caddy / Traefik / Nginx Proxy Manager 共享 Docker 网络）**：在同一目录新建 `compose.override.yaml` 关闭宿主机端口暴露并接入反代网络（反代上游指向 `http://gateway:8787`）：
+       ```yaml
+       services:
+         gateway:
+           ports: !reset []
+           networks:
+             - proxy_net
+       networks:
+         proxy_net:
+           external: true
+       ```
    - **OAuth DCR**：ChatGPT 与 Codex 会通过 `/.well-known/oauth-*` 与 `/oauth/register` 自动完成动态客户端注册，无需再手动配置静态 `OAUTH_CLIENT_ID` 或 `OAUTH_REDIRECT_URIS`。
 
-3. 准备宿主机数据目录。Gateway 容器默认以 UID/GID `1000:1000` 运行，必须确保该目录权限正确（命令以默认 `./data` 为例）：
+3. 准备宿主机数据目录。Gateway 容器默认以 UID/GID `1000:1000` 运行，必须确保该目录权限正确（命令以默认 `./data` 为例；若设置了 `GATEWAY_DATA_DIR`，请替换为对应路径）：
 
 ```sh
 sudo install -d -m 0700 -o 1000 -g 1000 ./data
@@ -96,13 +115,19 @@ sudo nginx -t && sudo systemctl reload nginx
 
 ### 1.5 首次初始化与生产验收
 
-1. 本机与公网连通性验证：
+1. **运行部署自检脚本（推荐）**：若宿主机已安装 Node.js 24+，可直接在部署目录执行 [scripts/verify-deploy.mjs](../scripts/verify-deploy.mjs)，依次检查配置、端口绑定、公网 HTTPS 入口、OAuth 自动发现与 Google 登录回调路由；若任一步失败，脚本会指出具体出错步骤与修复建议：
+   ```sh
+   node scripts/verify-deploy.mjs
+   # 若在 .env 中设置了 GATEWAY_BIND_IP=127.0.0.1，可附加 --require-loopback 强制校验回环绑定
+   node scripts/verify-deploy.mjs --require-loopback
+   ```
+2. 本机与公网连通性手动验证：
    - 宿主机：`curl -fsS http://127.0.0.1:8787/readyz`
    - 公网客户端：`curl -fsS https://mcp.example.com/readyz`
    - 确认 `https://mcp.example.com/.well-known/oauth-protected-resource/mcp` 返回的 `resource` 为 `https://mcp.example.com/mcp`。
-2. **完成首个管理员登录**：浏览器打开 `https://mcp.example.com/manage`，点击 **使用 Google 账号继续**，使用 `ADMIN_GOOGLE_EMAILS` 指定的 Google 账号完成注册与登录。
-3. **确认注册策略**：进入控制台 **成员与邀请**，按需设置新用户注册模式（默认 `invite` 仅凭管理员生成的邀请码注册，也可改为 `closed` 关闭或 `open` 开放）。
-4. **接入设备与 ChatGPT**：按 [README 快速开始](../README.md#第二步在目标电脑启动-agent) 在目标电脑安装同版本 Agent 并配对，然后在 ChatGPT 添加 `https://mcp.example.com/mcp`（OAuth 自动发现接入）。
+3. **完成首个管理员登录**：浏览器打开 `https://mcp.example.com/manage`，点击 **使用 Google 账号继续**，使用 `ADMIN_GOOGLE_EMAILS` 指定的 Google 账号完成注册与登录（未在白名单中的账号会被 `403` 拒绝）。
+4. **确认注册策略**：进入控制台 **成员与邀请**，按需设置新用户注册模式（默认 `invite` 仅凭管理员生成的邀请码注册，也可改为 `closed` 关闭或 `open` 开放）。
+5. **接入设备与 ChatGPT**：按 [README 快速开始](../README.md#第二步在目标电脑启动-agent) 在目标电脑安装同版本 Agent 并配对，然后在 ChatGPT 添加 `https://mcp.example.com/mcp`（OAuth 自动发现接入）。
 
 ---
 
