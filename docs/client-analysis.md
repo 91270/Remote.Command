@@ -1,3 +1,6 @@
+> [!NOTE]
+> 本文档为 2026-11 对上游 `@wonderwhy-er/desktop-commander@0.3.3` 的**历史调研归档**；当前 `Remote.Command` 架构见 [系统架构与核心复用](architecture.md)。
+
 # Desktop Commander Remote 客户端分析
 
 当前稳定版和托管架构的核对移至 [官方架构核对](official-architecture.md)。其中的隔离探针验证了 MQTT 收件不触发任务执行，实际执行仍由私有 Broadcast 引导。

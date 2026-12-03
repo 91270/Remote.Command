@@ -192,7 +192,7 @@ Set `PUBLIC_ORIGIN="http://127.0.0.1:8787"`, add `ALLOW_INSECURE_LOOPBACK="1"`, 
    - Open `https://dev-mcp.example.com/manage` and click **Continue with Google**.
    - After consent, verify you land on the dashboard with `admin` role.
 3. **Multi-Tenant & Registration Modes (Optional)**:
-   - Under **Members & Invites**, switch registration modes (`invite` / `open` / `closed`), create an invite code, and sign in with a second test Gmail account to verify strict per-user device isolation.
+   - Under **Members & Invites**, switch registration modes (`invite_only` / `open` / `closed`), create an invite code, and sign in with a second test Gmail account to verify per-user device isolation.
 4. **Local Agent Pairing**:
    - Create a dedicated test workspace separate from `$HOME`, filesystem root, or the repository itself (see [agent-config.ts](../src/agent-config.ts)):
 
@@ -201,11 +201,10 @@ mkdir -p /tmp/rcm-test-workspace
 node dist/remote-cli.js remote \
   --config "$HOME/.remote-command/agent-local-test.json" \
   --gateway "https://dev-mcp.example.com" \
-  --workspace "/tmp/rcm-test-workspace" \
-  --allow "read,write,exec"
+  --workspace "/tmp/rcm-test-workspace"
 ```
 
-   - For Plan B (`http://127.0.0.1:8787`), write the JSON file manually with `"allowInsecureLoopback": true` and a `0700` `stateDir` before running `node dist/remote-cli.js remote --config <path>`.
+   - Select device permissions (`read` / `write` / `exec`) and approval mode on the browser pairing page. For Plan B (`http://127.0.0.1:8787`), write the JSON file manually with `"allowInsecureLoopback": true` and a `0700` `stateDir` before running `node dist/remote-cli.js remote --config <path>`.
 5. **ChatGPT Remote MCP Integration**:
    - Add MCP Server URL `https://dev-mcp.example.com/mcp` in ChatGPT with **OAuth** authentication (Dynamic Client Registration at `/oauth/register` works automatically—no static client credentials needed).
    - Confirm authorization on `/oauth/authorize` using your active Google session, then test `who_am_i`, `list_devices`, and an approval-gated tool call.

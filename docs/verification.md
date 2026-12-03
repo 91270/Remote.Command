@@ -1,3 +1,5 @@
+[中文](verification.md) · [English](verification.en.md)
+
 # 验收记录
 
 2026-11-18 使用实际 Desktop Commander 0.3.3 发布类做了认证与 stdio 桥接探测，并运行独立客户端的测试。两个探针保留了上游程序逻辑，认证网络响应和遥测等外部依赖使用本机测试数据。[配对探针](client-probe-results.json) · [stdio 桥接探针](client-bridge-probe-results.json)
@@ -107,3 +109,14 @@ tar --no-xattrs --no-mac-metadata --exclude='._*' -cf - \
 | 最后连接时间 | 升级时从旧库现存的有效时间回填。离线、撤销和备份恢复后仍可查询。旧版本已清空的时间无法恢复。 |
 | 只读调用延迟 | 本机回环 HTTP，同一个 0.4.1 Gateway，分别运行 0.4.0 和 0.4.1 Agent。预热一次后，各串行读取同一份小文件 12 次。`read_file` 的 p50 从 1,609 ms 降至 810 ms，p95 从 1,816 ms 降至 1,010 ms。结果只用于比较本机回传等待。 |
 | 外部环境 | 真实 ChatGPT 网页账户、公开域名和 Windows 实机待验收。 |
+
+## Remote.Command 0.6.0
+
+| 检查 | 结果 |
+| --- | --- |
+| **发布包与部署自检（#34）** | `scripts/package-release.mjs` 与 `scripts/verify-deploy.mjs` 通过自动化校验；`compose.yaml` 默认绑定 `0.0.0.0:8787`（支持 `GATEWAY_BIND_IP=127.0.0.1` 收紧）与 `ADMIN_GOOGLE_EMAILS` / `GATEWAY_DATA_DIR` 透传验证通过。 |
+| **断线结果恢复与确定性（#38）** | `pending-results` 落盘、重连补传去重与 `describeTaskOutcome`（区分已执行、未执行、不明确原因）通过 `store`、`dashboard` 与 `e2e` 自动化测试。 |
+| **持久日志脱敏边界（#39）** | 持久文件日志与后台服务模式默认不写任务参数和输出正文，`--log-task-previews` / `--no-log-task-previews` 与 `logTaskPreviews` 开关通过 `agent-ui`、`service` 与 `e2e` 测试。 |
+| **多租户、长轮询与隔离** | Google OIDC 登录、`invite_only` / `open` / `closed` 注册、Free/Pro 配额与兑换码、25s HTTP Long Polling 与 Agent 非 root Docker 隔离模板均已合入 `dev` 并通过对应测试套件。 |
+| **macOS 回归套件** | 在 macOS（Node.js 24+）运行 `test/*.test.mjs` 中除 `dc-core.test.mjs`（依赖系统 `rg`）外的 18 个测试套件（79 项用例）全部通过。 |
+| **外部环境待验收项** | 真实 ChatGPT 网页账户安装、生产公网域名 TLS 与 Windows 实机完整端到端回归仍按各自环境单独验收。 |

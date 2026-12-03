@@ -192,7 +192,7 @@ Gateway 对 `PUBLIC_ORIGIN` 有严格校验（见 [protocol.ts](../src/protocol.
    - 浏览器访问 `https://dev-mcp.example.com/manage`，点击 **使用 Google 账号继续**。
    - 完成 Google 授权后，确认成功进入控制台且当前身份为管理员（`role: admin`）。
 3. **多租户与注册策略（可选验证）**：
-   - 在 **成员与邀请** 页面查看管理员切换的注册模式（`invite` 仅邀请码 / `open` 开放 / `closed` 关闭），生成一个邀请码并使用第二个 Test User Google 账号完成激活，确认各自设备列表完全隔离。
+   - 在 **成员与邀请** 页面切换注册模式（`invite_only` 仅邀请码 / `open` 开放 / `closed` 关闭），生成邀请码并用第二个 Test User Google 账号激活，确认设备列表互相隔离。
 4. **本地 Agent 配对与工具调用**：
    - 准备一个独立的测试工作区目录（不得是 `$HOME`、根目录或仓库自身目录，见 [agent-config.ts](../src/agent-config.ts)）：
 
@@ -201,11 +201,10 @@ mkdir -p /tmp/rcm-test-workspace
 node dist/remote-cli.js remote \
   --config "$HOME/.remote-command/agent-local-test.json" \
   --gateway "https://dev-mcp.example.com" \
-  --workspace "/tmp/rcm-test-workspace" \
-  --allow "read,write,exec"
+  --workspace "/tmp/rcm-test-workspace"
 ```
 
-   - 若使用方案 B（`http://127.0.0.1:8787`），需手写配置并加入 `"allowInsecureLoopback": true`（且 `stateDir` 权限为 `0700`）后再运行 `node dist/remote-cli.js remote --config <path>`。
+   - 在弹出的浏览器配对页选择设备权限（`read` / `write` / `exec`）与审批模式。若使用方案 B（`http://127.0.0.1:8787`），需手写配置并加入 `"allowInsecureLoopback": true`（且 `stateDir` 权限为 `0700`）后再运行 `node dist/remote-cli.js remote --config <path>`。
 5. **ChatGPT Remote MCP 联调**：
    - 在 ChatGPT 中添加 MCP Server URL：`https://dev-mcp.example.com/mcp`，认证选 **OAuth**（DCR `/oauth/register` 自动注册，无需手填 Client ID/Secret）。
    - 在授权页直接点击 **继续（使用当前 Google 账号）** 完成授权，对话中依次调用 `who_am_i`、`list_devices` 与一次读写/审批操作确认全链路畅通。

@@ -1,0 +1,273 @@
+[中文](README.md) · [English](README.en.md)
+
+<div align="center">
+
+# Remote.Command
+
+**Self-hosted Remote MCP service for controlling your local computer from ChatGPT / Codex**
+
+[![Node.js](https://img.shields.io/badge/Node.js-24%E2%80%9326-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
+[![Docker](https://img.shields.io/badge/Gateway-Docker%20Compose-2496ED?logo=docker&logoColor=white)](compose.yaml)
+[![Platform](https://img.shields.io/badge/Agent-Windows%20%7C%20macOS%20%7C%20Linux-555555)](#quick-start)
+[![Core](https://img.shields.io/badge/Core-Desktop%20Commander%200.3.3%20(MIT)-blue)](vendor/desktop-commander-full/LICENSE)
+
+[Quick Start](#quick-start) · [Permissions & Tasks](#permissions-approvals--background-tasks) · [Advanced](#advanced-usage) · [Tools](#tool-overview) · [Documentation](#tests--documentation)
+
+</div>
+
+---
+
+## Architecture & Features
+
+```mermaid
+flowchart LR
+  C["ChatGPT / Codex / MCP Client"] -- "HTTPS + OAuth 2.0 (/mcp)" --> P["Host Nginx (Domain / TLS)"]
+  P -- "127.0.0.1:8787" --> G["Gateway Container (Google OIDC / Queue / SQLite)"]
+  A["Local Agent (Windows / macOS / Linux)"] -- "Outbound HTTPS Long Polling" --> P
+  A -- "stdio" --> D["Desktop Commander 0.3.3 Core (25 Tools)"]
+```
+
+- **Outbound long polling**: The local Agent connects outbound over HTTPS (`/device/sync`, 25s long polling). Target machines need no public IP or open inbound ports.
+- **Permissions & approval modes**: Device capabilities (`read` / `write` / `exec`) and `approvalMode` (`client` by default; optional `exec-only` or `strict` for local confirmation) are configured per device in `/manage`. File tools enforce `workspace` boundaries after path resolution.
+- **Multi-tenant & quotas**: Gateway authenticates users via Google OIDC and supports admin roles, invite-only/open/closed registration, Free (10,000 billable device calls/month) and Pro redeem codes, plus an admin console.
+- **Tool reuse & result recovery**: Wraps the Desktop Commander 0.3.3 MIT core (25 tools and 2 MCP App resources). Completed local results are saved under `<stateDir>/pending-results` and re-sent after disconnects or restarts; task payloads (arguments and outputs) are purged 30 minutes after completion by default.
+
+---
+
+## Quick Start
+
+### Step 1: Deploy the Gateway
+
+Deploy on a Linux host with Docker Compose and Nginx, point your domain to the server, and configure TLS (for local testing with Cloudflare Tunnel, see [Development Guide](docs/development.en.md) · [中文](docs/development.md)).
+
+1. Create a **Web application** OAuth client in Google Cloud Console with redirect URI `https://mcp.example.com/auth/google/callback` (details in [Production Guide](docs/production.en.md#1-initial-deployment) · [中文](docs/production.md)).
+2. Unpack `remote-command-<version>-deploy.tar.gz` from Releases (or download [compose.yaml](compose.yaml) and [deploy/production.env.example](deploy/production.env.example)), run `cp deploy/production.env.example .env && chmod 600 .env`, and fill in `PUBLIC_ORIGIN`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `ADMIN_GOOGLE_EMAILS`, and `TRUST_PROXY=1`. Uncomment `GATEWAY_BIND_IP=127.0.0.1` for same-host Nginx and create `./data` owned by UID/GID `1000:1000`.
+3. Start the Gateway:
+
+```sh
+docker compose up -d --wait
+```
+
+4. Configure TLS in host Nginx and proxy to `127.0.0.1:8787` using [remote-command.conf](deploy/nginx/remote-command.conf). Rotating logs are written to `data/logs/YYYYMMDD-HHmm.log`. Run `node scripts/verify-deploy.mjs` to check ports, HTTPS, and callback routing, then open `https://mcp.example.com/manage` and sign in with your admin Google account.
+
+> [!IMPORTANT]
+> Hosting panels (such as aaPanel/BT) with `location ~ \.well-known` static rules can intercept OAuth discovery and return 404. Add a prefix match to forward `/.well-known/oauth-` to the Gateway:
+> ```nginx
+> location ^~ /.well-known/acme-challenge/ { allow all; }
+> location ^~ /.well-known/oauth- {
+>     proxy_pass http://127.0.0.1:8787;
+>     proxy_http_version 1.1;
+>     proxy_set_header Host $host;
+>     proxy_set_header X-Forwarded-Proto $scheme;
+>     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+> }
+> ```
+
+---
+
+### Step 2: Start the Agent on a Target Machine
+
+Run the Gateway-hosted installer on the target machine (downloads portable Node.js 24 if missing, installs the matching Agent version, and presets the Gateway URL):
+
+- **Windows (PowerShell)** (or download `remote-windows.cmd` from `/manage` → **Add Device**):
+  ```powershell
+  irm https://mcp.example.com/install.ps1 | iex
+  ```
+- **macOS / Linux (Bash)**:
+  ```sh
+  curl -fsSL https://mcp.example.com/install.sh | bash
+  ```
+
+Pass `--workspace /path/to/dir` to set the workspace (defaults to the current directory, or `~/RemoteCommand-Workspace` if run in `$HOME` or `/`). Pass `--install-service` to register a user-level background service after pairing, or `--no-browser` on headless machines. Device capabilities (`read` / `write` / `exec`) and approval mode are chosen in the browser pairing page.
+
+<details>
+<summary>Manual offline install (Node.js 24–26 already installed)</summary>
+
+Download `remote-command-0.6.0.tgz` from [GitHub Releases](https://github.com/91270/Remote.Command/releases) and run:
+
+```sh
+npx --yes --ignore-scripts --package=./remote-command-0.6.0.tgz remote-command remote
+```
+
+</details>
+
+> [!TIP]
+> Minimal Debian systems need `procps`. Markdown-to-PDF (`write_pdf`) requires Chrome or Chromium on the machine.
+> To enforce OS-level isolation for `exec` commands, run the Agent in the non-root container template described in [Agent Docker Hard-Isolation Guide](docs/agent-isolation.en.md) ([中文](docs/agent-isolation.md)).
+
+---
+
+### Step 3: Connect ChatGPT / Codex
+
+1. Add MCP Server URL `https://mcp.example.com/mcp` in ChatGPT Web or Codex.
+2. Select **OAuth** authentication. The client discovers `/.well-known/oauth-protected-resource/mcp` and `/.well-known/oauth-authorization-server`, then registers via `/oauth/register` (DCR) without manual client credentials.
+3. Sign in with your Google account on the Gateway consent page and approve access.
+4. Call `list_devices` in chat and select a target via `select_device` or `device_id` (a single online device is selected automatically).
+
+---
+
+## Permissions, Approvals & Background Tasks
+
+### Approval Modes & Local Confirmation
+
+Each device in `/manage` uses one of three `approvalMode` settings:
+
+- **`client` (default)**: Trusts confirmation prompts in the MCP client; the Agent executes requests directly without pausing in the local terminal.
+- **`exec-only`**: Pauses `exec` operations (`start_process`, `kill_process`, `disconnect`, URL reads) for local approval.
+- **`strict`**: Pauses both `write` and `exec` operations for local approval.
+
+Pending calls return a `call_id` (valid for 5 minutes). In an interactive foreground terminal you can answer `y/n` directly; for background services or non-interactive terminals, use the CLI:
+
+```sh
+# List pending approvals and arguments
+remote-command agent approvals ~/.remote-command/agent.json
+
+# Approve or deny (replace PASTE_CALL_ID_HERE with the actual call_id)
+remote-command agent decide ~/.remote-command/agent.json PASTE_CALL_ID_HERE approve
+```
+
+> From a source checkout, run `node dist/agent.js approvals agent.local.json` and `node dist/agent.js decide agent.local.json <CALL_ID> approve`.
+
+### Background Tasks & Result Recovery
+
+- **Async tasks**: Fast calls return inline. Longer calls can be checked with `get_tool_result(call_id)` or cancelled with `cancel_tool_call(call_id)`. `review_device_call` previews unexecuted calls.
+- **Persistent terminals**: `start_process` returns a PID for a running session; read output with `read_process_output` and stop it with `force_terminate` (cancelling an MCP call does not kill a running process).
+- **Recovery & limits**:
+  - Completed results are buffered to `<stateDir>/pending-results` before reporting, then re-sent and deduplicated on reconnect or restart; unconfirmed interrupts carry an `outcome` reason.
+  - Limits per device: **4 concurrent dispatched tasks**, **64 queued tasks** (per-user limits: 8 active, 128 queued). Queued items expire in 15 minutes; task payloads purge after **30 minutes** by default and task metadata is kept for **7 days**.
+  - Approved commands run with the OS permissions of the user running the Agent.
+
+---
+
+## Advanced Usage
+
+### CLI Commands & Options
+
+Alongside `remote-command remote`, the CLI provides `upgrade` (check/install updates from the Gateway or Releases), `service` (`render` / `install` / `start` / `stop` / `status` / `remove`), and `agent` (`approvals` / `decide`).
+
+Common `remote-command remote` flags:
+
+| Flag | Description |
+| --- | --- |
+| `--config <PATH>` | Select custom Agent JSON config path |
+| `--gateway <URL>` | Preset Gateway HTTPS URL on first run |
+| `--workspace <PATH>` | Preset workspace directory on first run |
+| `-y, --yes` | Accept defaults for first-run prompts |
+| `--install-service` | Register and start a user-level background service after pairing |
+| `--no-browser` | Print pairing URL without opening a browser |
+| `--no-persist-session` | Pair in memory only and revoke on clean exit |
+| `--disable-no-sleep` | Disable macOS `caffeinate` keep-awake |
+| `-v, --verbose` | Show expanded tool arguments and output previews in foreground console |
+| `--log-file` | Write operational metadata logs under `<stateDir>/logs/` (no task payloads by default) |
+| `--log-task-previews` / `--no-log-task-previews` | Opt in/out of redacted task previews in persistent logs (off by default) |
+| `--debug` | Print executor recovery logs |
+| `--logout` | Revoke device on Gateway and delete local credentials |
+| `--report` | Export a redacted diagnostics ZIP |
+| `-h, --help` | Show CLI help |
+
+### Running from Source & Manual Config
+
+Copy [agent.example.json](agent.example.json) to `agent.local.json`:
+
+<details>
+<summary>Show agent.local.json fields</summary>
+
+| Field | Description |
+| --- | --- |
+| `gateway` | Self-hosted Gateway HTTPS origin (e.g. `https://mcp.example.com`) |
+| `workspace` | Absolute path to allowed local workspace |
+| `stateDir` | Private Agent state directory outside the workspace (`0700` on Unix) |
+| `allowInsecureLoopback` | Default `false`; set `true` only for local `http://127.0.0.1` testing |
+| `logToFile` | Default `false`; write operational metadata logs under `<stateDir>/logs/` |
+| `logTaskPreviews` | Default `false`; save redacted task previews in persistent logs |
+| `noSleep` | Default `true`; keep macOS awake while running |
+| `ripgrep` | Optional absolute path to `rg` |
+| `chromePath` | Optional Chrome/Chromium path for `write_pdf` |
+| `capabilities` | Optional legacy override; leave unset to manage permissions from `/manage` |
+
+</details>
+
+**One-step launcher** (detects Node.js 24–26, downloads portable runtime verified by SHA-256 if absent, builds and runs):
+
+```sh
+# macOS / Linux
+./launch.sh agent.local.json
+```
+
+```powershell
+# Windows PowerShell
+.\launch.ps1 agent.local.json
+```
+
+**Manual build & commands** (Node.js 24–26 installed):
+
+```sh
+npm ci --include=dev --ignore-scripts
+npm run build
+
+node dist/agent.js connect agent.local.json
+node dist/agent.js login agent.local.json
+node dist/agent.js run agent.local.json
+node dist/agent.js pair agent.local.json
+node dist/agent.js status agent.local.json
+node dist/agent.js report agent.local.json
+node dist/agent.js logout agent.local.json
+```
+
+> [!NOTE]
+> Only one Agent process can run per device identity at a time. If the local MCP child process exits, the Agent restarts it with backoff and pauses task dispatch until ready.
+
+### Server Operations & Backups
+
+The `/manage` web console manages devices, OAuth sessions, audit logs, and system settings. Equivalent CLI commands are available inside the Gateway container:
+
+```sh
+docker compose exec gateway node dist/admin.js devices
+docker compose exec gateway node dist/admin.js pair laptop read,write,exec
+docker compose exec gateway node dist/admin.js invite-user 5
+docker compose exec gateway node dist/admin.js revoke <DEVICE_ID>
+docker compose exec gateway node dist/admin.js oauth-revoke
+docker compose exec gateway node dist/admin.js audit
+```
+
+Backup and restore steps are in [Production Guide](docs/production.en.md#6-online-backup--restore-drill).
+
+---
+
+## Tool Overview
+
+| Category | Tools |
+| --- | --- |
+| **File Read** | `read_file`, `read_multiple_files`, `get_file_info` (text, images, URLs, Excel, PDF, DOCX) |
+| **Files & Directories** | `write_file`, `create_directory`, `list_directory`, `move_file`, `edit_block` |
+| **PDF** | `write_pdf` (create, modify, merge) |
+| **Terminal & Processes** | `start_process`, `interact_with_process`, `read_process_output`, `list_sessions`, `list_processes`, `kill_process`, `force_terminate` |
+| **Search** | `start_search`, `get_more_search_results`, `stop_search`, `list_searches` |
+| **Config & Stats** | `get_config`, `set_config_value`, `get_usage_stats`, `get_recent_tool_calls`, `give_feedback_to_desktop_commander` |
+| **Remote & Tasks** | `list_devices`, `select_device`, `who_am_i`, `get_tool_result`, `cancel_tool_call`, `list_remote_tool_calls`, `review_device_call`, `shutdown` |
+
+- File tools honor `allowedDirectories` inside `workspace` and keep upstream schemas (negative `offset`, `append`, `searchType`, `sheet/range`, etc.).
+- File preview and config editor are exposed as 2 MCP App resources; the Gateway forwards `content`, image data, `structuredContent`, and `_meta`.
+
+---
+
+## Tests & Documentation
+
+```sh
+# Unit and end-to-end tests
+npm test
+
+# macOS / Linux: include real TLS and TTY approval tests (requires OpenSSL and Python 3)
+RCM_TEST_TLS=1 RCM_TEST_TTY=1 npm test
+```
+
+| Document | Contents |
+| --- | --- |
+| [Architecture](docs/architecture.en.md) ([中文](docs/architecture.md)) | Gateway, Agent, recovery semantics, and core reuse |
+| [Agent Docker Isolation](docs/agent-isolation.en.md) ([中文](docs/agent-isolation.md)) | Non-root container deployment and isolation checks |
+| [Development Setup](docs/development.en.md) ([中文](docs/development.md)) | Local Gateway, Cloudflare Tunnel, Google OIDC, and troubleshooting |
+| [Production & Operations](docs/production.en.md) ([中文](docs/production.md)) | Production deployment, Google OAuth, Nginx, backup/restore |
+| [Verification](docs/verification.en.md) ([中文](docs/verification.md)) | Test environments and verification records |
+| [Client Analysis](docs/client-analysis.md) | Historical archive: upstream 0.3.3 client analysis (Chinese) |
+| [Official Architecture](docs/official-architecture.md) | Historical archive: upstream 0.3.4 vs early self-hosted comparison (Chinese) |
+| [MIT License](vendor/desktop-commander-full/LICENSE) / [Notice](vendor/desktop-commander-full/NOTICE.md) | Upstream Desktop Commander license and local changes |

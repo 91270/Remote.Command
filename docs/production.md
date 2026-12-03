@@ -36,7 +36,7 @@ Gateway 已统一采用 **Google OIDC** 鉴权，不再使用本地账号密码�
 
 ### 1.3 准备部署目录、环境变量与启动 Gateway
 
-1. 在服务器创建专用部署目录，解压官方发布包 `remote-command-<版本>-deploy.tar.gz` 到该目录（开箱即包含 `compose.yaml`、`deploy/production.env.example`、`deploy/nginx/remote-command.conf`、`scripts/verify-deploy.mjs` 等全部部署文件；也可直接从仓库保存这些文件）。若 GHCR 镜像包为私有，先用具备 `read:packages` 权限的账号执行 `docker login ghcr.io`：
+1. 在服务器创建部署目录，解压官方发布包 `remote-command-<版本>-deploy.tar.gz`（内含 `compose.yaml`、`deploy/production.env.example`、`deploy/nginx/remote-command.conf`、`scripts/verify-deploy.mjs`；也可直接从仓库保存这些文件）。若 GHCR 镜像为私有，先用具备 `read:packages` 权限的账号执行 `docker login ghcr.io`：
 
 ```sh
 mkdir -p remote-command && cd remote-command
@@ -126,7 +126,7 @@ sudo nginx -t && sudo systemctl reload nginx
    - 公网客户端：`curl -fsS https://mcp.example.com/readyz`
    - 确认 `https://mcp.example.com/.well-known/oauth-protected-resource/mcp` 返回的 `resource` 为 `https://mcp.example.com/mcp`。
 3. **完成首个管理员登录**：浏览器打开 `https://mcp.example.com/manage`，点击 **使用 Google 账号继续**，使用 `ADMIN_GOOGLE_EMAILS` 指定的 Google 账号完成注册与登录（未在白名单中的账号会被 `403` 拒绝）。
-4. **确认注册策略**：进入控制台 **成员与邀请**，按需设置新用户注册模式（默认 `invite` 仅凭管理员生成的邀请码注册，也可改为 `closed` 关闭或 `open` 开放）。
+4. **确认注册策略**：进入控制台 **成员与邀请**，按需设置新用户注册模式（默认 `invite_only` 仅凭管理员生成的邀请码注册，也可改为 `closed` 关闭或 `open` 开放）。
 5. **接入设备与 ChatGPT**：按 [README 快速开始](../README.md#第二步在目标电脑启动-agent) 在目标电脑安装同版本 Agent 并配对，然后在 ChatGPT 添加 `https://mcp.example.com/mcp`（OAuth 自动发现接入）。
 
 ---
@@ -247,7 +247,7 @@ node "$rcm_client/dist/remote-cli.js" service install "$HOME/.remote-command/age
 
 ## 6. 在线备份与恢复演练
 
-备份文件包含用户、设备配对、审计历史以及尚未过期的近期工具结果，请仅限管理员读写，并在异机保留加密副本。Gateway 默认在任务结束 **30 分钟**（`RCM_RESULT_TTL_MINUTES`）后自动清空任务正文（`args` / `output` / `mcp_result`），有效缩短敏感正文在备份中的暴露窗口。SQLite 快照之外，还需单独备份 `.env`、`data/.owner_key`、Compose 和 Nginx 配置。
+备份文件包含用户、设备配对、审计历史以及尚未过期的近期工具结果，请仅限管理员读写，并在异机保留加密副本。Gateway 默认在任务结束 **30 分钟**（`RCM_RESULT_TTL_MINUTES`）后自动清空任务正文（`args` / `output` / `mcp_result`），缩短正文在备份中的保留时间。SQLite 快照之外，还需单独备份 `.env`、`data/.owner_key`、Compose 和 Nginx 配置。
 
 ### 在线备份与校验
 
