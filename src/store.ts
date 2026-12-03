@@ -70,7 +70,66 @@ type TaskRow = {
   created: number; changed: number; deadline: number; cancel: number; output: string | null; seq: number;
   mcp_result: string | null; tool_name: string | null; duration_ms?: number | null;
   payload_purged?: number | null; payload_purged_at?: number | null;
+  outcome_reason?: string | null; result_recovered?: number | null;
 };
+export type TaskOutcome = {
+  certainty: 'pending' | 'known' | 'uncertain';
+  execution: 'not_started' | 'in_progress' | 'executed' | 'not_executed' | 'unknown';
+  recoverable: boolean;
+  recovered: boolean;
+  reason?: string;
+  advisory?: string;
+};
+const provisionalInterruptReasons = new Set(['disconnected', 'lease_expired', 'agent_restarted']);
+function inferInterruptReason(t: Pick<TaskRow, 'outcome_reason' | 'output'>): string {
+  if (t.outcome_reason) return String(t.outcome_reason);
+  const out = t.output ?? '';
+  if (out.includes('unavailable on the current Agent')) return 'unsupported_operation';
+  if (out.includes('restarted')) return 'agent_restarted';
+  if (out.includes('not received')) return 'lease_expired';
+  if (out.includes('disconnected')) return 'disconnected';
+  if (out.includes('Cancellation')) return 'cancelled_mid_flight';
+  if (out.includes('revoked')) return 'device_revoked';
+  if (out.includes('restored')) return 'database_restored';
+  return 'interrupted';
+}
+export function describeTaskOutcome(
+  t: Pick<TaskRow, 'status' | 'output' | 'outcome_reason' | 'result_recovered'>
+): TaskOutcome {
+  const recovered = Boolean(t.result_recovered);
+  if (t.status === 'queued') {
+    return { certainty: 'pending', execution: 'not_started', recoverable: false, recovered: false };
+  }
+  if (t.status === 'dispatched' || t.status === 'awaiting_approval' || t.status === 'running') {
+    return { certainty: 'pending', execution: 'in_progress', recoverable: false, recovered: false };
+  }
+  if (t.status === 'succeeded' || t.status === 'failed') {
+    return { certainty: 'known', execution: 'executed', recoverable: false, recovered };
+  }
+  if (t.status === 'denied' || t.status === 'cancelled') {
+    return { certainty: 'known', execution: 'not_executed', recoverable: false, recovered };
+  }
+  if (t.status === 'timed_out') {
+    return {
+      certainty: 'known',
+      execution: 'not_executed',
+      recoverable: false,
+      recovered: false,
+      reason: t.outcome_reason ? String(t.outcome_reason) : 'queued_expired'
+    };
+  }
+  const reason = inferInterruptReason(t);
+  if (reason === 'unsupported_operation') {
+    return { certainty: 'known', execution: 'not_executed', recoverable: false, recovered: false, reason };
+  }
+  const recoverable = reason === 'disconnected' || reason === 'lease_expired';
+  const advisory = recoverable
+    ? 'Device disconnected before reporting the result. The operation may have already run and will NOT be replayed automatically. If the Agent buffered the result locally, it will recover automatically upon reconnection; otherwise check the target file or task state on the device before retrying.'
+    : reason === 'agent_restarted'
+      ? 'Agent restarted before reporting the result. The operation may have already run and is NOT replayed automatically. Check the target file, directory, or task state on the device before retrying.'
+      : 'The operation was interrupted mid-flight and its outcome is uncertain. It will NOT be replayed automatically. Check the target file, directory, or task state on the device before retrying.';
+  return { certainty: 'uncertain', execution: 'unknown', recoverable, recovered: false, reason, advisory };
+}
 export type MonthlySoftQuotaStatus = {
   limit: number;
   used: number;
@@ -325,6 +384,8 @@ export class Store {
       this.ensureColumn('tasks', 'duration_ms', 'INTEGER');
       this.ensureColumn('tasks', 'payload_purged', 'INTEGER NOT NULL DEFAULT 0');
       this.ensureColumn('tasks', 'payload_purged_at', 'INTEGER');
+      this.ensureColumn('tasks', 'outcome_reason', 'TEXT');
+      this.ensureColumn('tasks', 'result_recovered', 'INTEGER NOT NULL DEFAULT 0');
 
       if (this.ensureColumn('devices', 'last_seen', 'INTEGER')) {
         this.db.exec('UPDATE devices SET last_seen=seen WHERE seen>0');
@@ -1352,7 +1413,7 @@ export class Store {
   private interruptRevokedDeviceTasks(device: string, taskEvents?: string[], freedUsers?: Set<string>) {
     for (const t of this.db.prepare(`SELECT id,user_id FROM tasks WHERE device=? AND status IN ${outstandingSql}`).all(device) as { id: string; user_id: string | null }[]) {
       const taskId = String(t.id);
-      this.finish(taskId, 'interrupted', 'Device revoked. Work already started on the device may require local cleanup.');
+      this.finish(taskId, 'interrupted', 'Device revoked. Work already started on the device may require local cleanup.', undefined, 'device_revoked');
       taskEvents?.push(taskId);
       if (t.user_id) freedUsers?.add(String(t.user_id));
     }
@@ -1436,7 +1497,7 @@ export class Store {
       const outstanding = this.db.prepare(`SELECT id,user_id FROM tasks WHERE device=? AND boot=? AND status IN ${liveSql}`).all(id, boot) as { id: string; user_id: string | null }[];
       for (const task of outstanding) {
         const taskId = String(task.id);
-        this.finish(taskId, 'interrupted', 'Agent disconnected before reporting the result.');
+        this.finish(taskId, 'interrupted', 'Agent disconnected before reporting the result.', undefined, 'disconnected');
         taskEvents.push(taskId);
         if (task.user_id) freedUsers.add(String(task.user_id));
       }
@@ -1493,6 +1554,7 @@ export class Store {
       durationMs: t.duration_ms !== undefined && t.duration_ms !== null ? Number(t.duration_ms) : null,
       payloadPurged,
       ...(t.payload_purged_at ? { payloadPurgedAt: new Date(Number(t.payload_purged_at)).toISOString() } : {}),
+      outcome: describeTaskOutcome(t),
       output: payloadPurged ? null : t.output,
       ...(!payloadPurged && t.mcp_result ? { result: JSON.parse(t.mcp_result) } : {})
     };
@@ -1533,25 +1595,31 @@ export class Store {
 
   backgroundCalls(limit: number, device?: string, userId?: string) {
     const rows = userId
-      ? this.db.prepare(`SELECT id,device,tool_name,status,created,changed FROM tasks
+      ? this.db.prepare(`SELECT id,device,tool_name,status,created,changed,output,outcome_reason,result_recovered FROM tasks
           WHERE background=1 AND user_id=? AND (? IS NULL OR device=?) ORDER BY created DESC, id DESC LIMIT ?`)
           .all(userId, device ?? null, device ?? null, limit)
-      : this.db.prepare(`SELECT id,device,tool_name,status,created,changed FROM tasks
+      : this.db.prepare(`SELECT id,device,tool_name,status,created,changed,output,outcome_reason,result_recovered FROM tasks
           WHERE background=1 AND (? IS NULL OR device=?) ORDER BY created DESC, id DESC LIMIT ?`)
           .all(device ?? null, device ?? null, limit);
     return rows.map(row => ({
       call_id: row.id, device_id: row.device, tool_name: row.tool_name, status: row.status,
+      outcome: describeTaskOutcome({
+        status: String(row.status),
+        output: row.output === null || row.output === undefined ? null : String(row.output),
+        outcome_reason: row.outcome_reason === null || row.outcome_reason === undefined ? null : String(row.outcome_reason),
+        result_recovered: row.result_recovered === null || row.result_recovered === undefined ? 0 : Number(row.result_recovered)
+      }),
       created_at: new Date(Number(row.created)).toISOString(), updated_at: new Date(Number(row.changed)).toISOString()
     }));
   }
 
-  finish(id: string, status: string, output: string, result?: Update['result']) {
+  finish(id: string, status: string, output: string, result?: Update['result'], outcomeReason?: string | null) {
     const row = this.db.prepare('SELECT user_id, op, status, created FROM tasks WHERE id=?')
       .get(id) as { user_id: string | null; op: Op; status: string; created: number } | undefined;
     const now = Date.now();
     const durationMs = row ? Math.max(0, now - Number(row.created)) : null;
-    this.db.prepare("UPDATE tasks SET status=?,changed=?,duration_ms=?,output=?,mcp_result=?,args='{}' WHERE id=?")
-      .run(status, now, durationMs, output, result ? JSON.stringify(result) : null, id);
+    this.db.prepare("UPDATE tasks SET status=?,changed=?,duration_ms=?,output=?,mcp_result=?,args='{}',outcome_reason=?,result_recovered=0 WHERE id=?")
+      .run(status, now, durationMs, output, result ? JSON.stringify(result) : null, outcomeReason ?? null, id);
     this.db.prepare('UPDATE usage_events SET status=?,finished_at=?,duration_ms=? WHERE task_id=?')
       .run(status, now, durationMs, id);
     if (
@@ -1645,7 +1713,9 @@ export class Store {
       for (const t of this.db.prepare(`SELECT id,user_id,status FROM tasks WHERE status NOT IN ${doneSql} AND deadline<?`).all(now) as { id: string; user_id: string | null; status: string }[]) {
         const taskId = String(t.id);
         this.finish(taskId, t.status === 'queued' ? 'timed_out' : 'interrupted',
-          t.status === 'queued' ? 'Expired before dispatch.' : 'Agent result was not received. Check the device before retrying.');
+          t.status === 'queued' ? 'Expired before dispatch.' : 'Agent result was not received. Check the device before retrying.',
+          undefined,
+          t.status === 'queued' ? 'queued_expired' : 'lease_expired');
         taskEvents.push(taskId);
         if (t.user_id) freedUsers.add(String(t.user_id));
       }
@@ -1668,25 +1738,40 @@ export class Store {
     now: number,
     ack: string[],
     taskEvents: string[],
-    freedUsers: Set<string>
+    freedUsers: Set<string>,
+    options?: { fromPreviousBoot?: boolean; allowOnlyRecovery?: boolean }
   ) {
     const t = this.task(u.id);
     if (!t || t.device !== expectedDevice || t.boot !== expectedBoot) {
       ack.push(u.id);
       return;
     }
-    if (terminal.some(s => s === t.status)) {
+    const canReconcile =
+      t.status === 'interrupted' &&
+      !t.payload_purged &&
+      provisionalInterruptReasons.has(String(t.outcome_reason ?? '')) &&
+      terminal.some(s => s === u.status) &&
+      u.status !== 'interrupted';
+    if (terminal.some(s => s === t.status) && !canReconcile) {
       ack.push(u.id);
       return;
     }
-    if (u.seq <= t.seq || (t.status === 'running' && u.status === 'awaiting_approval')) return;
+    if (options?.allowOnlyRecovery && !canReconcile) {
+      ack.push(u.id);
+      return;
+    }
+    if (u.seq <= t.seq || (!canReconcile && t.status === 'running' && u.status === 'awaiting_approval')) return;
 
     if (terminal.some(s => s === u.status)) {
       const durationMs = Math.max(0, now - Number(t.created));
+      const recovered = canReconcile || Boolean(options?.fromPreviousBoot);
+      const nextReason = u.status === 'interrupted' ? 'cancelled_mid_flight' : null;
+      const whereClause = canReconcile
+        ? `WHERE id=? AND device=? AND boot=? AND seq<? AND status='interrupted' AND payload_purged=0 AND outcome_reason IN ('disconnected','lease_expired','agent_restarted')`
+        : `WHERE id=? AND device=? AND boot=? AND seq<? AND status NOT IN ${doneSql}`;
       const res = this.db.prepare(
-        `UPDATE tasks SET status=?,seq=?,changed=?,duration_ms=?,output=?,mcp_result=?,args='{}'
-         WHERE id=? AND device=? AND boot=? AND seq<? AND status NOT IN ${doneSql}`
-      ).run(u.status, u.seq, now, durationMs, u.output ?? '', u.result ? JSON.stringify(u.result) : null, u.id, expectedDevice, expectedBoot, u.seq);
+        `UPDATE tasks SET status=?,seq=?,changed=?,duration_ms=?,output=?,mcp_result=?,args='{}',outcome_reason=?,result_recovered=? ${whereClause}`
+      ).run(u.status, u.seq, now, durationMs, u.output ?? '', u.result ? JSON.stringify(u.result) : null, nextReason, recovered ? 1 : 0, u.id, expectedDevice, expectedBoot, u.seq);
       if (res.changes) {
         this.db.prepare('UPDATE usage_events SET status=?,finished_at=?,duration_ms=? WHERE task_id=?').run(u.status, now, durationMs, u.id);
         if (
@@ -1697,6 +1782,9 @@ export class Store {
           this.db.prepare(
             'INSERT INTO usage_monthly(user_id,month,billable_calls,updated_at) VALUES(?,?,1,?) ON CONFLICT(user_id,month) DO UPDATE SET billable_calls=billable_calls+1, updated_at=excluded.updated_at'
           ).run(t.user_id, utcMonthKey(now), now);
+        }
+        if (recovered) {
+          this.audit('task_result_recovered', { id: u.id, status: u.status }, t.user_id);
         }
         this.audit('task_' + u.status, { id: u.id }, t.user_id);
         taskEvents.push(u.id);
@@ -1755,7 +1843,7 @@ export class Store {
       if (!dev || this.db.prepare('SELECT 1 FROM retired_boots WHERE device=? AND boot=?').get(device, boot)) return;
       for (const t of this.db.prepare(`SELECT id,user_id FROM tasks WHERE device=? AND status IN ${outstandingSql} AND op NOT IN (${operationPlaceholders})`).all(device, ...names) as { id: string; user_id: string | null }[]) {
         const taskId = String(t.id);
-        this.finish(taskId, 'interrupted', 'This operation is unavailable on the current Agent.');
+        this.finish(taskId, 'interrupted', 'This operation is unavailable on the current Agent.', undefined, 'unsupported_operation');
         taskEvents.push(taskId);
         if (t.user_id) freedUsers.add(String(t.user_id));
       }
@@ -1766,14 +1854,20 @@ export class Store {
         if (!this.db.prepare('SELECT 1 FROM retired_boots WHERE device=? AND boot=?').get(device, dev.boot)) {
           for (const u of updates) {
             if (u.boot === dev.boot && terminal.some(s => s === u.status)) {
-              this.applyTaskUpdate(u, device, dev.boot, now, ack, taskEvents, freedUsers);
+              this.applyTaskUpdate(u, device, dev.boot, now, ack, taskEvents, freedUsers, { fromPreviousBoot: true });
             }
           }
         }
         this.db.prepare('INSERT OR IGNORE INTO retired_boots VALUES(?,?)').run(device, dev.boot);
         for (const t of this.db.prepare(`SELECT id,user_id FROM tasks WHERE device=? AND status IN ${liveSql}`).all(device) as { id: string; user_id: string | null }[]) {
           const taskId = String(t.id);
-          this.finish(taskId, 'interrupted', 'Agent restarted before reporting the result. Work is not replayed.');
+          this.finish(
+            taskId,
+            'interrupted',
+            'Agent restarted before reporting the result. Work may have already run and is not replayed. Check the target file or task state before retrying.',
+            undefined,
+            'agent_restarted'
+          );
           taskEvents.push(taskId);
           if (t.user_id) freedUsers.add(String(t.user_id));
         }
@@ -1791,7 +1885,13 @@ export class Store {
 
       for (const u of updates) {
         if (u.boot && u.boot !== boot) {
-          if (!ack.includes(u.id)) ack.push(u.id);
+          if (!ack.includes(u.id)) {
+            if (terminal.some(s => s === u.status)) {
+              this.applyTaskUpdate(u, device, u.boot, now, ack, taskEvents, freedUsers, { fromPreviousBoot: true, allowOnlyRecovery: true });
+            } else {
+              ack.push(u.id);
+            }
+          }
           continue;
         }
         this.applyTaskUpdate(u, device, boot, now, ack, taskEvents, freedUsers);

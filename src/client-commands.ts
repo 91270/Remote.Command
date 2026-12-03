@@ -2,7 +2,7 @@ import { hostname, platform, arch, homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
-import { readFile, writeFile, unlink, stat, rename, mkdir } from 'node:fs/promises';
+import { readFile, writeFile, unlink, stat, rename, mkdir, readdir } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import { agentClientId, hash, secret, uuid, errorText } from './protocol.js';
@@ -147,6 +147,26 @@ export async function deviceReport(cfg?: AgentConfig) {
         serverDate: response.headers.get('date') };
     } catch { checks.gateway = { reachable: false }; }
   }
+  const records = cfg ? await recentClientEvents(cfg.stateDir) : [];
+  if (cfg) {
+    let bufferedCount = 0;
+    let unreadable = false;
+    try {
+      const files = await readdir(cfg.pendingResults);
+      bufferedCount = files.filter(file => /^[\da-f-]{36}\.json$/.test(file)).length;
+    } catch {
+      unreadable = true;
+    }
+    const countEvent = (name: string) => records.filter(record => record.event === name).length;
+    checks.pendingResults = {
+      bufferedCount,
+      unreadable,
+      saveFailures: countEvent('pending_result_save_failed'),
+      loadFailures: countEvent('pending_result_load_failed'),
+      evictions: countEvent('pending_result_evicted'),
+      recovered: countEvent('pending_result_recovered')
+    };
+  }
   const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   const report = { generatedAt: new Date().toISOString(), version: manifest.version, platform: platform(), architecture: arch(),
     node: process.version, deviceId, gatewayOrigin: cfg?.origin ?? null, checks };
@@ -155,7 +175,6 @@ export async function deviceReport(cfg?: AgentConfig) {
   const zip = new Zip();
   zip.file('report.json', JSON.stringify(report, null, 2));
   zip.file('report.txt', 'Remote.Command device diagnostics\n' + JSON.stringify(report, null, 2));
-  const records = cfg ? await recentClientEvents(cfg.stateDir) : [];
   zip.file('client-events.jsonl', records.map(record => JSON.stringify(record)).join('\n'));
   const output = join(outputDir, 'diagnostics-' + Date.now() + '.zip');
   await writeFile(output, zip.generate({ type: 'nodebuffer', compression: 'DEFLATE' }), { flag: 'wx', mode: 0o600 });

@@ -5,14 +5,15 @@ import { randomUUID } from 'node:crypto';
 import { createConnection, createServer } from 'node:net';
 import { gunzipSync } from 'node:zlib';
 import { createServer as httpsServer, request as httpsRequest } from 'node:https';
-import { request as httpRequest } from 'node:http';
-import { mkdtemp, mkdir, readdir, realpath, rm, readFile, writeFile, rename, stat } from 'node:fs/promises';
+import { createServer as httpCreateServer, request as httpRequest } from 'node:http';
+import { mkdtemp, mkdir, readdir, realpath, rm, readFile, writeFile, rename, stat, chmod } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { once } from 'node:events';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import PizZip from 'pizzip';
 import { secret, hash } from '../dist/protocol.js';
 import { Store } from '../dist/store.js';
 
@@ -1179,6 +1180,175 @@ test('Gateway enforces execution lease renewal and per-user backpressure with cr
     ac.abort();
     await client?.close();
     await stop(gateway);
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('Disconnect with failed pending-result write surfaces uncertain outcome, avoids replay, and keeps payloads out of diagnostics', { timeout: 35000 }, async () => {
+  if (process.platform === 'win32' || process.getuid?.() === 0) return;
+  const temp = await mkdtemp(join(tmpdir(), 'rcm-disconnect-write-fail-'));
+  const db = join(temp, 'gateway.sqlite');
+  const ws = join(temp, 'ws');
+  const stateDir = join(temp, 'state');
+  const pendingDir = join(stateDir, 'pending-results');
+  const config = join(temp, 'agent.json');
+  const gwPort = await port();
+  const proxyPort = await port();
+  const gwOrigin = `http://127.0.0.1:${gwPort}`;
+  const proxyOrigin = `http://127.0.0.1:${proxyPort}`;
+
+  let dropTerminalSyncs = false;
+  let droppedTerminal = false;
+  const countingProxy = httpCreateServer((req, res) => {
+    const chunks = [];
+    req.on('data', chunk => chunks.push(chunk));
+    req.on('end', () => {
+      const rawBody = Buffer.concat(chunks);
+      if (req.method === 'POST' && req.url === '/device/sync' && dropTerminalSyncs) {
+        const isGzip = req.headers['content-encoding'] === 'gzip';
+        try {
+          const parsed = JSON.parse((isGzip ? gunzipSync(rawBody) : rawBody).toString('utf8'));
+          if (Array.isArray(parsed.updates) && parsed.updates.some(u => u.status === 'succeeded' || u.status === 'failed')) {
+            droppedTerminal = true;
+            res.writeHead(502).end('simulated network failure');
+            return;
+          }
+        } catch { /* ignore */ }
+      }
+      const upstream = httpRequest(gwOrigin + req.url, { method: req.method, headers: req.headers }, r => {
+        res.writeHead(r.statusCode, r.headers);
+        r.pipe(res);
+      });
+      upstream.on('error', () => { if (!res.headersSent) res.writeHead(503).end(); else res.end(); });
+      upstream.end(rawBody);
+    });
+  });
+
+  let gateway, agent, client;
+  try {
+    await countingProxy.listen(proxyPort, '127.0.0.1');
+    await once(countingProxy, 'listening');
+    await mkdir(ws);
+    await mkdir(stateDir, { mode: 0o700 });
+    await mkdir(pendingDir, { mode: 0o700 });
+    const targetFile = join(ws, 'once.txt');
+    await writeFile(targetFile, '');
+    await writeFile(config, JSON.stringify({ gateway: proxyOrigin, workspace: ws, stateDir, allowInsecureLoopback: true }));
+
+    const seedStore = new Store(db);
+    const created = seedStore.createGoogleUser({
+      sub: 'e2e-write-fail-sub',
+      email: 'write-fail@example.com',
+      displayName: 'WF E2E',
+      avatarUrl: null,
+      adminEmails: new Set()
+    });
+    assert.equal(created.status, 'ok');
+    const accessToken = secret();
+    seedStore.putAuth(accessToken, 'access', 3600000, { userId: created.user.id, scope: 'remote:use' });
+    const devCred = secret();
+    const dev = seedStore.pair(seedStore.invite('WF-Box', ['read', 'write'], created.user.id, 'client'), devCred);
+    await writeFile(join(stateDir, 'identity.json'), JSON.stringify({ origin: proxyOrigin, id: dev.id, credential: devCred }), { mode: 0o600 });
+    seedStore.db.close();
+
+    const env = {
+      ...process.env,
+      STATE_DB: db,
+      PUBLIC_ORIGIN: proxyOrigin,
+      ALLOW_INSECURE_LOOPBACK: '1',
+      PORT: String(gwPort),
+      BIND_HOST: '127.0.0.1',
+      OWNER_KEY: secret(),
+      GOOGLE_CLIENT_ID: 'fixture-google-client',
+      GOOGLE_CLIENT_SECRET: 'fixture-google-secret',
+      RCM_SYNC_WAIT_MS: '500',
+      RCM_LONG_POLL_MS: '5000'
+    };
+    const agentEnv = { ...env, RCM_AGENT_LONG_POLL_MS: '5000' };
+
+    gateway = start(['dist/gateway.js'], { env });
+    await until(async () => (await fetch(proxyOrigin + '/healthz')).ok);
+    agent = start(['dist/agent.js', 'run', config], { env: agentEnv });
+
+    client = new Client({ name: 'wf-client', version: '1.0.0' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(proxyOrigin + '/mcp'), { requestInit: { headers: jwt(accessToken) } }));
+    await until(async () => {
+      const devs = JSON.parse((await client.callTool({ name: 'list_devices', arguments: {} })).content[0].text);
+      return devs.find(d => d.id === dev.id)?.online;
+    });
+
+    // Make pending-results read-only so persisting the terminal result fails, and drop terminal syncs
+    await chmod(pendingDir, 0o500);
+    dropTerminalSyncs = true;
+
+    const secretMarker = 'SECRET_PAYLOAD_DO_NOT_LEAK_38';
+    const writeCall = await client.callTool({
+      name: 'write_file',
+      arguments: { device_id: dev.id, path: targetFile, content: secretMarker + '\n', mode: 'append' }
+    });
+    const callId = JSON.parse(writeCall.content[0].text).call_id;
+    assert.ok(callId);
+
+    const eventsFile = join(stateDir, 'client-events.jsonl');
+    await until(async () => {
+      if (!droppedTerminal) return false;
+      const evText = await readFile(eventsFile, 'utf8').catch(() => '');
+      return evText.includes('pending_result_save_failed');
+    });
+
+    // Crash Agent, restore permissions, and restart
+    agent.kill('SIGKILL');
+    await once(agent, 'exit');
+    await chmod(pendingDir, 0o700);
+    await rm(join(stateDir, 'identity.lock'), { recursive: true, force: true });
+    await rm(join(stateDir + '.lock'), { recursive: true, force: true }).catch(() => {});
+
+    dropTerminalSyncs = false;
+    agent = start(['dist/agent.js', 'run', config], { env: agentEnv });
+    await until(async () => {
+      const res = await client.callTool({ name: 'get_tool_result', arguments: { call_id: callId } });
+      const parsed = JSON.parse(res.content[0].text);
+      return parsed.status === 'interrupted' ? parsed : false;
+    });
+
+    const outcomeRes = JSON.parse((await client.callTool({ name: 'get_tool_result', arguments: { call_id: callId } })).content[0].text);
+    assert.equal(outcomeRes.status, 'interrupted');
+    assert.equal(outcomeRes.outcome.certainty, 'uncertain');
+    assert.equal(outcomeRes.outcome.execution, 'unknown');
+    assert.equal(outcomeRes.outcome.recoverable, false);
+    assert.equal(outcomeRes.outcome.reason, 'agent_restarted');
+    assert.match(outcomeRes.outcome.advisory, /check the target file/i);
+
+    // Confirm side effect ran strictly once and was NOT replayed after restart
+    const fileContent = await readFile(targetFile, 'utf8');
+    assert.equal(fileContent.match(/SECRET_PAYLOAD_DO_NOT_LEAK_38/g)?.length, 1);
+
+    // Verify client-events.jsonl recorded the save failure with taskId & error code, without task payload
+    const rawEvents = await readFile(eventsFile, 'utf8');
+    const saveFailEvent = rawEvents.trim().split('\n').map(line => JSON.parse(line)).find(e => e.event === 'pending_result_save_failed');
+    assert.ok(saveFailEvent);
+    assert.equal(saveFailEvent.taskId, callId);
+    assert.ok(saveFailEvent.code);
+    assert.equal(rawEvents.includes(secretMarker), false);
+
+    // Run `remote-cli agent report` and confirm diagnostics bundle surfaces the failure without any payload
+    const reportOut = execFileSync(process.execPath, ['dist/remote-cli.js', 'agent', 'report', config], { encoding: 'utf8' });
+    const zipMatch = /Diagnostics saved:\s*(.+\.zip)/.exec(reportOut);
+    assert.ok(zipMatch, reportOut);
+    const zip = new PizZip(await readFile(zipMatch[1].trim()));
+    const reportJson = JSON.parse(zip.file('report.json').asText());
+    const bundledEvents = zip.file('client-events.jsonl').asText();
+    assert.ok(reportJson.checks.pendingResults.saveFailures >= 1);
+    assert.match(bundledEvents, /pending_result_save_failed/);
+    assert.equal(reportJson && JSON.stringify(reportJson).includes(secretMarker), false);
+    assert.equal(bundledEvents.includes(secretMarker), false);
+  } finally {
+    await chmod(pendingDir, 0o700).catch(() => {});
+    await client?.close();
+    await stop(agent);
+    await stop(gateway);
+    countingProxy.closeAllConnections();
+    countingProxy.close();
     await rm(temp, { recursive: true, force: true });
   }
 });

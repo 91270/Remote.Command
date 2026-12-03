@@ -5,11 +5,24 @@ import { z } from 'zod';
 const maxBytes = 64 * 1024;
 const event = z.strictObject({
   at: z.iso.datetime(),
-  event: z.enum(['starting', 'core_ready', 'core_disconnected', 'core_retry', 'gateway_online',
-    'gateway_unreachable', 'pairing_revoked', 'stopped']),
-  pid: z.number().int().positive().optional()
+  event: z.enum([
+    'starting', 'core_ready', 'core_disconnected', 'core_retry', 'gateway_online',
+    'gateway_unreachable', 'pairing_revoked', 'stopped',
+    'pending_result_save_failed', 'pending_result_load_failed', 'pending_result_evicted', 'pending_result_recovered'
+  ]),
+  pid: z.number().int().positive().optional(),
+  taskId: z.uuid().optional(),
+  code: z.string().regex(/^[A-Za-z0-9_.-]{1,32}$/).optional()
 });
 type Event = Omit<z.infer<typeof event>, 'at'>;
+
+export function sanitizeDiagnosticCode(error: unknown, fallback = 'UNKNOWN'): string {
+  const raw = error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+    ? (error as { code: string }).code
+    : fallback;
+  const cleaned = raw.replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 32);
+  return cleaned || fallback;
+}
 
 export function clientEvents(stateDir: string) {
   const file = join(stateDir, 'client-events.jsonl');

@@ -64,7 +64,7 @@ export async function importDatabase(target: string, verifyOnly: boolean) {
           UPDATE devices SET revoked=1,seen=0;
           DELETE FROM retired_boots;`);
         const jobs = store.db.prepare("SELECT id FROM tasks WHERE status IN ('queued','dispatched','awaiting_approval','running')").all();
-        for (const job of jobs) store.finish(String(job.id), 'interrupted', 'Database restored from backup. Check the device before resubmitting.');
+        for (const job of jobs) store.finish(String(job.id), 'interrupted', 'Database restored from backup. Check the device before resubmitting.', undefined, 'database_restored');
         store.audit('database_restored', { interruptedTasks: jobs.length });
       });
       store.db.exec('PRAGMA journal_mode=DELETE');

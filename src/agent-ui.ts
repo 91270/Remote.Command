@@ -301,6 +301,15 @@ export function createAgentUi(options: AgentUiOptions = {}) {
     versionOutdated(agentVersion: string, gatewayVersion: string, majorOrMinor: boolean) {
       const mismatchNote = majorOrMinor ? ', major/minor version mismatch' : '';
       emit('WARN', yellow(`⬆️ Gateway is running v${gatewayVersion} (this Agent is v${agentVersion}${mismatchNote}). Run "remote-command upgrade" to update.`));
+    },
+    pendingResultSaveFailed(taskId: string, code: string) {
+      emit('WARN', yellow(`⚠️ Could not save pending result for task ${taskId} to disk (${code}). Keeping it in memory until synced, but it cannot be recovered if the Agent restarts.`));
+    },
+    pendingResultLoadFailed(taskId: string, code: string) {
+      emit('WARN', yellow(`⚠️ Discarded unreadable pending result file for task ${taskId} (${code}). Check the workspace before retrying.`));
+    },
+    pendingResultsLoaded(count: number) {
+      emit('INFO', `📦 Loaded ${count} buffered task result(s) to sync with Gateway.`);
     }
   };
 }

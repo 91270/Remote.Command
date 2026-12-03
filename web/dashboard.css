@@ -550,6 +550,8 @@ legend { font-size: 12px; font-weight: 600; color: var(--text-secondary); paddin
   font-weight: 500;
 }
 .notice.error { background: var(--red-soft); color: var(--red); }
+.notice.warning { background: var(--amber-soft); color: var(--amber); }
+.notice.info { background: var(--green-soft); color: var(--green); }
 
 /* --- Cards & Sections --- */
 .card {
@@ -743,6 +745,8 @@ legend { font-size: 12px; font-weight: 600; color: var(--text-secondary); paddin
 .pill.online, .pill.succeeded { background: var(--green-soft); color: var(--green); }
 .pill.awaiting_approval, .pill.running, .pill.dispatched, .pill.queued { background: var(--amber-soft); color: var(--amber); }
 .pill.failed, .pill.denied, .pill.revoked { background: var(--red-soft); color: var(--red); }
+.pill.uncertain { background: var(--amber-soft); color: var(--amber); font-weight: 600; }
+.pill.recovered { background: var(--green-soft); color: var(--green); margin-left: 6px; }
 .pill.version-pill {
   font-family: var(--mono);
   font-size: 11px;

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
@@ -1096,6 +1096,93 @@ test('dashboard /manage/api/admin/* strictly enforces 403 for regular users and 
     for (const ev of ['admin_user_status_updated', 'admin_user_force_logout', 'admin_user_plan_updated', 'admin_device_revoked', 'admin_system_policies_updated']) {
       assert.equal(audit.records.some(r => r.event === ev), true, `Missing audit event ${ev}`);
     }
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    store.db.close();
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('dashboard tasks API and web assets distinguish known, recovered, and uncertain task outcomes', async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'rcm-dashboard-outcome-'));
+  const store = new Store(join(temp, 'gateway.sqlite'));
+  const created = store.createGoogleUser({
+    sub: 'sub-outcome-dash',
+    email: 'dash-outcome@example.com',
+    displayName: 'Dash Outcome',
+    avatarUrl: null,
+    adminEmails: new Set()
+  });
+  assert.equal(created.status, 'ok');
+  const user = created.user;
+  const token = secret();
+  const csrf = secret();
+  store.putAuth(token, 'dashboard', 3600000, { csrf, userId: user.id, username: user.email, role: user.role });
+
+  const server = createServer(async (req, res) => {
+    try {
+      const origin = 'http://127.0.0.1:' + server.address().port;
+      const d = new Dashboard(store, { origin });
+      if (!await d.route(req, res, new URL(req.url, origin))) res.writeHead(404).end();
+    } catch { res.writeHead(500).end('Internal failure'); }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const origin = 'http://127.0.0.1:' + server.address().port;
+
+  try {
+    const dev = store.pair(store.invite('Outcome-Mac', ['read', 'write'], user.id), secret());
+    const boot1 = randomUUID();
+    store.sync(dev.id, boot1, 'darwin', []);
+
+    const tDisconnect = store.submit(dev.id, 'dc_call', { tool: 'write_file', arguments: { path: 'x.txt', content: 'x' } }, user.id);
+    const tRecovered = store.submit(dev.id, 'dc_call', { tool: 'write_file', arguments: { path: 'y.txt', content: 'y' } }, user.id);
+    store.sync(dev.id, boot1, 'darwin', []);
+    store.markOffline(dev.id, boot1);
+
+    const beforeRestartList = await (await fetch(origin + '/manage/api/tasks', { headers: { Cookie: `rcm_dashboard=${token}` } })).json();
+    const beforeUncertain = beforeRestartList.tasks.find(t => t.id === tDisconnect.id);
+    assert.equal(beforeUncertain.outcome.certainty, 'uncertain');
+    assert.equal(beforeUncertain.outcome.recoverable, true);
+    assert.equal(beforeUncertain.outcome.reason, 'disconnected');
+
+    // Reconnect on boot2: recover tRecovered and submit a fresh task that is interrupted by a crash/restart (boot3)
+    const boot2 = randomUUID();
+    store.sync(dev.id, boot2, 'darwin', [
+      { id: tRecovered.id, seq: 2, status: 'succeeded', boot: boot1, output: 'recovered y' }
+    ]);
+    const tUncertain = store.submit(dev.id, 'dc_call', { tool: 'write_file', arguments: { path: 'z.txt', content: 'z' } }, user.id);
+    store.sync(dev.id, boot2, 'darwin', []);
+    const boot3 = randomUUID();
+    store.sync(dev.id, boot3, 'darwin', []);
+
+    const listRes = await (await fetch(origin + '/manage/api/tasks', { headers: { Cookie: `rcm_dashboard=${token}` } })).json();
+    const itemUncertain = listRes.tasks.find(t => t.id === tUncertain.id);
+    const itemRecovered = listRes.tasks.find(t => t.id === tRecovered.id);
+    assert.equal(itemUncertain.outcome.certainty, 'uncertain');
+    assert.equal(itemUncertain.outcome.recoverable, false);
+    assert.equal(itemUncertain.outcome.reason, 'agent_restarted');
+    assert.equal(itemRecovered.outcome.certainty, 'known');
+    assert.equal(itemRecovered.outcome.recovered, true);
+
+    const detailUncertain = await (await fetch(origin + `/manage/api/tasks/${tUncertain.id}`, {
+      headers: { Cookie: `rcm_dashboard=${token}` }
+    })).json();
+    assert.equal(detailUncertain.outcome.certainty, 'uncertain');
+    assert.match(detailUncertain.outcome.advisory, /Check the target file/i);
+
+    const [indexHtml, dashJs, dashCss] = await Promise.all([
+      readFile('web/index.html', 'utf8'),
+      readFile('web/dashboard.js', 'utf8'),
+      readFile('web/dashboard.css', 'utf8')
+    ]);
+    assert.match(indexHtml, /id="task-outcome-notice"/);
+    assert.match(dashJs, /renderTaskStatusCell/);
+    assert.match(dashJs, /结果未确认/);
+    assert.match(dashJs, /结果无法确认/);
+    assert.match(dashJs, /结果已恢复/);
+    assert.match(dashCss, /\.pill\.uncertain/);
+    assert.match(dashCss, /\.pill\.recovered/);
   } finally {
     await new Promise(resolve => server.close(resolve));
     store.db.close();

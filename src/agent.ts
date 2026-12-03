@@ -17,7 +17,7 @@ import { readDevicePolicySummary, watchCoreConfig } from './agent-policy.js';
 import { createAgentUi, formatDuration } from './agent-ui.js';
 import { agentClientId, approvalMs, capability, catalog, coreResult, clip, defaultLongPollMs, errorText, evaluateVersionStatus, hash, maxActive, maxLongPollMs, needsLocalApproval, offlineMs, operations, projectVersion, secret, syncReply, terminal, update, uuid, work, type ApprovalMode, type Capability, type DevicePolicy, type Update, type Work, type Catalog } from './protocol.js';
 import { programEnv } from './workspace.js';
-import { clientEvents } from './client-events.js';
+import { clientEvents, sanitizeDiagnosticCode } from './client-events.js';
 import { deviceLogin, deviceLogout, deviceReport, deviceStatus, agentLock, keepAwake, identity, identityFile, requireUnpaired, saveIdentity, withIdentityLock, revokeIdentity, type DeviceIdentity } from './client-commands.js';
 
 const token = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
@@ -45,18 +45,29 @@ async function removePendingTerminal(cfg: AgentConfig, id: string) {
     if (err.code !== 'ENOENT') throw err;
   });
 }
-async function savePendingTerminal(cfg: AgentConfig, deviceId: string, boot: string, st: Update) {
+async function savePendingTerminal(
+  cfg: AgentConfig,
+  deviceId: string,
+  boot: string,
+  st: Update
+): Promise<{ ok: true } | { ok: false; code: string }> {
   const target = pendingResultFile(cfg, st.id);
   const tmp = `${target}.${randomUUID()}.tmp`;
   const payload = JSON.stringify({ deviceId, origin: cfg.origin, boot, savedAt: Date.now(), update: st });
   try {
     await writeFile(tmp, payload, { flag: 'wx', mode: 0o600 });
     await rename(tmp, target);
-  } catch {
+    return { ok: true };
+  } catch (err) {
     await unlink(tmp).catch(() => {});
+    return { ok: false, code: sanitizeDiagnosticCode(err, 'WRITE_FAILED') };
   }
 }
-async function loadPendingTerminals(cfg: AgentConfig, deviceId: string): Promise<Map<string, Update>> {
+async function loadPendingTerminals(
+  cfg: AgentConfig,
+  deviceId: string,
+  hooks?: { onLoadFailed?: (taskId: string, code: string) => void }
+): Promise<Map<string, Update>> {
   const loaded: { savedAt: number; file: string; entry: Update }[] = [];
   const files = await readdir(cfg.pendingResults).catch(() => [] as string[]);
   const now = Date.now();
@@ -66,6 +77,7 @@ async function loadPendingTerminals(cfg: AgentConfig, deviceId: string): Promise
       if (file.endsWith('.tmp')) await unlink(path).catch(() => {});
       continue;
     }
+    const fileTaskId = file.slice(0, 36);
     try {
       const parsed = persistedTerminal.parse(JSON.parse(await readFile(path, 'utf8')));
       if (
@@ -78,7 +90,8 @@ async function loadPendingTerminals(cfg: AgentConfig, deviceId: string): Promise
         continue;
       }
       loaded.push({ savedAt: parsed.savedAt, file: path, entry: { ...parsed.update, boot: parsed.boot } });
-    } catch {
+    } catch (err) {
+      hooks?.onLoadFailed?.(fileTaskId, sanitizeDiagnosticCode(err, 'CORRUPT'));
       await unlink(path).catch(() => {});
     }
   }
@@ -220,7 +233,16 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
   type Active = { state: Update; abort: AbortController; finished?: Promise<void> };
   const jobs = new Map<string, Active>();
   const syncedSeq = new Map<string, number>();
-  const pendingTerminals = await loadPendingTerminals(cfg, auth.id);
+  const pendingTerminals = await loadPendingTerminals(cfg, auth.id, {
+    onLoadFailed: (taskId, code) => {
+      events.record({ event: 'pending_result_load_failed', taskId, code });
+      ui.pendingResultLoadFailed(taskId, code);
+    }
+  });
+  const recoveredPendingIds = new Set(pendingTerminals.keys());
+  if (pendingTerminals.size > 0) {
+    ui.pendingResultsLoaded(pendingTerminals.size);
+  }
   let dcClient: Client | undefined;
   let dcConnecting: Promise<Client> | undefined;
   let dcCatalog: Catalog | undefined;
@@ -476,10 +498,17 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
             if (oldest) {
               pendingTerminals.delete(oldest);
               await removePendingTerminal(cfg, oldest);
+              events.record({ event: 'pending_result_evicted', taskId: oldest });
+              ui.warn(`⚠️ Buffered pending result limit reached; evicted oldest unsynced result (${oldest}).`);
             }
           }
           pendingTerminals.set(job.id, { ...active.state, boot });
-          await savePendingTerminal(cfg, auth.id, boot, active.state);
+          const saved = await savePendingTerminal(cfg, auth.id, boot, active.state);
+          if (!saved.ok) {
+            events.record({ event: 'pending_result_save_failed', taskId: job.id, code: saved.code });
+            await events.flush();
+            ui.pendingResultSaveFailed(job.id, saved.code);
+          }
         }
         ui.toolFinished(job.id, toolName, active.state.status, Date.now() - startedAt, active.state.output);
         completed++;
@@ -624,6 +653,9 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
       if (jobs.has(id) && terminal.some(s => s === jobs.get(id)!.state.status)) jobs.delete(id);
       syncedSeq.delete(id);
       if (pendingTerminals.delete(id)) {
+        if (recoveredPendingIds.delete(id)) {
+          events.record({ event: 'pending_result_recovered', taskId: id });
+        }
         void removePendingTerminal(cfg, id);
       }
     }

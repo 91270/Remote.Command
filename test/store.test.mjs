@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Store, evaluateMonthlySoftQuota } from '../dist/store.js';
+import { Store, describeTaskOutcome, evaluateMonthlySoftQuota } from '../dist/store.js';
 import { compareSemver, devicePolicy, endpoint, evaluateVersionStatus, hash, parseSemver, projectVersion, secret, syncReply } from '../dist/protocol.js';
 
 test('store: invites, capability checks, lost responses, replacement, terminal acknowledgement and revocation', () => {
@@ -794,5 +794,111 @@ test('semver helpers and store agentVersion persistence/fast-path compatibility'
   } finally {
     store.db.close();
     rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test('store: disconnect recovery, deduplication, uncertain outcomes, and non-recoverable boundaries', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'rcm-store-outcome-'));
+  const db = new Store(join(tmp, 'state.sqlite'), { limits: { taskLeaseMs: 1000, maxTaskLifetimeMs: 60000 } });
+  try {
+    const userRes = db.createGoogleUser({
+      sub: 'sub-outcome-user',
+      email: 'outcome@example.com',
+      displayName: 'Outcome User',
+      avatarUrl: null,
+      adminEmails: new Set()
+    });
+    assert.equal(userRes.status, 'ok');
+    const userId = userRes.user.id;
+    const dev = db.pair(db.invite('OutcomeBox', ['read', 'write'], userId), secret());
+    const boot1 = randomUUID();
+    db.sync(dev.id, boot1, 'linux', []);
+
+    // 1. Provisional disconnect ('disconnected') recovers when same or next boot delivers buffered terminal update
+    const tDisconnect = db.submit(dev.id, 'dc_call', { tool: 'write_file', arguments: { path: 'a.txt', content: '1' } }, userId);
+    db.sync(dev.id, boot1, 'linux', []);
+    db.markOffline(dev.id, boot1);
+    const offlineView = db.view(db.task(tDisconnect.id, userId));
+    assert.equal(offlineView.status, 'interrupted');
+    assert.equal(offlineView.outcome.certainty, 'uncertain');
+    assert.equal(offlineView.outcome.execution, 'unknown');
+    assert.equal(offlineView.outcome.recoverable, true);
+    assert.equal(offlineView.outcome.reason, 'disconnected');
+    assert.match(offlineView.outcome.advisory, /check the target file/i);
+
+    // 2. Provisional lease expiry ('lease_expired') also marks uncertain+recoverable and recovers without double billing
+    db.sync(dev.id, boot1, 'linux', []);
+    const tLease = db.submit(dev.id, 'dc_call', { tool: 'write_file', arguments: { path: 'b.txt', content: '2' } }, userId);
+    db.sync(dev.id, boot1, 'linux', []);
+    db.db.prepare('UPDATE tasks SET deadline=? WHERE id=?').run(Date.now() - 1000, tLease.id);
+    db.maintain();
+    const leaseView = db.view(db.task(tLease.id, userId));
+    assert.equal(leaseView.status, 'interrupted');
+    assert.equal(leaseView.outcome.certainty, 'uncertain');
+    assert.equal(leaseView.outcome.recoverable, true);
+    assert.equal(leaseView.outcome.reason, 'lease_expired');
+
+    // 3. Unbuffered task on restart stays uncertain & non-recoverable, and is NOT re-dispatched
+    const tLost = db.submit(dev.id, 'dc_call', { tool: 'write_file', arguments: { path: 'c.txt', content: '3' } }, userId);
+    db.sync(dev.id, boot1, 'linux', []);
+
+    // Restart with boot2 carrying ONLY tDisconnect (flushed on transition) and tLease (recovered on second sync!)
+    const boot2 = randomUUID();
+    const reply1 = db.sync(dev.id, boot2, 'linux', [
+      { id: tDisconnect.id, seq: 2, status: 'succeeded', boot: boot1, output: 'wrote a.txt', result: { content: [{ type: 'text', text: 'wrote a.txt' }] } }
+    ]);
+    assert.ok(reply1.ack.includes(tDisconnect.id));
+    assert.equal(reply1.jobs.length, 0);
+
+    const recovered1 = db.view(db.task(tDisconnect.id, userId));
+    assert.equal(recovered1.status, 'succeeded');
+    assert.equal(recovered1.outcome.certainty, 'known');
+    assert.equal(recovered1.outcome.execution, 'executed');
+    assert.equal(recovered1.outcome.recovered, true);
+
+    const lostView = db.view(db.task(tLost.id, userId));
+    assert.equal(lostView.status, 'interrupted');
+    assert.equal(lostView.outcome.certainty, 'uncertain');
+    assert.equal(lostView.outcome.recoverable, false);
+    assert.equal(lostView.outcome.reason, 'agent_restarted');
+    assert.match(lostView.outcome.advisory, /NOT replayed automatically/i);
+
+    // Second sync from boot2 recovers tLease from previous boot1 AND deduplicates replay of tDisconnect
+    const reply2 = db.sync(dev.id, boot2, 'linux', [
+      { id: tDisconnect.id, seq: 2, status: 'succeeded', boot: boot1, output: 'duplicate', result: { content: [{ type: 'text', text: 'duplicate' }] } },
+      { id: tLease.id, seq: 2, status: 'succeeded', boot: boot1, output: 'wrote b.txt', result: { content: [{ type: 'text', text: 'wrote b.txt' }] } }
+    ]);
+    assert.ok(reply2.ack.includes(tDisconnect.id));
+    assert.ok(reply2.ack.includes(tLease.id));
+    assert.equal(db.view(db.task(tDisconnect.id, userId)).output, 'wrote a.txt');
+    assert.equal(db.view(db.task(tLease.id, userId)).status, 'succeeded');
+    assert.equal(db.view(db.task(tLease.id, userId)).outcome.recovered, true);
+    assert.equal(db.getUserPlanStatus(userId).used, 2);
+
+    // Duplicate replay again does not increment billable_calls beyond 2
+    db.sync(dev.id, boot2, 'linux', [
+      { id: tLease.id, seq: 2, status: 'succeeded', boot: boot1, output: 'wrote b.txt' }
+    ]);
+    assert.equal(db.getUserPlanStatus(userId).used, 2);
+
+    // 4. Queued timeout, denial, and cancellation classify as known / not_executed
+    assert.deepEqual(describeTaskOutcome({ status: 'timed_out', output: 'Expired before dispatch.', outcome_reason: 'queued_expired', result_recovered: 0 }), {
+      certainty: 'known', execution: 'not_executed', recoverable: false, recovered: false, reason: 'queued_expired'
+    });
+    assert.deepEqual(describeTaskOutcome({ status: 'denied', output: 'Denied', outcome_reason: null, result_recovered: 0 }), {
+      certainty: 'known', execution: 'not_executed', recoverable: false, recovered: false
+    });
+
+    // 5. Revoked device tasks cannot be reconciled
+    const tRevoked = db.submit(dev.id, 'dc_call', { tool: 'write_file', arguments: { path: 'd.txt', content: '4' } }, userId);
+    db.sync(dev.id, boot2, 'linux', []);
+    db.revoke(dev.id, userId);
+    const revokedView = db.view(db.task(tRevoked.id, userId));
+    assert.equal(revokedView.outcome.certainty, 'uncertain');
+    assert.equal(revokedView.outcome.recoverable, false);
+    assert.equal(revokedView.outcome.reason, 'device_revoked');
+  } finally {
+    db.db.close();
+    rmSync(tmp, { recursive: true, force: true });
   }
 });

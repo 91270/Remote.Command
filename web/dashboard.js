@@ -1107,6 +1107,19 @@ function openDeviceDialog({ mode = 'add', device = null } = {}) {
 }
 
 // --- Tasks & Audit ---
+function renderTaskStatusCell(t) {
+  const frag = document.createDocumentFragment();
+  if (t.outcome?.certainty === 'uncertain') {
+    frag.appendChild(node('span', 'pill uncertain', '结果未确认'));
+    return frag;
+  }
+  frag.appendChild(statePill(t.status));
+  if (t.outcome?.recovered) {
+    frag.appendChild(node('span', 'pill recovered', '已恢复'));
+  }
+  return frag;
+}
+
 async function refreshTasks() {
   const devSelect = byId('task-device');
   const prev = devSelect.value;
@@ -1144,7 +1157,7 @@ async function refreshTasks() {
     tr.append(
       node('td', 'task-tool', t.toolName || t.operation),
       node('td', 'task-device', devName),
-      (() => { const td = node('td', 'task-status'); td.appendChild(statePill(t.status)); return td; })(),
+      (() => { const td = node('td', 'task-status'); td.appendChild(renderTaskStatusCell(t)); return td; })(),
       node('td', 'tabular task-time', formatTime(t.createdAt)),
       (() => { const td = node('td', 'task-action'); td.appendChild(button('查看', 'text-button', () => openTask(t.id))); return td; })()
     );
@@ -1200,10 +1213,31 @@ async function openTask(id) {
 async function updateTask(id) {
   const t = await api('tasks/' + id);
   const statusEl = byId('task-detail-status');
-  statusEl.replaceChildren(statePill(t.status));
+  statusEl.replaceChildren(renderTaskStatusCell(t));
   byId('task-meta').textContent = `${t.toolName || t.operation} · 更新于 ${formatTime(t.updatedAt)}`;
   byId('task-id').textContent = t.id;
   byId('task-approval').hidden = t.status !== 'awaiting_approval';
+  const outcomeNotice = byId('task-outcome-notice');
+  if (outcomeNotice) {
+    if (t.outcome?.certainty === 'uncertain') {
+      outcomeNotice.hidden = false;
+      outcomeNotice.className = 'notice warning';
+      outcomeNotice.setAttribute('role', 'alert');
+      outcomeNotice.textContent = t.outcome.recoverable
+        ? '结果暂未确认：设备断线前尚未回传结果，操作可能已在设备执行且不会自动重试。若本机已保存待回传缓存，设备重连后将自动恢复；否则请先检查目标文件或任务状态，再决定是否重试。'
+        : '结果无法确认：设备未能在重启或中断后找回结果，操作可能已在设备执行且系统不会自动重放有副作用的操作。请先检查目标文件、目录或任务状态，确认现场后再决定是否重新执行。';
+    } else if (t.outcome?.recovered) {
+      outcomeNotice.hidden = false;
+      outcomeNotice.className = 'notice info';
+      outcomeNotice.removeAttribute('role');
+      outcomeNotice.textContent = '结果已恢复：该任务在设备断线或重启后已从本机待回传缓存成功回传并去重，当前显示为确认结果。';
+    } else {
+      outcomeNotice.hidden = true;
+      outcomeNotice.className = 'notice';
+      outcomeNotice.removeAttribute('role');
+      outcomeNotice.textContent = '';
+    }
+  }
   const purgedNotice = byId('task-purged-notice');
   if (purgedNotice) {
     purgedNotice.hidden = !t.payloadPurged;
