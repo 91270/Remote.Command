@@ -235,6 +235,13 @@ Extract with `tar.exe` into a fixed directory, run `npm ci --omit=dev --ignore-s
 - **Smooth upgrades**: Extract the new `.tgz` into a fresh folder and run `npm ci`, run `service remove` from the old version, then run `service install` from the new version pointing at the same config file.
 - **Security**: Background Agents run under your OS user account, follow system sleep policy, and stop automatically when unpaired or revoked.
 
+### Local Agent Logs, Preview Opt-In & Cleanup
+
+- **Operational metadata only by default**: While an interactive foreground terminal displays redacted argument and output previews, persistent file logs (`--log-file` or `"logToFile": true`) and background `--service` output (which OS supervisors such as `systemd` journal may persist) **omit command, argument, and result payloads by default**. They retain only troubleshooting metadata—timestamp, `taskId`, tool name, terminal status, duration, and connection/reconnect events—so local logs never outlive the Gateway's 30-minute payload retention window.
+- **Reversible preview opt-in**: To include redacted argument and output previews in persistent logs when debugging, pass `--log-task-previews` on the CLI or set `"logTaskPreviews": true` in `agent.json`. To turn previews back off, set `"logTaskPreviews": false`, remove the key, or pass `--no-log-task-previews` (which overrides the config file).
+- **Log location & rotation**: File logs are written under `<stateDir>/logs/YYYYMMDD-HHmm.log` (default `~/.remote-command/device/logs/`), created with mode `0600` and rotated at 10 MiB across up to 5 files.
+- **Manual cleanup**: To purge historical local log files immediately, stop the Agent and delete `<stateDir>/logs/*.log` (note that `<stateDir>/client-events.jsonl` also stores operational event codes only and never records task payloads).
+
 ---
 
 ## 6. Online Backup & Restore Drills

@@ -1352,3 +1352,149 @@ test('Disconnect with failed pending-result write surfaces uncertain outcome, av
     await rm(temp, { recursive: true, force: true });
   }
 });
+
+test('Agent --log-file omits command, argument, and result payloads on success, failure, and reconnect by default', { timeout: 35000 }, async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'rcm-log-privacy-e2e-'));
+  const db = join(temp, 'gateway.sqlite');
+  const ws = join(temp, 'ws');
+  const stateDir = join(temp, 'state');
+  const config = join(temp, 'agent.json');
+  const gwPort = await port();
+  const proxyPort = await port();
+  const gwOrigin = `http://127.0.0.1:${gwPort}`;
+  const proxyOrigin = `http://127.0.0.1:${proxyPort}`;
+
+  let failNextSync = false;
+  let failedOnce = false;
+  const proxy = httpCreateServer((req, res) => {
+    const chunks = [];
+    req.on('data', c => chunks.push(c));
+    req.on('end', () => {
+      const rawBody = Buffer.concat(chunks);
+      if (req.method === 'POST' && req.url === '/device/sync' && failNextSync) {
+        failNextSync = false;
+        failedOnce = true;
+        res.writeHead(502).end('transient outage');
+        return;
+      }
+      const upstream = httpRequest(gwOrigin + req.url, { method: req.method, headers: req.headers }, r => {
+        res.writeHead(r.statusCode, r.headers);
+        r.pipe(res);
+      });
+      upstream.on('error', () => { if (!res.headersSent) res.writeHead(503).end(); else res.end(); });
+      upstream.end(rawBody);
+    });
+  });
+
+  let gateway, agent, client;
+  try {
+    await proxy.listen(proxyPort, '127.0.0.1');
+    await once(proxy, 'listening');
+    await mkdir(ws);
+    await mkdir(stateDir, { mode: 0o700 });
+    await writeFile(join(ws, 'ok.txt'), 'E2E_RESULT_MARKER_39\n');
+    await writeFile(config, JSON.stringify({ gateway: proxyOrigin, workspace: ws, stateDir, allowInsecureLoopback: true }));
+
+    const seedStore = new Store(db);
+    const created = seedStore.createGoogleUser({
+      sub: 'e2e-log-privacy-sub',
+      email: 'log-privacy@example.com',
+      displayName: 'Log Privacy',
+      avatarUrl: null,
+      adminEmails: new Set()
+    });
+    assert.equal(created.status, 'ok');
+    const accessToken = secret();
+    seedStore.putAuth(accessToken, 'access', 3600000, { userId: created.user.id, scope: 'remote:use' });
+    const devCred = secret();
+    const dev = seedStore.pair(seedStore.invite('PrivacyBox', ['read', 'write', 'exec'], created.user.id, 'client'), devCred);
+    await writeFile(join(stateDir, 'identity.json'), JSON.stringify({ origin: proxyOrigin, id: dev.id, credential: devCred }), { mode: 0o600 });
+    seedStore.db.close();
+
+    const env = {
+      ...process.env,
+      STATE_DB: db,
+      PUBLIC_ORIGIN: proxyOrigin,
+      ALLOW_INSECURE_LOOPBACK: '1',
+      PORT: String(gwPort),
+      BIND_HOST: '127.0.0.1',
+      OWNER_KEY: secret(),
+      GOOGLE_CLIENT_ID: 'fixture-google-client',
+      GOOGLE_CLIENT_SECRET: 'fixture-google-secret',
+      RCM_SYNC_WAIT_MS: '15000',
+      RCM_LONG_POLL_MS: '1000'
+    };
+    const agentEnv = { ...env, RCM_AGENT_LONG_POLL_MS: '1000' };
+
+    gateway = start(['dist/gateway.js'], { env });
+    await until(async () => (await fetch(proxyOrigin + '/healthz')).ok);
+    agent = start(['dist/agent.js', 'run', config, '--log-file'], { env: agentEnv });
+
+    client = new Client({ name: 'log-privacy-client', version: '1.0.0' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(proxyOrigin + '/mcp'), { requestInit: { headers: jwt(accessToken) } }));
+    await until(async () => {
+      const devs = JSON.parse((await client.callTool({ name: 'list_devices', arguments: {} })).content[0].text);
+      return devs.find(d => d.id === dev.id)?.online;
+    });
+
+    // 1. Succeeded read with recognizable argument & result markers
+    const okRes = await client.callTool({
+      name: 'read_file',
+      arguments: { device_id: dev.id, path: join(ws, 'ok.txt') }
+    });
+    assert.equal(okRes.isError, undefined);
+    assert.match(okRes.content[0].text, /E2E_RESULT_MARKER_39/);
+
+    // 2. Succeeded write with recognizable argument marker
+    const writeRes = await client.callTool({
+      name: 'write_file',
+      arguments: { device_id: dev.id, path: join(ws, 'secret-write.txt'), content: 'E2E_ARG_MARKER_39', mode: 'rewrite' }
+    });
+    assert.equal(writeRes.isError, undefined);
+
+    // 3. Failed call with recognizable path/error marker
+    const failRes = await client.callTool({
+      name: 'read_file',
+      arguments: { device_id: dev.id, path: join(ws, 'E2E_FAIL_MARKER_39.txt') }
+    });
+    assert.equal(failRes.isError, true);
+
+    // 4. Succeeded command execution with recognizable command marker
+    const cmdRes = await client.callTool({
+      name: 'start_process',
+      arguments: { device_id: dev.id, command: `${JSON.stringify(process.execPath)} -e "console.log('E2E_CMD_MARKER_39')"`, timeout_ms: 8000 }
+    });
+    assert.equal(cmdRes.isError, undefined);
+
+    // 5. Simulate transient disconnect and wait for reconnect
+    failNextSync = true;
+    await until(() => failedOnce);
+    await until(async () => {
+      const files = await readdir(join(stateDir, 'logs')).catch(() => []);
+      if (!files.length) return false;
+      const text = await readFile(join(stateDir, 'logs', files.at(-1)), 'utf8');
+      return text.includes('Reconnected to Gateway');
+    });
+
+    const logFiles = (await readdir(join(stateDir, 'logs'))).filter(name => /^\d{8}-\d{4}\.log$/.test(name));
+    assert.ok(logFiles.length >= 1);
+    const logContent = (await Promise.all(logFiles.map(f => readFile(join(stateDir, 'logs', f), 'utf8')))).join('\n');
+
+    for (const marker of ['E2E_RESULT_MARKER_39', 'E2E_ARG_MARKER_39', 'E2E_FAIL_MARKER_39', 'E2E_CMD_MARKER_39', 'secret-write.txt']) {
+      assert.equal(logContent.includes(marker), false, `Default Agent log file must omit payload marker ${marker}`);
+    }
+    assert.match(logContent, /metadata-only \(previews off\)/);
+    assert.match(logContent, /taskId=[\da-f-]{36} tool=read_file status=succeeded/);
+    assert.match(logContent, /taskId=[\da-f-]{36} tool=write_file status=succeeded/);
+    assert.match(logContent, /taskId=[\da-f-]{36} tool=read_file status=failed/);
+    assert.match(logContent, /taskId=[\da-f-]{36} tool=start_process status=succeeded/);
+    assert.match(logContent, /Reconnected to Gateway/);
+  } finally {
+    await client?.close();
+    await stop(agent);
+    await stop(gateway);
+    proxy.closeAllConnections();
+    proxy.close();
+    await rm(temp, { recursive: true, force: true });
+  }
+});

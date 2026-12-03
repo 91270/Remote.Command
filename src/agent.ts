@@ -180,6 +180,7 @@ type RunOptions = {
   verbose: boolean;
   serviceMode: boolean;
   logToFile: boolean;
+  logTaskPreviews: boolean;
   noSleepActive: boolean;
   sessionSource: 'persisted' | 'paired' | 'temporary';
   allowAutoRepair?: boolean;
@@ -189,7 +190,13 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
   if (process.platform !== 'darwin' && process.platform !== 'win32' && process.platform !== 'linux') throw new Error('Unsupported platform.');
   if (auth.origin !== cfg.origin) throw new Error('The pairing is bound to another Gateway.');
   const logDir = opts.logToFile ? join(cfg.stateDir, 'logs') : undefined;
-  const ui = createAgentUi({ verbose: opts.verbose, debug: opts.debug, serviceMode: opts.serviceMode, logDir });
+  const ui = createAgentUi({
+    verbose: opts.verbose,
+    debug: opts.debug,
+    serviceMode: opts.serviceMode,
+    logDir,
+    logTaskPreviews: opts.logTaskPreviews
+  });
   ui.banner();
   ui.debug(`Verbose mode: ${opts.verbose}, Debug mode: ${opts.debug}`);
   if (opts.noSleepActive) ui.info('☕ No sleep mode enabled (macOS caffeinate)');
@@ -370,7 +377,8 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
       const onAbort = () => rl.close();
       promptAbort.signal.addEventListener('abort', onAbort, { once: true });
       try {
-        ui.approvalPromptHeader(summarizeJob(job));
+        const approvalToolName = job.op === 'dc_call' ? String(job.args.tool ?? 'dc_call') : job.op;
+        ui.approvalPromptHeader(summarizeJob(job), job.id, approvalToolName);
         const answer = (await rl.question('Approve this operation? Type y to approve / n to deny [y/N]: ', { signal: promptAbort.signal })).trim().toLowerCase();
         const decision = answer === 'y' || answer === 'yes' ? 'approve' : 'deny';
         await writeFile(decisionFile, JSON.stringify({ decision, digest: hash(request) }), { flag: 'wx', mode: 0o600 }).catch(err => {
@@ -699,6 +707,7 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
                 approvalMode,
                 version: projectVersion,
                 logDir,
+                logTaskPreviews: opts.logTaskPreviews,
                 coreToolsCount: dcCatalog?.tools.length
               });
             } else if (offlineSince > 0) {
@@ -763,7 +772,9 @@ connect pairs in a browser when no local identity exists and then starts the Age
   --no-persist-session    Pair for this run without saving credentials.
   --disable-no-sleep      Disable macOS keep-awake.
   -v, --verbose           Show expanded tool arguments and output previews.
-  --log-file              Write plain-text rotating logs under <stateDir>/logs.
+  --log-file              Write operational metadata logs under <stateDir>/logs (no task payloads by default).
+  --log-task-previews     Opt in to saving redacted tool argument/output previews in persistent logs.
+  --no-log-task-previews  Disable saving task previews in persistent logs (overrides agent.json).
   --debug                 Show executor recovery details.`;
 class EnrollmentEnded extends Error {
   readonly revokedOnStartup: boolean;
@@ -808,16 +819,22 @@ export async function runAgentCli(argv: string[]) {
       const verbose = args.includes('--verbose') || args.includes('-v');
       const serviceMode = args.includes('--service');
       const logToFile = cfg.logToFile || args.includes('--log-file');
+      if (args.includes('--log-task-previews') && args.includes('--no-log-task-previews')) {
+        throw new Error('Cannot combine --log-task-previews and --no-log-task-previews.');
+      }
+      const logTaskPreviews = args.includes('--no-log-task-previews')
+        ? false
+        : (args.includes('--log-task-previews') || cfg.logTaskPreviews);
       const allowAutoRepair = cmd === 'connect' && !serviceMode && !temporary && sessionSource === 'persisted';
       try {
-        await run(cfg, auth, { debug, verbose, serviceMode, logToFile, noSleepActive: awake.active, sessionSource, allowAutoRepair });
+        await run(cfg, auth, { debug, verbose, serviceMode, logToFile, logTaskPreviews, noSleepActive: awake.active, sessionSource, allowAutoRepair });
       } catch (error) {
         if (error instanceof EnrollmentEnded && error.revokedOnStartup && allowAutoRepair) {
           await withIdentityLock(cfg, () => unlink(identityFile(cfg)).catch((err: NodeJS.ErrnoException) => {
             if (err.code !== 'ENOENT') throw err;
           }));
           auth = await deviceLogin(cfg, !args.includes('--no-browser'));
-          await run(cfg, auth, { debug, verbose, serviceMode, logToFile, noSleepActive: awake.active, sessionSource: 'paired', allowAutoRepair: false });
+          await run(cfg, auth, { debug, verbose, serviceMode, logToFile, logTaskPreviews, noSleepActive: awake.active, sessionSource: 'paired', allowAutoRepair: false });
         } else if (!serviceMode || !(error instanceof EnrollmentEnded)) {
           throw error;
         } else {

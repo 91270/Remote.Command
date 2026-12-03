@@ -236,6 +236,13 @@ node "$rcm_client/dist/remote-cli.js" service install "$HOME/.remote-command/age
 - **平滑升级**：将新版 `.tgz` 解包到新目录并 `npm ci` 后，先 `remove` 旧服务，再用新目录 CLI 指向原配置文件执行 `service install`（旧目录可保留作回退）。
 - **安全与运行说明**：后台服务的身份、日志与敏感操作审批均归属当前操作系统用户，并遵循系统睡眠设置；退出配对或撤销设备后后台 Agent 会自动停止。
 
+### 本机日志、预览开关与清理
+
+- **默认只记录运行信息**：交互式前台终端会显示脱敏后的参数与输出预览；但启用 `--log-file`（或配置 `"logToFile": true`）写入磁盘日志，以及使用 `--service` 后台常驻运行（输出可能进入系统日志如 `systemd` journal）时，**默认仅保存时间戳、`taskId`、工具名、终态状态、耗时及断线重连等排障元数据**，不将命令正文、参数或执行结果写入持久日志，避免本机日志保留时间长于 Gateway 的 30 分钟正文清理周期。
+- **显式开启与关闭预览落盘**：确需在持久日志中保存脱敏任务预览时，可在启动命令附加 `--log-task-previews`，或在 `agent.json` 中设置 `"logTaskPreviews": true`；要恢复默认不记正文，去掉该配置项、设为 `false`，或直接附加 `--no-log-task-previews`（命令行优先覆盖配置）。
+- **日志位置与轮转**：开启 `--log-file` 时，轮转日志保存在配置 `stateDir` 下的 `logs/YYYYMMDD-HHmm.log`（默认 `~/.remote-command/device/logs/`），权限 `0600`，单文件上限 10 MiB、最多保留 5 个分片。
+- **手动清理**：如需立即清空历史文件日志，停止 Agent 后删除 `<stateDir>/logs/*.log` 即可（仅包含事件与指标的 `client-events.jsonl` 同样不含任务正文，位于 `<stateDir>/`）。
+
 ---
 
 ## 6. 在线备份与恢复演练

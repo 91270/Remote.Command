@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { formatServiceCommands, isStableServiceCliPath, serviceDefinition, serviceMetadata } from '../dist/agent-service.js';
+import { loadConfig } from '../dist/agent-config.js';
 import { configureAgent, runRemoteCommand } from '../dist/remote-cli.js';
 import { approvalModes, needsLocalApproval } from '../dist/protocol.js';
 
@@ -176,7 +177,8 @@ test('remote CLI --install-service validates conflicting flags, rejects _npx, an
         pendingResults: join(fakeStateDir, 'pending-results'),
         allowInsecureLoopback: false,
         noSleep: true,
-        logToFile: false
+        logToFile: false,
+        logTaskPreviews: false
       }),
       runAgent: async (argv) => { calls.push(['agent', ...argv]); },
       runService: async (argv) => { calls.push(['service', ...argv]); }
@@ -207,7 +209,8 @@ test('remote CLI --install-service validates conflicting flags, rejects _npx, an
         pendingResults: join(fakeStateDir, 'pending-results'),
         allowInsecureLoopback: false,
         noSleep: true,
-        logToFile: false
+        logToFile: false,
+        logTaskPreviews: false
       }),
       runAgent: async (argv) => { pairedCalls.push(['agent', ...argv]); },
       runService: async (argv) => { pairedCalls.push(['service', ...argv]); }
@@ -215,6 +218,46 @@ test('remote CLI --install-service validates conflicting flags, rejects _npx, an
     assert.deepEqual(pairedCalls, [
       ['service', 'install', fakeCfgPath]
     ]);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('remote CLI defaults logTaskPreviews to false, forwards opt-in/opt-out flags, and rejects conflicts', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rcm-cli-log-flags-'));
+  try {
+    const configPath = join(home, '.remote-command', 'agent.json');
+    const ws = join(home, 'ws');
+    const stateDir = join(home, 'state');
+    mkdirSync(join(home, '.remote-command'), { recursive: true, mode: 0o700 });
+    mkdirSync(ws, { recursive: true });
+    mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+    writeFileSync(configPath, JSON.stringify({ gateway: 'https://mcp.example.com', workspace: ws, stateDir }));
+
+    const parsed = await loadConfig(configPath);
+    assert.equal(parsed.logTaskPreviews, false);
+    assert.equal(parsed.logToFile, false);
+
+    const forwarded = [];
+    await runRemoteCommand(['--log-file', '--log-task-previews'], {
+      homeDir: home,
+      exists: async () => true,
+      runAgent: async (argv) => { forwarded.push(argv); }
+    });
+    await runRemoteCommand(['--log-file', '--no-log-task-previews'], {
+      homeDir: home,
+      exists: async () => true,
+      runAgent: async (argv) => { forwarded.push(argv); }
+    });
+    assert.deepEqual(forwarded, [
+      ['connect', configPath, '--log-file', '--log-task-previews'],
+      ['connect', configPath, '--log-file', '--no-log-task-previews']
+    ]);
+
+    await assert.rejects(
+      () => runRemoteCommand(['--log-task-previews', '--no-log-task-previews'], { homeDir: home, exists: async () => true }),
+      /Cannot combine --log-task-previews and --no-log-task-previews/
+    );
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

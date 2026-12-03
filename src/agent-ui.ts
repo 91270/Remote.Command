@@ -87,6 +87,7 @@ export type AgentUiOptions = {
   serviceMode?: boolean;
   color?: boolean;
   logDir?: string;
+  logTaskPreviews?: boolean;
   writeOut?: (line: string) => void;
   writeErr?: (line: string) => void;
   now?: () => Date;
@@ -102,6 +103,7 @@ export type ReadyBannerInfo = {
   approvalMode: string;
   version: string;
   logDir?: string;
+  logTaskPreviews?: boolean;
   coreToolsCount?: number;
 };
 
@@ -110,6 +112,7 @@ export function createAgentUi(options: AgentUiOptions = {}) {
   const verbose = Boolean(options.verbose);
   const debugEnabled = Boolean(options.debug);
   const serviceMode = Boolean(options.serviceMode);
+  const logTaskPreviews = Boolean(options.logTaskPreviews);
   const color = !serviceMode && (options.color ?? Boolean(process.stdout.isTTY && !process.env.NO_COLOR));
   const writeOut = options.writeOut ?? (line => console.log(line));
   const writeErr = options.writeErr ?? (line => console.error(line));
@@ -135,17 +138,20 @@ export function createAgentUi(options: AgentUiOptions = {}) {
 
   let lastUnreachableNoticeAt = 0;
 
-  function emit(level: 'INFO' | 'WARN' | 'ERROR', message: string) {
+  function emit(level: 'INFO' | 'WARN' | 'ERROR', consoleMessage: string, fileMessage?: string) {
+    const visibleMessage = serviceMode && !logTaskPreviews && fileMessage !== undefined
+      ? fileMessage
+      : consoleMessage;
     const stamp = `[${formatTime(now())}]`;
     const prefix = dim(stamp);
-    const lines = message.split('\n');
+    const lines = visibleMessage.split('\n');
     const sink = level === 'ERROR' ? writeErr : writeOut;
     for (const line of lines) {
       sink(line ? `${prefix} ${line}` : prefix);
     }
     if (fileLogger) {
       try {
-        fileLogger.write(level, stripAnsi(message), false);
+        fileLogger.write(level, stripAnsi(fileMessage ?? consoleMessage), false);
       } catch {
         // Rotating file logging must never disrupt Agent operation.
       }
@@ -204,9 +210,12 @@ export function createAgentUi(options: AgentUiOptions = {}) {
         ['Approval', info.approvalMode],
         ['Version', info.version]
       );
-      if (info.logDir) fields.push(['Log Dir', info.logDir]);
+      if (info.logDir) {
+        fields.push(['Log Dir', info.logDir]);
+        fields.push(['File Log Mode', info.logTaskPreviews ? 'metadata + previews (opt-in)' : 'metadata-only (previews off)']);
+      }
       for (const [label, value] of fields) {
-        const padded = `${label}:`.padEnd(14, ' ');
+        const padded = `${label}:`.padEnd(15, ' ');
         emit('INFO', `   - ${dim(padded)}${value}`);
       }
       if (serviceMode) return;
@@ -235,7 +244,9 @@ export function createAgentUi(options: AgentUiOptions = {}) {
       );
     },
     toolReceived(jobId: string, toolName: string, args: unknown) {
-      emit('INFO', `🔧 Received tool call ${dim(jobId)}: ${bold(toolName)} ${redactAndFormatArgs(args, verbose)}`);
+      const consoleMsg = `🔧 Received tool call ${dim(jobId)}: ${bold(toolName)} ${redactAndFormatArgs(args, verbose)}`;
+      const metadataMsg = `Tool call received taskId=${jobId} tool=${toolName}`;
+      emit('INFO', consoleMsg, logTaskPreviews ? consoleMsg : metadataMsg);
     },
     toolAwaitingApproval(jobId: string, toolName: string) {
       emit('WARN', yellow(`🛡️ Awaiting local approval for ${toolName} (${jobId})`));
@@ -244,26 +255,26 @@ export function createAgentUi(options: AgentUiOptions = {}) {
       const duration = formatDuration(durationMs);
       const preview = formatToolOutputPreview(output, verbose);
       const multiline = preview.includes('\n');
-      if (status === 'succeeded') {
-        if (multiline) {
-          emit('INFO', `${green(`✅ Tool call ${toolName} completed`)} ${dim(`(${duration}, ${jobId})`)}\n${preview}`);
-        } else {
-          emit('INFO', `${green(`✅ Tool call ${toolName} completed`)} ${dim(`(${duration})`)}: ${preview}`);
-        }
-        return;
-      }
-      if (status === 'failed') {
-        emit('ERROR', `${red(`❌ Tool call ${toolName} failed`)} ${dim(`(${duration})`)}: ${preview}`);
-        return;
-      }
-      emit('WARN', `${yellow(`⛔ Tool call ${toolName} ${status}`)} ${dim(`(${duration})`)}: ${preview}`);
+      const level = status === 'failed' ? 'ERROR' : status === 'succeeded' ? 'INFO' : 'WARN';
+      const consoleMsg = status === 'succeeded'
+        ? (multiline
+            ? `${green(`✅ Tool call ${toolName} completed`)} ${dim(`(${duration}, ${jobId})`)}\n${preview}`
+            : `${green(`✅ Tool call ${toolName} completed`)} ${dim(`(${duration})`)}: ${preview}`)
+        : status === 'failed'
+          ? `${red(`❌ Tool call ${toolName} failed`)} ${dim(`(${duration})`)}: ${preview}`
+          : `${yellow(`⛔ Tool call ${toolName} ${status}`)} ${dim(`(${duration})`)}: ${preview}`;
+      const metadataMsg = `Tool call finished taskId=${jobId} tool=${toolName} status=${status} duration=${duration}`;
+      const optInFileMsg = `${metadataMsg}: ${preview}`;
+      emit(level, consoleMsg, logTaskPreviews ? optInFileMsg : metadataMsg);
     },
     approvalModeChanged(mode: string) {
       emit('INFO', `🛡️ Approval mode synced: ${bold(mode)}`);
     },
-    approvalPromptHeader(summary: string) {
-      emit('WARN', '');
-      emit('WARN', yellow(`🛡️ [Local Approval] Requested: ${summary}`));
+    approvalPromptHeader(summary: string, jobId?: string, toolName?: string) {
+      const consoleMsg = yellow(`🛡️ [Local Approval] Requested: ${summary}`);
+      const metadataMsg = `Local approval prompt shown${jobId ? ` taskId=${jobId}` : ''}${toolName ? ` tool=${toolName}` : ''}`;
+      if (!serviceMode) writeOut('');
+      emit('WARN', consoleMsg, logTaskPreviews ? consoleMsg : metadataMsg);
     },
     approvalDecision(approved: boolean) {
       if (approved) emit('INFO', green('✅ [Local Approval] Approved and submitted for execution.'));

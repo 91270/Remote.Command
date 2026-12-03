@@ -12,6 +12,7 @@ const config = z.strictObject({
   allowInsecureLoopback: z.boolean().default(false), capabilities: z.array(z.enum(capabilities)).min(1).max(3).optional(),
   noSleep: z.boolean().default(true),
   logToFile: z.boolean().default(false),
+  logTaskPreviews: z.boolean().default(false),
   chromePath: z.string().refine(isAbsolute).optional(),
   ripgrep: z.string().refine(isAbsolute).optional()
 });

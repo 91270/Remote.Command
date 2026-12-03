@@ -25,7 +25,9 @@ const help = `Usage: remote-command remote [options]
   --no-persist-session  Pair for this run without saving credentials.
   --disable-no-sleep    Disable macOS keep-awake mode.
   -v, --verbose         Show expanded tool arguments and output previews.
-  --log-file            Write plain-text rotating logs under <stateDir>/logs.
+  --log-file            Write operational metadata logs under <stateDir>/logs (no task payloads by default).
+  --log-task-previews   Opt in to saving redacted tool previews in persistent logs.
+  --no-log-task-previews Disable saving task previews in persistent logs.
   --debug               Print executor recovery details.
   --no-browser          Print the pairing URL without opening a browser.
   --gateway URL         Preset the self-hosted Gateway HTTPS URL on first run.
@@ -45,6 +47,8 @@ const options = {
   'disable-no-sleep': { type: 'boolean' },
   verbose: { type: 'boolean', short: 'v' },
   'log-file': { type: 'boolean' },
+  'log-task-previews': { type: 'boolean' },
+  'no-log-task-previews': { type: 'boolean' },
   debug: { type: 'boolean' },
   'no-browser': { type: 'boolean' },
   gateway: { type: 'string' },
@@ -129,6 +133,9 @@ export async function runRemoteCommand(args: string[], deps: RemoteCliDeps = {})
   if (values.help) { console.log(help); return; }
 
   const installService = Boolean(values['install-service']);
+  if (values['log-task-previews'] && values['no-log-task-previews']) {
+    throw new Error('Cannot combine --log-task-previews and --no-log-task-previews.');
+  }
   const maintenance = values.logout ? 'logout' : values.report ? 'report' : 'connect';
   if (installService && values['no-persist-session']) {
     throw new Error('--install-service cannot be combined with --no-persist-session.');
@@ -179,7 +186,7 @@ export async function runRemoteCommand(args: string[], deps: RemoteCliDeps = {})
     return;
   }
 
-  const flags = ['no-persist-session', 'disable-no-sleep', 'verbose', 'log-file', 'debug', 'no-browser'] as const;
+  const flags = ['no-persist-session', 'disable-no-sleep', 'verbose', 'log-file', 'log-task-previews', 'no-log-task-previews', 'debug', 'no-browser'] as const;
   await (deps.runAgent ?? runAgentCli)([maintenance, file, ...flags.filter(flag => values[flag]).map(flag => '--' + flag)]);
 }
 
