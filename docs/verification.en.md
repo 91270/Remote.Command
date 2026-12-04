@@ -39,8 +39,21 @@ docker compose -p rcm-verify down
 | Check | Result |
 | --- | --- |
 | **Release bundle & deploy self-check (#34)** | `scripts/package-release.mjs` and `scripts/verify-deploy.mjs` verified by automated tests; `compose.yaml` default `0.0.0.0:8787` binding (optional `GATEWAY_BIND_IP=127.0.0.1`) and `ADMIN_GOOGLE_EMAILS` / `GATEWAY_DATA_DIR` wiring verified. |
+| **Multi-tenant hardening (#42)** | SQLite WAL pragmas, hot query indexes, lightweight `recentTaskSummaries` (skipping large payloads), and instant wakeups during `awaiting_approval` verified across `store`, `sync-hub`, and `e2e` suites. |
+| **Edit-safe console & remote approvals (#37 / #33)** | Modular dashboard UI, poll-safe form editing, live task detail sync, 3-tier remote approval modes (`full`/`smart`/`ask`), 1-click `/manage?approve=<taskId>` links, and headless Chrome CDP tests all pass. |
 | **Disconnect result recovery & outcome (#38)** | `<stateDir>/pending-results` persistence, reconnect replay deduplication, and `describeTaskOutcome` (executed / not executed / uncertain reasons) verified across `store`, `dashboard`, and `e2e` suites. |
 | **Persistent log redaction boundary (#39)** | Persistent file logs and background service mode omit task arguments and outputs by default; `--log-task-previews` / `--no-log-task-previews` and `logTaskPreviews` verified by `agent-ui`, `service`, and `e2e` suites. |
-| **Multi-tenancy, long polling & isolation** | Google OIDC login, `invite_only` / `open` / `closed` registration, Free/Pro quotas & redeem codes, 25s HTTP Long Polling, and non-root Agent Docker isolation template merged on `dev` with passing test suites. |
-| **macOS regression suite** | 18 test suites (79 cases) in `test/*.test.mjs` pass on macOS (Node.js 24+); `dc-core.test.mjs` requires `rg` in `PATH`. |
-| **External environments pending** | Live ChatGPT Web installation, production public-domain TLS, and full Windows bare-metal end-to-end verification remain environment-specific checks. |
+| **Install retry & upgrade rollback (#35)** | Staged installation, `.install-complete`, fixed launchers (`~/.remote-command/bin/remote-command` and `remote-command.cmd`), `remote-command status`, and automatic rollback verified in `install-recovery` and `agent-upgrade` tests. |
+| **Exact device tracking & first-call guide (#36)** | Pre-assigned `deviceId`, Device A/B isolation, skippable live onboarding verification card, and browser-reload persistence verified by `store`, `dashboard`, and headless Chrome CDP tests. |
+| **`dev` / Release CI & bundle E2E (#40)** | `.github/workflows/ci.yml` runs fast regression checks on `dev`, path-triggered `RCM_TEST_TLS=1 RCM_TEST_TTY=1` and 3-OS installer checks (Ubuntu / macOS / Windows), plus `scripts/verify-release-bundle.mjs` inside `compose` to extract `.tgz`, pair a packaged Agent over TLS, authorize via OAuth DCR/PKCE, and complete a read-only `read_file` call. |
+
+### Independent Real ChatGPT Login & Read-Only Call Acceptance Record
+
+> **Note**: The automated `CI & Release` pipeline validates protocol and packaged release artifacts using mock OIDC and standard MCP HTTP clients in isolated environments. The table below is reserved for recording **independent live acceptance tests with a real public HTTPS domain and a real ChatGPT Web account** prior to merging `dev` into `main` for release.
+
+| Acceptance Item | Scope & Criteria | Status | Date / Operator | Evidence / Notes |
+| --- | --- | --- | --- | --- |
+| Public HTTPS Gateway TLS | Production domain serves valid CA-signed TLS; `/readyz` and `/.well-known/oauth-*` return HTTP 200 | Pending live check | — | Re-run `scripts/verify-deploy.mjs` after deploying to public domain |
+| Real ChatGPT OAuth DCR Sign-In | Add Remote MCP URL in ChatGPT settings and complete DCR + Google OAuth callback | Pending live check | — | Confirm active client session appears under Console Settings → Authorized OAuth Clients |
+| Isolated New Device B Pairing & Online (#36) | Add Device B while Device A is already online; verify wizard & onboarding card track only B accurately across page reloads | Pending live check | — | Confirm no premature completion while A reconnects/calls |
+| First ChatGPT Read-Only Call & Approval (#33 / #36) | ChatGPT executes `list_devices` and `read_file` read-only against workspace while write/exec stay gated | Pending live check | — | Confirm onboarding Step 3 transitions to Succeeded with tool name recorded |

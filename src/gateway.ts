@@ -152,6 +152,7 @@ const store = new Store(stateFile, {
   hooks: {
     isDeviceConnected: (deviceId, boot) => syncHub.hasActiveWaiter(deviceId, boot),
     onDeviceWake: deviceId => { syncHub.wakeDevice(deviceId, 'event'); },
+    onDeviceOffline: deviceId => { syncHub.wakeDevice(deviceId, 'offline'); },
     onTaskEvent: taskId => { syncHub.notifyTask(taskId); }
   },
   limits: {
@@ -520,7 +521,7 @@ const server = createServer({ requestTimeout: 65000, headersTimeout: 10000 }, as
       try {
         const reason = await syncHub.waitForDevice(dev.id, p.boot, true, effectiveWaitMs, waitAbort.signal);
         if (res.writableEnded || res.destroyed || waitAbort.signal.aborted) return;
-        if (reason === 'shutdown' || draining) return json(res, 200, initialReply);
+        if (reason === 'shutdown' || reason === 'offline' || draining) return json(res, 200, initialReply);
         if (reason === 'superseded') {
           return json(res, 200, {
             jobs: [],

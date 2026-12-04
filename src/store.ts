@@ -245,6 +245,7 @@ export type RegistrationMode = 'invite_only' | 'open' | 'closed';
 export type StoreHooks = {
   isDeviceConnected?: (deviceId: string, boot?: string | null) => boolean;
   onDeviceWake?: (deviceId: string) => void;
+  onDeviceOffline?: (deviceId: string) => void;
   onTaskEvent?: (taskId: string) => void;
 };
 export type StoreLimits = {
@@ -1767,7 +1768,7 @@ export class Store {
       return true;
     });
     if (didMarkOffline) {
-      this.hooks.onDeviceWake?.(id);
+      (this.hooks.onDeviceOffline ?? this.hooks.onDeviceWake)?.(id);
       this.emitTaskEvents(taskEvents);
       this.wakeQueuedDevicesForUsers(freedUsers, id);
     }

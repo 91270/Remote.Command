@@ -1,4 +1,4 @@
-export type WakeReason = 'event' | 'timeout' | 'aborted' | 'superseded' | 'shutdown';
+export type WakeReason = 'event' | 'timeout' | 'aborted' | 'superseded' | 'shutdown' | 'offline';
 
 type DeviceWaiter = {
   id: number;

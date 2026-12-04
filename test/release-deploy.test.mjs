@@ -10,6 +10,7 @@ import { createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseEnvFile, verifyDeploy, DeployCheckError } from '../scripts/verify-deploy.mjs';
+import { verifyReleaseBundle } from '../scripts/verify-release-bundle.mjs';
 
 const root = resolve('.');
 
@@ -154,15 +155,19 @@ test('release bundle includes env template, bilingual production guides, verify 
   try {
     execFileSync('tar', ['-xzf', join(root, 'releases', `${stem}-deploy.tar.gz`), '-C', extracted, '--strip-components=1'], { stdio: 'pipe' });
 
-    const [compose, envTemplate, nginxConf, prodZh, prodEn, verifyScript, backupScript] = await Promise.all([
+    const [compose, envTemplate, nginxConf, prodZh, prodEn, verifyZh, verifyEn, verifyScript, backupScript] = await Promise.all([
       readFile(join(extracted, 'compose.yaml'), 'utf8'),
       readFile(join(extracted, 'deploy/production.env.example'), 'utf8'),
       readFile(join(extracted, 'deploy/nginx/remote-command.conf'), 'utf8'),
       readFile(join(extracted, 'docs/production.md'), 'utf8'),
       readFile(join(extracted, 'docs/production.en.md'), 'utf8'),
+      readFile(join(extracted, 'docs/verification.md'), 'utf8'),
+      readFile(join(extracted, 'docs/verification.en.md'), 'utf8'),
       readFile(join(extracted, 'scripts/verify-deploy.mjs'), 'utf8'),
       readFile(join(extracted, 'scripts/backup.mjs'), 'utf8')
     ]);
+    assert.equal(verifyZh.startsWith('[中文](verification.md) · [English](verification.en.md)\n'), true);
+    assert.equal(verifyEn.startsWith('[中文](verification.md) · [English](verification.en.md)\n'), true);
 
     assert.doesNotMatch(compose, /remote\.mcp\.592\.la/);
     assert.match(compose, /ADMIN_GOOGLE_EMAILS:\s*\$\{ADMIN_GOOGLE_EMAILS:-\}/);
@@ -444,6 +449,104 @@ test('verifyDeploy exercises HTTPS proxy, OAuth discovery, ADMIN_GOOGLE_EMAILS l
       () => verifyDeploy({ ...baseVerifyOpts, mockOidcUrl: undefined }),
       err => err instanceof DeployCheckError && err.step === 'login-callback'
     );
+  } finally {
+    if (proxyServer) await new Promise(r => proxyServer.close(r));
+    await stopProc(gwProc);
+    await mockOidc.close();
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('verifyReleaseBundle extracts packaged .tgz, pairs packaged Agent over TLS, authorizes OAuth DCR, and completes read-only read_file (#40)', { timeout: 45000 }, async () => {
+  const manifest = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
+  const temp = await mkdtemp(join(tmpdir(), 'rcm-verify-bundle-e2e-'));
+  const mockOidc = startMockOidc();
+  const mockOrigin = await mockOidc.listen();
+  const gwPort = await freePort();
+  const httpsPort = await freePort();
+  let gwProc;
+  let proxyServer;
+
+  try {
+    if (process.env.npm_execpath) {
+      execFileSync(process.execPath, [join(root, 'scripts/package-client.mjs'), temp], { cwd: root, stdio: 'pipe' });
+    } else {
+      execFileSync('npm', ['exec', '--', process.execPath, join(root, 'scripts/package-client.mjs'), temp], {
+        cwd: root,
+        stdio: 'pipe',
+        shell: process.platform === 'win32'
+      });
+    }
+    const tgzPath = join(temp, `${manifest.name}-${manifest.version}.tgz`);
+
+    const keyPath = join(temp, 'key.pem');
+    const certPath = join(temp, 'cert.pem');
+    execFileSync('openssl', [
+      'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+      '-subj', '/CN=mcp.example.com', '-addext', 'subjectAltName=DNS:mcp.example.com,IP:127.0.0.1',
+      '-keyout', keyPath, '-out', certPath
+    ], { stdio: 'pipe' });
+    const [keyPem, certPem] = await Promise.all([readFile(keyPath, 'utf8'), readFile(certPath, 'utf8')]);
+
+    const publicOrigin = `https://127.0.0.1:${httpsPort}`;
+    gwProc = spawn(process.execPath, ['dist/gateway.js'], {
+      cwd: root,
+      env: {
+        ...process.env,
+        STATE_DB: join(temp, 'gateway.sqlite'),
+        PUBLIC_ORIGIN: publicOrigin,
+        BIND_HOST: '127.0.0.1',
+        PORT: String(gwPort),
+        GOOGLE_CLIENT_ID: 'bundle-google-cid',
+        GOOGLE_CLIENT_SECRET: 'bundle-google-secret',
+        ADMIN_GOOGLE_EMAILS: 'admin@example.com',
+        TRUST_PROXY: '1',
+        GOOGLE_OIDC_DISCOVERY_URL: `${mockOrigin}/.well-known/openid-configuration`
+      },
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+    let gwOut = '';
+    gwProc.stdout.setEncoding('utf8').on('data', d => { gwOut += d; });
+    gwProc.stderr.setEncoding('utf8').on('data', d => { gwOut += d; });
+    const ready = await waitUntil(async () => gwProc.exitCode !== null ? 'exited' : (await fetch(`http://127.0.0.1:${gwPort}/readyz`)).ok);
+    assert.equal(ready, true, gwOut);
+
+    proxyServer = https.createServer({ key: keyPem, cert: certPem }, (req, res) => {
+      const upstream = http.request({
+        hostname: '127.0.0.1',
+        port: gwPort,
+        path: req.url,
+        method: req.method,
+        headers: {
+          ...req.headers,
+          'x-forwarded-proto': 'https',
+          'x-forwarded-for': '127.0.0.1'
+        }
+      }, upRes => {
+        res.writeHead(upRes.statusCode ?? 502, upRes.headers);
+        upRes.pipe(res);
+      });
+      upstream.on('error', err => {
+        res.writeHead(502).end(String(err));
+      });
+      req.pipe(upstream);
+    });
+    proxyServer.listen(httpsPort, '127.0.0.1');
+    await once(proxyServer, 'listening');
+
+    const result = await verifyReleaseBundle({
+      tgz: tgzPath,
+      origin: publicOrigin,
+      agentGateway: publicOrigin,
+      cacert: certPath,
+      mockOidcUrl: mockOrigin,
+      reuseNodeModules: join(root, 'node_modules'),
+      log: () => {}
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.version, manifest.version);
+    assert.match(result.deviceId, /^[0-9a-f-]{36}$/);
+    assert.equal(result.tool, 'read_file');
   } finally {
     if (proxyServer) await new Promise(r => proxyServer.close(r));
     await stopProc(gwProc);

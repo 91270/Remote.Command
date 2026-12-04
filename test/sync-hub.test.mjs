@@ -34,6 +34,13 @@ test('SyncHub wakes device waiters on events, supersedes older waiters, and hand
   // Timeout works cleanly for short waitMs
   assert.equal(await hub.waitForDevice('dev-timeout', 'boot-t', true, 25), 'timeout');
 
+  // wakeDevice(id, 'offline') wakes waiter with 'offline' and clears active waiter state
+  const offlineWaiter = hub.waitForDevice('dev-offline', 'boot-o', true, 5000);
+  assert.equal(hub.hasActiveWaiter('dev-offline', 'boot-o'), true);
+  assert.equal(hub.wakeDevice('dev-offline', 'offline'), true);
+  assert.equal(await offlineWaiter, 'offline');
+  assert.equal(hub.hasActiveWaiter('dev-offline', 'boot-o'), false);
+
   // shutdown wakes remaining waiters immediately
   assert.equal(hub.wakeAll('shutdown'), 1);
   assert.equal(await newWaiter, 'shutdown');
