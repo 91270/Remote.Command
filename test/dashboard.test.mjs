@@ -1194,6 +1194,9 @@ test('dashboard tasks API and web assets distinguish known, recovered, and uncer
     const combinedTaskUiJs = dashJs + '\n' + tasksJs;
     assert.match(indexHtml, /id="task-outcome-notice"/);
     assert.match(indexHtml, /id="refresh-task-detail"/);
+    assert.match(indexHtml, /id="remote-approval-dialog"/);
+    assert.match(indexHtml, /id="verify-workspace"/);
+    assert.match(indexHtml, /三种审批模式和本机确认分别是什么机制/);
     assert.match(combinedTaskUiJs, /renderTaskStatusCell/);
     assert.match(combinedTaskUiJs, /结果未确认/);
     assert.match(combinedTaskUiJs, /结果无法确认/);
@@ -1268,6 +1271,125 @@ test('dashboard caches static assets with ETag/304/gzip and isolates per-tenant 
     assert.ok(Number(limited.headers.get('retry-after')) >= 1);
 
     assert.equal((await fetch(origin + '/manage/api/overview', { headers: { Cookie: `rcm_dashboard=${tok2}` } })).status, 200);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    store.db.close();
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('dashboard remote approval API, orthogonal mode switching, rule deletion, and /device/start workspace preview', async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'rcm-dash-remote-approval-'));
+  const store = new Store(join(temp, 'gateway.sqlite'));
+  const aliceRes = store.createGoogleUser({ sub: 'sub-ra-alice', email: 'ra-alice@example.com', displayName: 'Alice', avatarUrl: null, adminEmails: new Set() });
+  assert.equal(aliceRes.status, 'ok');
+  store.setRegistrationMode('open');
+  const bobRes = store.createGoogleUser({ sub: 'sub-ra-bob', email: 'ra-bob@example.com', displayName: 'Bob', avatarUrl: null, adminEmails: new Set() });
+  assert.equal(bobRes.status, 'ok');
+  const alice = aliceRes.user;
+  const bob = bobRes.user;
+
+  const aliceTok = secret(), aliceCsrf = secret();
+  const bobTok = secret(), bobCsrf = secret();
+  store.putAuth(aliceTok, 'dashboard', 3600_000, { csrf: aliceCsrf, userId: alice.id, username: alice.email, role: alice.role });
+  store.putAuth(bobTok, 'dashboard', 3600_000, { csrf: bobCsrf, userId: bob.id, username: bob.email, role: bob.role });
+
+  const { DeviceFlow } = await import('../dist/device-flow.js');
+  let serverOrigin = '';
+  const deviceFlow = new DeviceFlow(store, 'http://127.0.0.1');
+  let dash;
+  const server = createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url, serverOrigin);
+      if (await deviceFlow.route(req, res, url)) return;
+      if (!await dash.route(req, res, url)) res.writeHead(404).end();
+    } catch {
+      res.writeHead(500).end('Internal error');
+    }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  serverOrigin = 'http://127.0.0.1:' + server.address().port;
+  dash = new Dashboard(store, { origin: serverOrigin }, deviceFlow);
+
+  const asAlice = (path, body, extra = {}) => fetch(serverOrigin + '/manage' + path, {
+    ...(body !== undefined ? { method: 'POST', body: JSON.stringify(body) } : {}),
+    headers: {
+      ...(body !== undefined ? { Origin: serverOrigin, 'Content-Type': 'application/json', 'X-CSRF-Token': aliceCsrf } : {}),
+      Cookie: `rcm_dashboard=${aliceTok}`,
+      ...extra
+    }
+  });
+  const asBob = (path, body) => fetch(serverOrigin + '/manage' + path, {
+    ...(body !== undefined ? { method: 'POST', body: JSON.stringify(body) } : {}),
+    headers: {
+      ...(body !== undefined ? { Origin: serverOrigin, 'Content-Type': 'application/json', 'X-CSRF-Token': bobCsrf } : {}),
+      Cookie: `rcm_dashboard=${bobTok}`
+    }
+  });
+
+  try {
+    // 1. /device/start propagates workspace into /manage/api/device-preview
+    const started = await (await fetch(serverOrigin + '/device/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        client_id: 'remote-command-agent',
+        device_name: 'Workstation',
+        code_challenge: secret(),
+        code_challenge_method: 'S256',
+        workspace: '/Users/alice/Project'
+      })
+    })).json();
+    const previewRes = await asAlice('/api/device-preview', { user_code: started.user_code });
+    assert.equal(previewRes.status, 200);
+    assert.equal((await previewRes.json()).workspace, '/Users/alice/Project');
+
+    // 2. Switching remoteApprovalMode on a read-only device never expands capabilities
+    const roDev = store.pair(store.invite('RO Box', ['read'], alice.id, 'client', 'ask'), secret());
+    const boot = randomUUID();
+    store.sync(roDev.id, boot, 'linux', []);
+    const swRes = await asAlice(`/api/devices/${roDev.id}/remote-approval-mode`, { remoteApprovalMode: 'full' });
+    assert.equal(swRes.status, 200);
+    assert.equal(store.devices(alice.id).find(d => d.id === roDev.id)?.remoteApprovalMode, 'full');
+    assert.deepEqual(store.devices(alice.id).find(d => d.id === roDev.id)?.capabilities, ['read']);
+
+    // 3. Full device in smart mode creates awaiting remote approval task; enforces 401/403/404 and single-use remember flow
+    const dev = store.pair(store.invite('Smart Box', ['read', 'write', 'exec'], alice.id, 'client', 'smart'), secret());
+    store.sync(dev.id, randomUUID(), 'darwin', []);
+    const pendingTask = store.submit(dev.id, 'dc_call', { tool: 'write_file', arguments: { path: 'a.txt', content: 'hi' } }, alice.id);
+    assert.equal(pendingTask.status, 'awaiting_approval');
+    assert.equal(pendingTask.approvalSource, 'remote');
+    assert.ok(pendingTask.approvalDigest);
+    assert.equal(pendingTask.approvalRememberCandidate?.pattern, 'write_file');
+
+    // Auth / CSRF / tenant boundaries
+    assert.equal((await fetch(`${serverOrigin}/manage/api/tasks/${pendingTask.id}/approve`, {
+      method: 'POST', headers: { Origin: serverOrigin, 'Content-Type': 'application/json' }, body: '{}'
+    })).status, 401);
+    assert.equal((await asAlice(`/api/tasks/${pendingTask.id}/approve`, {}, { 'X-CSRF-Token': secret() })).status, 403);
+    assert.equal((await asBob(`/api/tasks/${pendingTask.id}/approve`, {})).status, 404);
+
+    // Approve + remember succeeds once and cannot be replayed
+    const approveRes = await asAlice(`/api/tasks/${pendingTask.id}/approve`, { digest: pendingTask.approvalDigest, remember: true });
+    assert.equal(approveRes.status, 200);
+    const approvedBody = await approveRes.json();
+    assert.equal(approvedBody.status, 'queued');
+    assert.equal((await asAlice(`/api/tasks/${pendingTask.id}/approve`, { digest: pendingTask.approvalDigest })).status, 409);
+
+    // Remembered rule is listed and can be deleted cleanly (and cross-tenant delete returns 404)
+    const rules = store.devices(alice.id).find(d => d.id === dev.id)?.approvalRules ?? [];
+    assert.equal(rules.length, 1);
+    assert.equal(rules[0].pattern, 'write_file');
+    assert.equal((await asBob(`/api/devices/${dev.id}/approval-rules/${rules[0].id}/delete`, {})).status, 404);
+    assert.equal((await asAlice(`/api/devices/${dev.id}/approval-rules/${rules[0].id}/delete`, {})).status, 200);
+    assert.equal(store.devices(alice.id).find(d => d.id === dev.id)?.approvalRules.length, 0);
+
+    // Deny leaves zero side effects
+    const pendingDeny = store.submit(dev.id, 'dc_call', { tool: 'write_file', arguments: { path: 'b.txt', content: 'no' } }, alice.id);
+    const denyRes = await asAlice(`/api/tasks/${pendingDeny.id}/deny`, { digest: pendingDeny.approvalDigest });
+    assert.equal(denyRes.status, 200);
+    assert.equal((await denyRes.json()).status, 'denied');
   } finally {
     await new Promise(resolve => server.close(resolve));
     store.db.close();

@@ -1,4 +1,4 @@
-import { THEME_KEY, panels, tierLabels, promptTemplates, permissionPresets, state } from './dashboard/state.js';
+import { THEME_KEY, panels, tierLabels, promptTemplates, capabilityProfiles, state } from './dashboard/state.js';
 import {
   byId, applyTheme, getTheme, node, button, clearNoticeTimer, notice,
   setUnauthorizedHandler, api, act, formatTime, relativeActivityTime,
@@ -12,7 +12,8 @@ import {
   lookupDeviceCode, submitDeviceDecision, setDevicesRefreshHandler
 } from './dashboard/devices.js';
 import {
-  refreshTasks, renderAudit, openTask, updateTask, closeTaskDetail, syncOpenTaskDetail
+  refreshTasks, renderAudit, openTask, updateTask, closeTaskDetail, syncOpenTaskDetail,
+  openRemoteApproval, closeRemoteApproval, submitRemoteApprovalDecision
 } from './dashboard/tasks.js';
 import {
   setAdminRefreshHandler, handlePolicyInputChange, resetAdminPolicyDraft,
@@ -97,9 +98,19 @@ async function showApp(session) {
 
   const query = new URLSearchParams(location.search);
   const code = query.get('user_code');
+  const approveTaskId = query.get('approve');
+  let searchChanged = false;
   if (code && /^[A-Za-z0-9-]{4,32}$/.test(code)) {
     openVerification(code);
     query.delete('user_code');
+    searchChanged = true;
+  }
+  if (approveTaskId && /^[0-9a-f-]{36}$/i.test(approveTaskId)) {
+    query.delete('approve');
+    searchChanged = true;
+    await act(() => openRemoteApproval(approveTaskId));
+  }
+  if (searchChanged) {
     history.replaceState(null, '', location.pathname + (query.size ? '?' + query.toString() : ''));
   }
 }
@@ -380,12 +391,14 @@ byId('pair-form').addEventListener('submit', event => {
   event.preventDefault();
   act(async () => {
     const data = new FormData(event.target);
-    const presetKey = (data.get('permissionPreset') || 'full').toString();
-    const preset = permissionPresets[presetKey] || permissionPresets.full;
+    const capKey = (data.get('capabilityProfile') || 'full').toString();
+    const profile = capabilityProfiles[capKey] || capabilityProfiles.full;
+    const remoteMode = (data.get('remoteApprovalMode') || 'full').toString();
     const reply = await api('invites', {
       name: data.get('name'),
-      capabilities: preset.capabilities,
-      approvalMode: preset.approvalMode
+      capabilities: profile.capabilities,
+      approvalMode: 'client',
+      remoteApprovalMode: ['full', 'smart', 'ask'].includes(remoteMode) ? remoteMode : 'full'
     });
     byId('pair-token').textContent = reply.token;
     byId('pair-expiry').textContent = '有效期至 ' + formatTime(reply.expiresAt);
@@ -499,6 +512,15 @@ byId('redeem-form').addEventListener('submit', event => {
 });
 
 byId('task-dialog').addEventListener('close', closeTaskDetail);
+byId('open-task-approval')?.addEventListener('click', () => act(async () => {
+  const id = state.currentTask;
+  if (!id) return;
+  byId('task-dialog').close();
+  await openRemoteApproval(id);
+}));
+byId('remote-approval-dialog')?.addEventListener('close', closeRemoteApproval);
+byId('remote-approval-approve')?.addEventListener('click', () => submitRemoteApprovalDecision('approve', refresh));
+byId('remote-approval-deny')?.addEventListener('click', () => submitRemoteApprovalDecision('deny', refresh));
 byId('refresh-task-detail')?.addEventListener('click', () => act(async () => {
   if (!state.currentTask) return;
   const seq = ++state.taskDetailRequestSeq;

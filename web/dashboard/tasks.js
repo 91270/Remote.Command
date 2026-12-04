@@ -1,5 +1,5 @@
-import { terminalStates, state } from './state.js';
-import { byId, node, button, statePill, api, formatTime, formatAuditDetails } from './core.js';
+import { capabilityNames, terminalStates, state } from './state.js';
+import { byId, node, button, statePill, api, formatTime, formatAuditDetails, notice } from './core.js';
 
 export function renderTaskStatusCell(t) {
   const frag = document.createDocumentFragment();
@@ -80,12 +80,17 @@ export async function refreshTasks() {
     for (const t of filtered) {
       const tr = document.createElement('tr');
       const devName = state.devices.find(d => d.id === t.device)?.name || t.device.slice(0, 8);
+      const actionTd = node('td', 'task-action');
+      if (t.status === 'awaiting_approval' && t.approvalSource === 'remote') {
+        actionTd.appendChild(button('去审批', 'primary', () => openRemoteApproval(t.id)));
+      }
+      actionTd.appendChild(button('查看', 'text-button', () => openTask(t.id)));
       tr.append(
         node('td', 'task-tool', t.toolName || t.operation),
         node('td', 'task-device', devName),
         (() => { const td = node('td', 'task-status'); td.appendChild(renderTaskStatusCell(t)); return td; })(),
         node('td', 'tabular task-time', formatTime(t.createdAt)),
-        (() => { const td = node('td', 'task-action'); td.appendChild(button('查看', 'text-button', () => openTask(t.id))); return td; })()
+        actionTd
       );
       tbody.appendChild(tr);
     }
@@ -152,7 +157,19 @@ export async function updateTask(id, { seq } = {}) {
   statusEl.replaceChildren(renderTaskStatusCell(t));
   byId('task-meta').textContent = `${t.toolName || t.operation} · 更新于 ${formatTime(t.updatedAt)}`;
   byId('task-id').textContent = t.id;
-  byId('task-approval').hidden = t.status !== 'awaiting_approval';
+  const approvalEl = byId('task-approval');
+  const openApprovalBtn = byId('open-task-approval');
+  if (t.status === 'awaiting_approval') {
+    approvalEl.hidden = false;
+    const isRemote = t.approvalSource === 'remote';
+    approvalEl.textContent = isRemote
+      ? '该操作正在等待你在控制台远程批准，点击「前往审批」核对参数后确认执行。'
+      : '请在操作设备的终端查看请求并确认。';
+    if (openApprovalBtn) openApprovalBtn.hidden = !isRemote;
+  } else {
+    approvalEl.hidden = true;
+    if (openApprovalBtn) openApprovalBtn.hidden = true;
+  }
 
   const outcomeNotice = byId('task-outcome-notice');
   if (outcomeNotice) {
@@ -224,5 +241,95 @@ export async function syncOpenTaskDetail(summaries = null) {
     await updateTask(openId, { seq });
   } catch {
     // Keep existing detail view visible on transient poll errors; manual refresh still reports errors.
+  }
+}
+
+export function closeRemoteApproval() {
+  state.pendingApprovalTask = null;
+  const errEl = byId('remote-approval-error');
+  if (errEl) errEl.textContent = '';
+}
+
+export async function openRemoteApproval(taskId) {
+  const t = await api('tasks/' + taskId);
+  const dialog = byId('remote-approval-dialog');
+  if (!dialog) return;
+
+  byId('remote-approval-error').textContent = '';
+  const deviceObj = state.devices.find(d => d.id === t.device);
+  byId('remote-approval-device').textContent = t.deviceName || deviceObj?.name || t.device;
+
+  const wsEl = byId('remote-approval-workspace');
+  if (wsEl) {
+    const ws = t.deviceWorkspace || deviceObj?.policy?.workspace || '';
+    wsEl.hidden = !ws;
+    wsEl.textContent = ws ? '工作区目录：' + ws : '';
+  }
+
+  const expiresEl = byId('remote-approval-expires');
+  if (expiresEl) {
+    expiresEl.textContent = t.approvalExpiresAt ? `审批有效期至 ${formatTime(t.approvalExpiresAt)}` : '';
+  }
+
+  byId('remote-approval-tool').textContent = t.toolName || t.operation;
+  const capEl = byId('remote-approval-cap');
+  if (capEl) {
+    capEl.textContent = capabilityNames[t.approvalCapability] || t.approvalCapability || t.operation;
+  }
+  byId('remote-approval-args').textContent = JSON.stringify(t.approvalArgs || {}, null, 2);
+  byId('remote-approval-digest').textContent = t.approvalDigest || '—';
+
+  const rememberWrap = byId('remote-approval-remember-wrap');
+  const rememberCheck = byId('remote-approval-remember');
+  const rememberLabel = byId('remote-approval-remember-label');
+  const candidate = t.approvalRememberCandidate;
+  const canAct = t.status === 'awaiting_approval' && t.approvalSource === 'remote';
+  if (rememberWrap && rememberCheck && rememberLabel) {
+    if (canAct && candidate && candidate.label) {
+      rememberWrap.hidden = false;
+      rememberCheck.checked = false;
+      rememberLabel.textContent = `在「帮我审批」模式下记住并自动放行本设备的「${candidate.label}」`;
+    } else {
+      rememberWrap.hidden = true;
+      rememberCheck.checked = false;
+      rememberLabel.textContent = '';
+    }
+  }
+
+  const approveBtn = byId('remote-approval-approve');
+  const denyBtn = byId('remote-approval-deny');
+  if (approveBtn) approveBtn.disabled = !canAct;
+  if (denyBtn) denyBtn.disabled = !canAct;
+  if (!canAct) {
+    byId('remote-approval-error').textContent = `该请求当前状态为「${t.status}」，已无需审批。`;
+  }
+
+  state.pendingApprovalTask = { id: t.id, digest: t.approvalDigest || undefined };
+  if (!dialog.open) dialog.showModal();
+}
+
+export async function submitRemoteApprovalDecision(decision, onAfter) {
+  const target = state.pendingApprovalTask;
+  if (!target?.id) return;
+  const approveBtn = byId('remote-approval-approve');
+  const denyBtn = byId('remote-approval-deny');
+  const errEl = byId('remote-approval-error');
+  if (approveBtn) approveBtn.disabled = true;
+  if (denyBtn) denyBtn.disabled = true;
+  if (errEl) errEl.textContent = '';
+
+  const remember = decision === 'approve' && Boolean(byId('remote-approval-remember')?.checked);
+  try {
+    await api(`tasks/${target.id}/${decision}`, {
+      ...(target.digest ? { digest: target.digest } : {}),
+      ...(decision === 'approve' ? { remember } : {})
+    });
+    byId('remote-approval-dialog')?.close();
+    notice(decision === 'approve' ? '已批准该远程操作，正在派发执行。' : '已拒绝该远程操作。');
+    if (typeof onAfter === 'function') await onAfter();
+  } catch (err) {
+    if (errEl) errEl.textContent = err.message;
+    if (approveBtn) approveBtn.disabled = false;
+    if (denyBtn) denyBtn.disabled = false;
   }
 }

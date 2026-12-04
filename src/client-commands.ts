@@ -56,7 +56,7 @@ async function browserEnrollment(cfg: AgentConfig, browser: boolean): Promise<De
   const proof = secret(), credential = secret();
   const response = await fetchDevice(cfg, '/device/start', {
     client_id: agentClientId, device_name: hostname().slice(0, 80) || 'Remote Command Agent',
-    code_challenge: hash(proof), code_challenge_method: 'S256'
+    code_challenge: hash(proof), code_challenge_method: 'S256', workspace: cfg.workspace
   });
   if (!response.ok) throw new Error('Gateway could not start device authorization.');
   const offer = z.object({ device_code: z.string(), user_code: z.string(), verification_uri_complete: z.url(),

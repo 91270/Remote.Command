@@ -2,10 +2,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { hash, secret, offlineMs, maxActive, maxWaiting, maxUserActive, maxUserWaiting, defaultTaskLeaseMs, maxTaskLifetimeMs, terminal, capability, capabilities, names, approvalModes, devicePolicy, projectVersion, type ApprovalMode, type Op, type Update, type Capability, type Catalog, type DevicePolicy } from './protocol.js';
+import { hash, secret, offlineMs, approvalMs, maxActive, maxWaiting, maxUserActive, maxUserWaiting, defaultTaskLeaseMs, maxTaskLifetimeMs, terminal, capability, capabilities, names, approvalModes, remoteApprovalModes, describeApprovalRuleCandidate, devicePolicy, projectVersion, type ApprovalMode, type RemoteApprovalMode, type Op, type Update, type Capability, type Catalog, type DevicePolicy } from './protocol.js';
 
 const day = 86400000;
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 export const DEFAULT_FREE_MONTHLY_QUOTA = 10000;
 export const redeemTiers = ['monthly', 'quarterly', 'yearly', 'lifetime'] as const;
 export type RedeemTier = (typeof redeemTiers)[number];
@@ -34,6 +34,8 @@ const deniedOrCancelledSql = "('denied','cancelled')";
 const operationPlaceholders = names.map(() => '?').join(',');
 const normalizeApprovalMode = (raw: unknown): ApprovalMode =>
   typeof raw === 'string' && approvalModes.some(m => m === raw) ? (raw as ApprovalMode) : 'client';
+const normalizeRemoteApprovalMode = (raw: unknown): RemoteApprovalMode =>
+  typeof raw === 'string' && remoteApprovalModes.some(m => m === raw) ? (raw as RemoteApprovalMode) : 'full';
 function parseDeviceCaps(raw: unknown): Capability[] | undefined {
   if (typeof raw !== 'string') return undefined;
   try {
@@ -60,10 +62,19 @@ function parseDevicePolicy(raw: unknown): DevicePolicy | null {
 type DeviceRow = {
   id: string; user_id: string | null; name: string; credential: string; caps: string;
   approval_mode?: string | null;
+  remote_approval_mode?: string | null;
+  policy_revision?: number | null;
+  synced_policy_revision?: number | null;
   policy?: string | null;
   policy_updated_at?: number | null;
   agent_version?: string | null;
   boot: string | null; seen: number | null; last_seen: number | null; platform: string | null; revoked: number;
+};
+export type DeviceApprovalRule = {
+  id: string;
+  kind: 'tool' | 'command_prefix';
+  pattern: string;
+  createdAt: string;
 };
 type TaskRow = {
   id: string; user_id: string | null; device: string; op: Op; args: string; status: string; boot: string | null;
@@ -71,6 +82,7 @@ type TaskRow = {
   mcp_result: string | null; tool_name: string | null; duration_ms?: number | null;
   payload_purged?: number | null; payload_purged_at?: number | null;
   outcome_reason?: string | null; result_recovered?: number | null;
+  approval_source?: string | null; approval_digest?: string | null; approval_expires_at?: number | null;
 };
 export type TaskOutcome = {
   certainty: 'pending' | 'known' | 'uncertain';
@@ -326,9 +338,22 @@ export class Store {
       PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16000; PRAGMA journal_size_limit = 67108864;
       PRAGMA foreign_keys = ON;
       CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, user_id TEXT, name TEXT NOT NULL, credential TEXT UNIQUE NOT NULL,
-        caps TEXT NOT NULL, approval_mode TEXT NOT NULL DEFAULT 'client', policy TEXT, policy_updated_at INTEGER, agent_version TEXT, boot TEXT, seen INTEGER, last_seen INTEGER, platform TEXT, revoked INTEGER NOT NULL DEFAULT 0);
+        caps TEXT NOT NULL, approval_mode TEXT NOT NULL DEFAULT 'client', remote_approval_mode TEXT NOT NULL DEFAULT 'full',
+        policy_revision INTEGER NOT NULL DEFAULT 1, synced_policy_revision INTEGER NOT NULL DEFAULT 0,
+        policy TEXT, policy_updated_at INTEGER, agent_version TEXT, boot TEXT, seen INTEGER, last_seen INTEGER, platform TEXT, revoked INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS retired_boots (device TEXT NOT NULL, boot TEXT NOT NULL, PRIMARY KEY(device, boot));
-      CREATE TABLE IF NOT EXISTS invites (digest TEXT PRIMARY KEY, user_id TEXT, name TEXT NOT NULL, caps TEXT NOT NULL, approval_mode TEXT NOT NULL DEFAULT 'client', expires INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS invites (digest TEXT PRIMARY KEY, user_id TEXT, name TEXT NOT NULL, caps TEXT NOT NULL,
+        approval_mode TEXT NOT NULL DEFAULT 'client', remote_approval_mode TEXT NOT NULL DEFAULT 'full', expires INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS device_approval_rules (
+        id TEXT PRIMARY KEY,
+        device_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        pattern TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        UNIQUE(device_id, kind, pattern)
+      );
+      CREATE INDEX IF NOT EXISTS device_approval_rules_device ON device_approval_rules(device_id, created_at DESC);
       CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, user_id TEXT, device TEXT NOT NULL, op TEXT NOT NULL, args TEXT NOT NULL,
         status TEXT NOT NULL, boot TEXT, created INTEGER NOT NULL, changed INTEGER NOT NULL, deadline INTEGER NOT NULL,
         cancel INTEGER NOT NULL DEFAULT 0, output TEXT, seq INTEGER NOT NULL DEFAULT 0);
@@ -371,7 +396,7 @@ export class Store {
     this.stmtDeviceByToken = this.db.prepare('SELECT * FROM devices WHERE credential=? AND revoked=0');
     this.stmtAuthByDigestKind = this.db.prepare('SELECT digest,kind,expires,data FROM auth WHERE digest=? AND kind=? AND expires>?');
     this.stmtAuthByDigestAny = this.db.prepare('SELECT digest,kind,expires,data FROM auth WHERE digest=? AND expires>?');
-    this.stmtSyncFastDev = this.db.prepare('SELECT boot,revoked,caps,approval_mode FROM devices WHERE id=?');
+    this.stmtSyncFastDev = this.db.prepare('SELECT boot,revoked,caps,approval_mode,policy_revision,synced_policy_revision FROM devices WHERE id=?');
     this.stmtSyncFastWork = this.db.prepare(`SELECT 1 FROM tasks WHERE device=? AND status IN ${outstandingSql} LIMIT 1`);
   }
 
@@ -398,17 +423,24 @@ export class Store {
       this.ensureColumn('tasks', 'payload_purged_at', 'INTEGER');
       this.ensureColumn('tasks', 'outcome_reason', 'TEXT');
       this.ensureColumn('tasks', 'result_recovered', 'INTEGER NOT NULL DEFAULT 0');
+      this.ensureColumn('tasks', 'approval_source', 'TEXT');
+      this.ensureColumn('tasks', 'approval_digest', 'TEXT');
+      this.ensureColumn('tasks', 'approval_expires_at', 'INTEGER');
 
       if (this.ensureColumn('devices', 'last_seen', 'INTEGER')) {
         this.db.exec('UPDATE devices SET last_seen=seen WHERE seen>0');
       }
       this.ensureColumn('devices', 'user_id', 'TEXT');
       this.ensureColumn('devices', 'approval_mode', "TEXT NOT NULL DEFAULT 'client'");
+      this.ensureColumn('devices', 'remote_approval_mode', "TEXT NOT NULL DEFAULT 'full'");
+      this.ensureColumn('devices', 'policy_revision', 'INTEGER NOT NULL DEFAULT 1');
+      this.ensureColumn('devices', 'synced_policy_revision', 'INTEGER NOT NULL DEFAULT 0');
       this.ensureColumn('devices', 'policy', 'TEXT');
       this.ensureColumn('devices', 'policy_updated_at', 'INTEGER');
       this.ensureColumn('devices', 'agent_version', 'TEXT');
       this.ensureColumn('invites', 'user_id', 'TEXT');
       this.ensureColumn('invites', 'approval_mode', "TEXT NOT NULL DEFAULT 'client'");
+      this.ensureColumn('invites', 'remote_approval_mode', "TEXT NOT NULL DEFAULT 'full'");
       this.ensureColumn('audit', 'user_id', 'TEXT');
 
       this.ensureColumn('users', 'status', "TEXT NOT NULL DEFAULT 'active'");
@@ -475,6 +507,15 @@ export class Store {
           FROM usage_events
           WHERE user_id IS NOT NULL AND op IN ('dc_call','dc_resource') AND status IN ('succeeded','failed')
           GROUP BY user_id, month;
+        `);
+      }
+
+      if (currentVersion < 5) {
+        this.db.exec(`
+          UPDATE devices
+          SET synced_policy_revision = policy_revision
+          WHERE (COALESCE(last_seen, 0) > 0 OR seen > 0 OR policy IS NOT NULL)
+            AND synced_policy_revision < policy_revision;
         `);
       }
 
@@ -1301,45 +1342,71 @@ export class Store {
 
   // --- Devices & Pairing ---
 
-  invite(name: string, caps: Capability[], userId?: string, approvalMode: ApprovalMode = 'client'): string {
+  invite(
+    name: string,
+    caps: Capability[],
+    userId?: string,
+    approvalMode: ApprovalMode = 'client',
+    remoteApprovalMode: RemoteApprovalMode = 'full'
+  ): string {
     return this.tx(() => {
       const owner = this.resolveOwner(userId);
       const token = secret();
-      this.db.prepare('INSERT INTO invites(digest,user_id,name,caps,approval_mode,expires) VALUES(?,?,?,?,?,?)')
-        .run(hash(token), owner, name, JSON.stringify(caps), approvalMode, Date.now() + 600000);
-      this.audit('invite_created', { name, caps, approvalMode }, owner);
+      this.db.prepare('INSERT INTO invites(digest,user_id,name,caps,approval_mode,remote_approval_mode,expires) VALUES(?,?,?,?,?,?,?)')
+        .run(hash(token), owner, name, JSON.stringify(caps), approvalMode, remoteApprovalMode, Date.now() + 600000);
+      this.audit('invite_created', { name, caps, approvalMode, remoteApprovalMode }, owner);
       return token;
     });
   }
 
   pair(token: string, credential: string) {
     return this.tx(() => {
-      const invite = this.db.prepare('DELETE FROM invites WHERE digest=? AND expires>? RETURNING user_id,name,caps,approval_mode')
-        .get(hash(token), Date.now()) as { user_id: string | null; name: string; caps: string; approval_mode?: string | null } | undefined;
+      const invite = this.db.prepare('DELETE FROM invites WHERE digest=? AND expires>? RETURNING user_id,name,caps,approval_mode,remote_approval_mode')
+        .get(hash(token), Date.now()) as { user_id: string | null; name: string; caps: string; approval_mode?: string | null; remote_approval_mode?: string | null } | undefined;
       if (!invite) return;
       const id = randomUUID();
       const owner = invite.user_id ?? this.resolveOwner();
       const approvalMode = normalizeApprovalMode(invite.approval_mode);
-      this.db.prepare('INSERT INTO devices(id,user_id,name,credential,caps,approval_mode) VALUES(?,?,?,?,?,?)')
-        .run(id, owner, invite.name, hash(credential), invite.caps, approvalMode);
-      this.audit('device_paired', { device: id, approvalMode }, owner);
-      return { id, name: invite.name, userId: owner, approvalMode };
+      const remoteApprovalMode = normalizeRemoteApprovalMode(invite.remote_approval_mode);
+      this.db.prepare('INSERT INTO devices(id,user_id,name,credential,caps,approval_mode,remote_approval_mode) VALUES(?,?,?,?,?,?,?)')
+        .run(id, owner, invite.name, hash(credential), invite.caps, approvalMode, remoteApprovalMode);
+      this.audit('device_paired', { device: id, approvalMode, remoteApprovalMode }, owner);
+      return { id, name: invite.name, userId: owner, approvalMode, remoteApprovalMode };
     });
   }
 
-  createPairedDevice(name: string, credential: string, caps: Capability[], userId?: string, approvalMode: ApprovalMode = 'client') {
+  createPairedDevice(
+    name: string,
+    credential: string,
+    caps: Capability[],
+    userId?: string,
+    approvalMode: ApprovalMode = 'client',
+    remoteApprovalMode: RemoteApprovalMode = 'full'
+  ) {
     const id = randomUUID();
     const owner = this.resolveOwner(userId);
-    this.db.prepare('INSERT INTO devices(id,user_id,name,credential,caps,approval_mode) VALUES(?,?,?,?,?,?)')
-      .run(id, owner, name, hash(credential), JSON.stringify(caps), approvalMode);
-    this.audit('device_paired', { device: id, approvalMode }, owner);
-    return { id, name, userId: owner, approvalMode };
+    this.db.prepare('INSERT INTO devices(id,user_id,name,credential,caps,approval_mode,remote_approval_mode) VALUES(?,?,?,?,?,?,?)')
+      .run(id, owner, name, hash(credential), JSON.stringify(caps), approvalMode, remoteApprovalMode);
+    this.audit('device_paired', { device: id, approvalMode, remoteApprovalMode }, owner);
+    return { id, name, userId: owner, approvalMode, remoteApprovalMode };
+  }
+
+  private deviceApprovalRules(deviceId: string): DeviceApprovalRule[] {
+    const rows = this.db.prepare(
+      'SELECT id,kind,pattern,created_at FROM device_approval_rules WHERE device_id=? ORDER BY created_at DESC, id DESC'
+    ).all(deviceId) as { id: string; kind: string; pattern: string; created_at: number }[];
+    return rows.map(r => ({
+      id: String(r.id),
+      kind: r.kind === 'command_prefix' ? 'command_prefix' : 'tool',
+      pattern: String(r.pattern),
+      createdAt: new Date(Number(r.created_at)).toISOString()
+    }));
   }
 
   devices(userId?: string) {
     const rows = userId
-      ? this.db.prepare('SELECT id,user_id,name,caps,approval_mode,policy,policy_updated_at,agent_version,boot,seen,last_seen,platform,revoked FROM devices WHERE user_id=? ORDER BY name,id').all(userId)
-      : this.db.prepare('SELECT id,user_id,name,caps,approval_mode,policy,policy_updated_at,agent_version,boot,seen,last_seen,platform,revoked FROM devices ORDER BY name,id').all();
+      ? this.db.prepare('SELECT id,user_id,name,caps,approval_mode,remote_approval_mode,policy_revision,synced_policy_revision,policy,policy_updated_at,agent_version,boot,seen,last_seen,platform,revoked FROM devices WHERE user_id=? ORDER BY name,id').all(userId)
+      : this.db.prepare('SELECT id,user_id,name,caps,approval_mode,remote_approval_mode,policy_revision,synced_policy_revision,policy,policy_updated_at,agent_version,boot,seen,last_seen,platform,revoked FROM devices ORDER BY name,id').all();
     const now = Date.now();
     return rows.map(row => {
       const id = String(row.id);
@@ -1350,12 +1417,19 @@ export class Store {
       const policyUpdatedAt = row.policy_updated_at !== null && row.policy_updated_at !== undefined
         ? new Date(Number(row.policy_updated_at)).toISOString()
         : null;
+      const policyRevision = Number(row.policy_revision ?? 1);
+      const syncedPolicyRevision = Number(row.synced_policy_revision ?? 0);
       return {
         id,
         userId: row.user_id ? String(row.user_id) : null,
         name: String(row.name),
-        capabilities: JSON.parse(String(row.caps)),
+        capabilities: JSON.parse(String(row.caps)) as Capability[],
         approvalMode: normalizeApprovalMode(row.approval_mode),
+        remoteApprovalMode: normalizeRemoteApprovalMode(row.remote_approval_mode),
+        policyRevision,
+        syncedPolicyRevision,
+        policySyncStatus: (!row.revoked && syncedPolicyRevision >= policyRevision) ? 'synced' as const : 'pending' as const,
+        approvalRules: this.deviceApprovalRules(id),
         policy: parsedPolicy ? { ...parsedPolicy, updatedAt: policyUpdatedAt } as DevicePolicySummary : null,
         agentVersion: row.agent_version ? String(row.agent_version) : null,
         platform: row.platform ? String(row.platform) : null,
@@ -1383,8 +1457,8 @@ export class Store {
   setDeviceApprovalMode(id: string, approvalMode: ApprovalMode, userId?: string): boolean {
     const updated = this.tx(() => {
       const res = userId
-        ? this.db.prepare('UPDATE devices SET approval_mode=? WHERE id=? AND user_id=? AND revoked=0').run(approvalMode, id, userId)
-        : this.db.prepare('UPDATE devices SET approval_mode=? WHERE id=? AND revoked=0').run(approvalMode, id);
+        ? this.db.prepare('UPDATE devices SET approval_mode=?, policy_revision=policy_revision+1 WHERE id=? AND user_id=? AND revoked=0').run(approvalMode, id, userId)
+        : this.db.prepare('UPDATE devices SET approval_mode=?, policy_revision=policy_revision+1 WHERE id=? AND revoked=0').run(approvalMode, id);
       if (!res.changes) return false;
       this.audit('device_approval_mode_updated', { device: id, approvalMode }, userId);
       return true;
@@ -1393,18 +1467,81 @@ export class Store {
     return updated;
   }
 
-  setDevicePolicy(id: string, caps: Capability[], approvalMode: ApprovalMode, userId?: string): boolean {
-    const updated = this.tx(() => {
-      const encodedCaps = JSON.stringify(caps);
+  setDeviceRemoteApprovalMode(id: string, remoteApprovalMode: RemoteApprovalMode, userId?: string): boolean {
+    return this.tx(() => {
       const res = userId
-        ? this.db.prepare('UPDATE devices SET caps=?, approval_mode=? WHERE id=? AND user_id=? AND revoked=0').run(encodedCaps, approvalMode, id, userId)
-        : this.db.prepare('UPDATE devices SET caps=?, approval_mode=? WHERE id=? AND revoked=0').run(encodedCaps, approvalMode, id);
+        ? this.db.prepare('UPDATE devices SET remote_approval_mode=? WHERE id=? AND user_id=? AND revoked=0').run(remoteApprovalMode, id, userId)
+        : this.db.prepare('UPDATE devices SET remote_approval_mode=? WHERE id=? AND revoked=0').run(remoteApprovalMode, id);
       if (!res.changes) return false;
-      this.audit('device_policy_updated', { device: id, capabilities: caps, approvalMode }, userId);
+      this.audit('device_remote_approval_mode_updated', { device: id, remoteApprovalMode }, userId);
       return true;
     });
-    if (updated) this.hooks.onDeviceWake?.(id);
+  }
+
+  setDevicePolicy(
+    id: string,
+    caps: Capability[],
+    approvalMode: ApprovalMode,
+    userId?: string,
+    remoteApprovalMode?: RemoteApprovalMode
+  ): boolean {
+    const taskEvents: string[] = [];
+    const freedUsers = new Set<string>();
+    const updated = this.tx(() => {
+      const current = userId
+        ? this.db.prepare('SELECT user_id,caps,approval_mode,remote_approval_mode FROM devices WHERE id=? AND user_id=? AND revoked=0').get(id, userId) as { user_id: string | null; caps: string; approval_mode: string; remote_approval_mode?: string } | undefined
+        : this.db.prepare('SELECT user_id,caps,approval_mode,remote_approval_mode FROM devices WHERE id=? AND revoked=0').get(id) as { user_id: string | null; caps: string; approval_mode: string; remote_approval_mode?: string } | undefined;
+      if (!current) return false;
+
+      const encodedCaps = JSON.stringify(caps);
+      const nextRemote = remoteApprovalMode ?? normalizeRemoteApprovalMode(current.remote_approval_mode);
+      const agentPolicyChanged = encodedCaps !== String(current.caps) || approvalMode !== normalizeApprovalMode(current.approval_mode);
+      const res = this.db.prepare(
+        `UPDATE devices SET caps=?, approval_mode=?, remote_approval_mode=?, policy_revision=policy_revision+? WHERE id=? AND revoked=0`
+      ).run(encodedCaps, approvalMode, nextRemote, agentPolicyChanged ? 1 : 0, id);
+      if (!res.changes) return false;
+
+      const owner = userId ?? current.user_id ?? undefined;
+      this.audit('device_policy_updated', { device: id, capabilities: caps, approvalMode, remoteApprovalMode: nextRemote }, owner);
+
+      // Immediately deny queued or remote awaiting_approval tasks that exceed the newly tightened capabilities
+      const pendingTasks = this.db.prepare(
+        "SELECT id,user_id,op,args FROM tasks WHERE device=? AND (status='queued' OR (status='awaiting_approval' AND approval_source='remote'))"
+      ).all(id) as { id: string; user_id: string | null; op: Op; args: string }[];
+      for (const task of pendingTasks) {
+        let parsedArgs: Record<string, unknown> = {};
+        try { parsedArgs = JSON.parse(String(task.args)) as Record<string, unknown>; } catch { parsedArgs = {}; }
+        let allowed = false;
+        try {
+          allowed = caps.includes(capability(task.op, parsedArgs));
+        } catch {
+          allowed = false;
+        }
+        if (!allowed) {
+          this.finish(task.id, 'denied', 'Permission restricted before execution.', undefined, 'permission_restricted');
+          taskEvents.push(task.id);
+          if (task.user_id) freedUsers.add(String(task.user_id));
+        }
+      }
+      return true;
+    });
+    if (updated) {
+      this.hooks.onDeviceWake?.(id);
+      this.emitTaskEvents(taskEvents);
+      this.wakeQueuedDevicesForUsers(freedUsers, id);
+    }
     return updated;
+  }
+
+  deleteDeviceApprovalRule(deviceId: string, ruleId: string, userId?: string): boolean {
+    return this.tx(() => {
+      const res = userId
+        ? this.db.prepare('DELETE FROM device_approval_rules WHERE id=? AND device_id=? AND user_id=?').run(ruleId, deviceId, userId)
+        : this.db.prepare('DELETE FROM device_approval_rules WHERE id=? AND device_id=?').run(ruleId, deviceId);
+      if (!res.changes) return false;
+      this.audit('device_approval_rule_deleted', { device: deviceId, ruleId }, userId);
+      return true;
+    });
   }
 
   revoke(id: string, userId?: string) {
@@ -1416,6 +1553,7 @@ export class Store {
         : this.db.prepare('SELECT user_id FROM devices WHERE id=? AND revoked=0').get(id) as { user_id: string | null } | undefined;
       if (!row) return false;
       this.db.prepare('UPDATE devices SET revoked=1, seen=0 WHERE id=?').run(id);
+      this.db.prepare('DELETE FROM device_approval_rules WHERE device_id=?').run(id);
       this.liveSeen.delete(id);
       this.interruptRevokedDeviceTasks(id, taskEvents, freedUsers);
       this.audit('device_revoked', { device: id }, row.user_id ?? userId);
@@ -1449,6 +1587,7 @@ export class Store {
       for (const row of revoked) {
         const id = String(row.id);
         revokedDeviceIds.push(id);
+        this.db.prepare('DELETE FROM device_approval_rules WHERE device_id=?').run(id);
         this.liveSeen.delete(id);
         this.interruptRevokedDeviceTasks(id, taskEvents, freedUsers);
       }
@@ -1471,6 +1610,7 @@ export class Store {
   private purgeDeviceRecord(id: string) {
     this.db.prepare('DELETE FROM retired_boots WHERE device=?').run(id);
     this.db.prepare('DELETE FROM device_catalog WHERE device=?').run(id);
+    this.db.prepare('DELETE FROM device_approval_rules WHERE device_id=?').run(id);
     this.db.prepare('DELETE FROM devices WHERE id=? AND revoked=1').run(id);
     this.liveSeen.delete(id);
   }
@@ -1567,6 +1707,7 @@ export class Store {
   recentTaskSummaries(limit = 60, device?: string, userId?: string) {
     const columns = `id, device, op, status, tool_name, cancel, created, changed, duration_ms,
       payload_purged, payload_purged_at, outcome_reason, result_recovered,
+      approval_source, approval_expires_at,
       CASE WHEN outcome_reason IS NULL AND status='interrupted' THEN substr(output, 1, 256) ELSE NULL END AS output`;
     let rows: Record<string, unknown>[];
     if (userId && device) {
@@ -1588,6 +1729,8 @@ export class Store {
         durationMs: t.duration_ms !== undefined && t.duration_ms !== null ? Number(t.duration_ms) : null,
         payloadPurged,
         ...(t.payload_purged_at ? { payloadPurgedAt: new Date(Number(t.payload_purged_at)).toISOString() } : {}),
+        approvalSource: t.approval_source ?? null,
+        ...(t.approval_expires_at ? { approvalExpiresAt: new Date(Number(t.approval_expires_at)).toISOString() } : {}),
         outcome: describeTaskOutcome(t),
         output: undefined,
         result: undefined
@@ -1597,6 +1740,27 @@ export class Store {
 
   view(t: TaskRow) {
     const payloadPurged = !!t.payload_purged;
+    const isRemoteAwaiting = t.status === 'awaiting_approval' && t.approval_source === 'remote' && !payloadPurged;
+    let approvalContext: Record<string, unknown> = {};
+    if (isRemoteAwaiting) {
+      let parsedArgs: Record<string, unknown> = {};
+      try { parsedArgs = JSON.parse(String(t.args)) as Record<string, unknown>; } catch { parsedArgs = {}; }
+      const dev = this.db.prepare('SELECT name, policy, remote_approval_mode FROM devices WHERE id=?')
+        .get(t.device) as { name: string; policy: string | null; remote_approval_mode?: string | null } | undefined;
+      const parsedPolicy = parseDevicePolicy(dev?.policy);
+      let reqCap: Capability | null = null;
+      try { reqCap = capability(t.op, parsedArgs); } catch { reqCap = null; }
+      const remoteMode = normalizeRemoteApprovalMode(dev?.remote_approval_mode);
+      const rememberCandidate = remoteMode === 'smart' ? describeApprovalRuleCandidate(t.op, parsedArgs) : null;
+      approvalContext = {
+        approvalDigest: t.approval_digest ?? null,
+        approvalArgs: parsedArgs,
+        approvalCapability: reqCap,
+        approvalRememberCandidate: rememberCandidate,
+        deviceName: dev?.name ?? null,
+        deviceWorkspace: parsedPolicy?.workspace ?? null
+      };
+    }
     return {
       id: t.id, device: t.device, operation: t.op, status: t.status,
       toolName: t.tool_name ?? undefined, cancelRequested: !!t.cancel,
@@ -1604,39 +1768,191 @@ export class Store {
       durationMs: t.duration_ms !== undefined && t.duration_ms !== null ? Number(t.duration_ms) : null,
       payloadPurged,
       ...(t.payload_purged_at ? { payloadPurgedAt: new Date(Number(t.payload_purged_at)).toISOString() } : {}),
+      approvalSource: t.approval_source ?? null,
+      ...(t.approval_expires_at ? { approvalExpiresAt: new Date(Number(t.approval_expires_at)).toISOString() } : {}),
+      ...approvalContext,
       outcome: describeTaskOutcome(t),
       output: payloadPurged ? null : t.output,
       ...(!payloadPurged && t.mcp_result ? { result: JSON.parse(t.mcp_result) } : {})
     };
   }
 
+  private matchesRememberedRule(deviceId: string, op: Op, args: Record<string, unknown>): boolean {
+    const candidate = describeApprovalRuleCandidate(op, args);
+    if (!candidate) return false;
+    const row = this.db.prepare(
+      'SELECT 1 FROM device_approval_rules WHERE device_id=? AND kind=? AND pattern=?'
+    ).get(deviceId, candidate.kind, candidate.pattern);
+    return Boolean(row);
+  }
+
   submit(device: string, op: Op, args: object, userId?: string) {
+    let shouldWake = false;
     const view = this.tx(() => {
       const dev = userId
         ? this.db.prepare('SELECT * FROM devices WHERE id=? AND user_id=? AND revoked=0').get(device, userId) as DeviceRow | undefined
         : this.db.prepare('SELECT * FROM devices WHERE id=? AND revoked=0').get(device) as DeviceRow | undefined;
       if (!dev) throw new Error('Unknown or revoked device.');
-      if (!JSON.parse(dev.caps).includes(capability(op, args as Record<string, unknown>))) throw new Error('Device is not paired for this operation.');
+      const reqCap = capability(op, args as Record<string, unknown>);
+      if (!JSON.parse(dev.caps).includes(reqCap)) throw new Error('Device is not paired for this operation.');
       const now = Date.now();
       const seen = this.deviceSeen(device, dev.seen);
       if (!this.isDeviceOnline(device, dev.revoked, seen, dev.boot, now)) throw new Error('Device is offline.');
-      if (Number((this.db.prepare("SELECT count(*) AS n FROM tasks WHERE device=? AND status='queued'").get(device) as { n: number }).n) >= maxWaiting)
+      if (Number((this.db.prepare("SELECT count(*) AS n FROM tasks WHERE device=? AND (status='queued' OR (status='awaiting_approval' AND approval_source='remote'))").get(device) as { n: number }).n) >= maxWaiting)
         throw new Error('The device queue is full; wait for outstanding jobs.');
       const owner = dev.user_id ?? userId ?? this.resolveOwner();
-      if (owner && Number((this.db.prepare("SELECT count(*) AS n FROM tasks WHERE user_id=? AND status='queued'").get(owner) as { n: number }).n) >= this.maxUserWaiting)
+      if (owner && Number((this.db.prepare("SELECT count(*) AS n FROM tasks WHERE user_id=? AND (status='queued' OR (status='awaiting_approval' AND approval_source='remote'))").get(owner) as { n: number }).n) >= this.maxUserWaiting)
         throw new Error('Your account task queue is full; wait for outstanding jobs across your devices.');
       const id = randomUUID(), body = JSON.stringify(args);
       const tool = (args as { tool?: unknown }).tool;
       const nativeName = op === 'dc_call' && typeof tool === 'string' ? tool : op === 'disconnect' ? 'shutdown' : null;
-      this.db.prepare("INSERT INTO tasks(id,user_id,device,op,args,status,created,changed,deadline,tool_name) VALUES(?,?,?,?,?,'queued',?,?,?,?)")
-        .run(id, owner, device, op, body, now, now, now + 900000, nativeName);
-      this.db.prepare("INSERT INTO usage_events(task_id,user_id,device_id,tool_name,op,status,created_at) VALUES(?,?,?,?,?,'queued',?)")
-        .run(id, owner, device, nativeName ?? op, op, now);
-      this.audit('task_submitted', { id, device, op, argsDigest: hash(body) }, owner);
+      const remoteMode = normalizeRemoteApprovalMode(dev.remote_approval_mode);
+      let needsRemote = false;
+      if (remoteMode === 'ask') {
+        needsRemote = true;
+      } else if (remoteMode === 'smart' && reqCap !== 'read') {
+        needsRemote = !this.matchesRememberedRule(device, op, args as Record<string, unknown>);
+      }
+
+      if (needsRemote) {
+        const approvalDigest = hash(JSON.stringify({ device, op, args }));
+        const approvalExpiresAt = now + approvalMs;
+        const promptOutput = 'Waiting for approval in the Remote.Command dashboard (/manage). Approval expires after five minutes.';
+        this.db.prepare(
+          "INSERT INTO tasks(id,user_id,device,op,args,status,created,changed,deadline,tool_name,output,approval_source,approval_digest,approval_expires_at) VALUES(?,?,?,?,?,'awaiting_approval',?,?,?,?,?,?,?,?)"
+        ).run(id, owner, device, op, body, now, now, approvalExpiresAt, nativeName, promptOutput, 'remote', approvalDigest, approvalExpiresAt);
+        this.db.prepare("INSERT INTO usage_events(task_id,user_id,device_id,tool_name,op,status,created_at) VALUES(?,?,?,?,?,'awaiting_approval',?)")
+          .run(id, owner, device, nativeName ?? op, op, now);
+        this.audit('task_awaiting_remote_approval', { id, device, op, argsDigest: approvalDigest, remoteMode }, owner);
+        shouldWake = false;
+      } else {
+        this.db.prepare("INSERT INTO tasks(id,user_id,device,op,args,status,created,changed,deadline,tool_name) VALUES(?,?,?,?,?,'queued',?,?,?,?)")
+          .run(id, owner, device, op, body, now, now, now + 900000, nativeName);
+        this.db.prepare("INSERT INTO usage_events(task_id,user_id,device_id,tool_name,op,status,created_at) VALUES(?,?,?,?,?,'queued',?)")
+          .run(id, owner, device, nativeName ?? op, op, now);
+        this.audit('task_submitted', { id, device, op, argsDigest: hash(body) }, owner);
+        shouldWake = true;
+      }
       return this.view(this.task(id)!);
     });
-    this.hooks.onDeviceWake?.(device);
+    if (shouldWake) this.hooks.onDeviceWake?.(device);
     return view;
+  }
+
+  decideRemoteApproval(
+    taskId: string,
+    decision: 'approve' | 'deny',
+    userId?: string,
+    opts?: { digest?: string; remember?: boolean }
+  ) {
+    let wakeDevice: string | undefined;
+    let taskEventId: string | undefined;
+    let errorMessage: string | undefined;
+    let errorStatus = 400;
+    const outcome = this.tx(() => {
+      const task = this.task(taskId, userId);
+      if (!task) {
+        errorStatus = 404;
+        errorMessage = 'Unknown or expired call.';
+        return undefined;
+      }
+      if (task.status !== 'awaiting_approval' || task.approval_source !== 'remote') {
+        errorStatus = 409;
+        errorMessage = 'This approval request has already been resolved or is no longer awaiting remote approval.';
+        return undefined;
+      }
+      if (task.cancel) {
+        errorStatus = 409;
+        errorMessage = 'This task was already cancelled.';
+        return undefined;
+      }
+      if (opts?.digest !== undefined && opts.digest !== task.approval_digest) {
+        errorStatus = 409;
+        errorMessage = 'Approval parameters do not match the original operation.';
+        return undefined;
+      }
+      const now = Date.now();
+      if (task.approval_expires_at && now >= Number(task.approval_expires_at)) {
+        this.finish(taskId, 'denied', 'Remote approval expired.', undefined, 'approval_expired');
+        taskEventId = taskId;
+        errorStatus = 409;
+        errorMessage = 'Remote approval request expired.';
+        return undefined;
+      }
+
+      if (decision === 'deny') {
+        this.finish(taskId, 'denied', 'Denied in dashboard.', undefined, 'remote_denied');
+        this.audit('task_remote_denied', { id: taskId, device: task.device }, task.user_id ?? userId);
+        taskEventId = taskId;
+        return this.view(this.task(taskId)!);
+      }
+
+      const dev = this.db.prepare('SELECT * FROM devices WHERE id=? AND revoked=0').get(task.device) as DeviceRow | undefined;
+      if (!dev) {
+        this.finish(taskId, 'interrupted', 'Device is unavailable or revoked.', undefined, 'device_revoked');
+        taskEventId = taskId;
+        errorStatus = 409;
+        errorMessage = 'Device is unavailable or revoked.';
+        return undefined;
+      }
+
+      let parsedArgs: Record<string, unknown> = {};
+      try { parsedArgs = JSON.parse(String(task.args)) as Record<string, unknown>; } catch { parsedArgs = {}; }
+      const caps = JSON.parse(dev.caps) as Capability[];
+      let reqCap: Capability;
+      try {
+        reqCap = capability(task.op, parsedArgs);
+      } catch {
+        this.finish(taskId, 'denied', 'Invalid operation.', undefined, 'invalid_operation');
+        taskEventId = taskId;
+        errorStatus = 400;
+        errorMessage = 'Invalid operation.';
+        return undefined;
+      }
+      if (!caps.includes(reqCap)) {
+        this.finish(taskId, 'denied', 'Permission restricted before execution.', undefined, 'permission_restricted');
+        taskEventId = taskId;
+        errorStatus = 409;
+        errorMessage = 'Device permissions were restricted; this operation is no longer permitted.';
+        return undefined;
+      }
+
+      const res = this.db.prepare(
+        "UPDATE tasks SET status='queued', approval_source='remote_approved', approval_expires_at=NULL, changed=?, deadline=?, output=NULL WHERE id=? AND status='awaiting_approval' AND approval_source='remote'"
+      ).run(now, now + 900000, taskId);
+      if (!res.changes) {
+        errorStatus = 409;
+        errorMessage = 'This approval request has already been resolved.';
+        return undefined;
+      }
+      this.db.prepare("UPDATE usage_events SET status='queued' WHERE task_id=?").run(taskId);
+
+      let savedRule: { id: string; kind: 'tool' | 'command_prefix'; pattern: string } | null = null;
+      if (opts?.remember && normalizeRemoteApprovalMode(dev.remote_approval_mode) === 'smart') {
+        const candidate = describeApprovalRuleCandidate(task.op, parsedArgs);
+        const owner = task.user_id ?? dev.user_id ?? userId;
+        if (candidate && owner) {
+          const ruleId = randomUUID();
+          this.db.prepare(
+            'INSERT OR IGNORE INTO device_approval_rules(id,device_id,user_id,kind,pattern,created_at) VALUES(?,?,?,?,?,?)'
+          ).run(ruleId, dev.id, owner, candidate.kind, candidate.pattern, now);
+          savedRule = { id: ruleId, kind: candidate.kind, pattern: candidate.pattern };
+        }
+      }
+      this.audit('task_remote_approved', { id: taskId, device: dev.id, rememberedRule: savedRule?.pattern ?? null }, task.user_id ?? userId);
+      wakeDevice = dev.id;
+      taskEventId = taskId;
+      return this.view(this.task(taskId)!);
+    });
+
+    if (wakeDevice) this.hooks.onDeviceWake?.(wakeDevice);
+    if (taskEventId) this.hooks.onTaskEvent?.(taskEventId);
+    if (errorMessage) {
+      const err = new Error(errorMessage) as Error & { statusCode?: number };
+      err.statusCode = errorStatus;
+      throw err;
+    }
+    return outcome!;
   }
 
   markBackground(id: string) {
@@ -1691,7 +2007,7 @@ export class Store {
       if (!task) throw new Error('Unknown task.');
       let becameTerminal = false;
       let wakeDevice = false;
-      if (task.status === 'queued') {
+      if (task.status === 'queued' || (task.status === 'awaiting_approval' && task.approval_source === 'remote')) {
         this.finish(id, 'cancelled', 'Cancelled before dispatch.');
         becameTerminal = true;
       } else if (!task.cancel && !terminal.some(s => s === task.status)) {
@@ -1760,12 +2076,22 @@ export class Store {
       const now = Date.now();
       this.flushLiveOAuthActivity(now);
       this._downgradeExpiredProUsers(now);
-      for (const t of this.db.prepare(`SELECT id,user_id,status FROM tasks WHERE status NOT IN ${doneSql} AND deadline<? LIMIT 500`).all(now) as { id: string; user_id: string | null; status: string }[]) {
+      for (const t of this.db.prepare("SELECT id,user_id FROM tasks WHERE status='awaiting_approval' AND approval_source='remote' AND approval_expires_at IS NOT NULL AND approval_expires_at<? LIMIT 500").all(now) as { id: string; user_id: string | null }[]) {
         const taskId = String(t.id);
-        this.finish(taskId, t.status === 'queued' ? 'timed_out' : 'interrupted',
-          t.status === 'queued' ? 'Expired before dispatch.' : 'Agent result was not received. Check the device before retrying.',
-          undefined,
-          t.status === 'queued' ? 'queued_expired' : 'lease_expired');
+        this.finish(taskId, 'denied', 'Remote approval expired.', undefined, 'approval_expired');
+        taskEvents.push(taskId);
+        if (t.user_id) freedUsers.add(String(t.user_id));
+      }
+      for (const t of this.db.prepare(`SELECT id,user_id,status,approval_source FROM tasks WHERE status NOT IN ${doneSql} AND deadline<? LIMIT 500`).all(now) as { id: string; user_id: string | null; status: string; approval_source?: string | null }[]) {
+        const taskId = String(t.id);
+        if (t.status === 'awaiting_approval' && t.approval_source === 'remote') {
+          this.finish(taskId, 'denied', 'Remote approval expired.', undefined, 'approval_expired');
+        } else {
+          this.finish(taskId, t.status === 'queued' ? 'timed_out' : 'interrupted',
+            t.status === 'queued' ? 'Expired before dispatch.' : 'Agent result was not received. Check the device before retrying.',
+            undefined,
+            t.status === 'queued' ? 'queued_expired' : 'lease_expired');
+        }
         taskEvents.push(taskId);
         if (t.user_id) freedUsers.add(String(t.user_id));
       }
@@ -1860,14 +2186,31 @@ export class Store {
     }
   }
 
-  sync(device: string, boot: string, platform: string, updates: Update[], catalog?: Catalog, ready = true, policy?: DevicePolicy, agentVersion?: string) {
+  sync(
+    device: string,
+    boot: string,
+    platform: string,
+    updates: Update[],
+    catalog?: Catalog,
+    ready = true,
+    policy?: DevicePolicy,
+    agentVersion?: string,
+    appliedPolicyRevision?: number
+  ) {
     const now = Date.now();
     // Fast read-only path: steady heartbeat with no updates, no catalog change, no policy/version update, and no pending/active work
     if (ready && updates.length === 0 && !catalog && !policy) {
       const mem = this.liveSeen.get(device);
       if (mem && mem.boot === boot && mem.platform === platform && (!agentVersion || mem.agentVersion === agentVersion)) {
-        const devCheck = this.stmtSyncFastDev.get(device) as { boot: string | null; revoked: number; caps?: string; approval_mode?: string | null } | undefined;
-        if (devCheck && !devCheck.revoked && devCheck.boot === boot) {
+        const devCheck = this.stmtSyncFastDev.get(device) as {
+          boot: string | null; revoked: number; caps?: string; approval_mode?: string | null;
+          policy_revision?: number | null; synced_policy_revision?: number | null;
+        } | undefined;
+        const policyRevision = Number(devCheck?.policy_revision ?? 1);
+        const syncedRevision = Number(devCheck?.synced_policy_revision ?? 0);
+        const policySynced = syncedRevision >= policyRevision
+          && (appliedPolicyRevision === undefined || appliedPolicyRevision === syncedRevision);
+        if (devCheck && !devCheck.revoked && devCheck.boot === boot && policySynced) {
           const hasWork = this.stmtSyncFastWork.get(device);
           if (!hasWork) {
             mem.seen = now;
@@ -1909,7 +2252,7 @@ export class Store {
           }
         }
         this.db.prepare('INSERT OR IGNORE INTO retired_boots VALUES(?,?)').run(device, dev.boot);
-        for (const t of this.db.prepare(`SELECT id,user_id FROM tasks WHERE device=? AND status IN ${liveSql}`).all(device) as { id: string; user_id: string | null }[]) {
+        for (const t of this.db.prepare(`SELECT id,user_id FROM tasks WHERE device=? AND boot IS NOT NULL AND status IN ${liveSql}`).all(device) as { id: string; user_id: string | null }[]) {
           const taskId = String(t.id);
           this.finish(
             taskId,
@@ -1923,8 +2266,26 @@ export class Store {
         }
       }
       if (catalog) this.db.prepare('INSERT INTO device_catalog VALUES(?,?) ON CONFLICT(device) DO UPDATE SET catalog=excluded.catalog').run(device, JSON.stringify(catalog));
-      this.db.prepare('UPDATE devices SET boot=?,seen=?,last_seen=MAX(COALESCE(last_seen,0),?),platform=?,agent_version=COALESCE(?,agent_version) WHERE id=?')
-        .run(boot, ready ? now : 0, now, platform, agentVersion ?? null, device);
+      const parsedCaps = parseDeviceCaps(dev.caps) ?? ['read'];
+      const approvalMode = normalizeApprovalMode(dev.approval_mode);
+      const curPolicyRev = Number(dev.policy_revision ?? 1);
+      const curSyncedRev = Number(dev.synced_policy_revision ?? 0);
+      let nextSyncedRev = curSyncedRev;
+      if (appliedPolicyRevision !== undefined && Number.isFinite(appliedPolicyRevision)) {
+        nextSyncedRev = Math.max(curSyncedRev, Math.min(curPolicyRev, Math.floor(appliedPolicyRevision)));
+      } else if (curSyncedRev === 0 && curPolicyRev === 1 && ready) {
+        nextSyncedRev = 1;
+      } else if (policy) {
+        const uploadedCaps = [...policy.capabilities].sort().join(',');
+        const currentCapsKey = parsedCaps.slice().sort().join(',');
+        const uploadedMode = policy.approvalMode ?? 'client';
+        if (uploadedCaps === currentCapsKey && uploadedMode === approvalMode) {
+          nextSyncedRev = curPolicyRev;
+        }
+      }
+
+      this.db.prepare('UPDATE devices SET boot=?,seen=?,last_seen=MAX(COALESCE(last_seen,0),?),platform=?,agent_version=COALESCE(?,agent_version),synced_policy_revision=? WHERE id=?')
+        .run(boot, ready ? now : 0, now, platform, agentVersion ?? null, nextSyncedRev, device);
       if (policy) {
         this.db.prepare('UPDATE devices SET policy=?, policy_updated_at=? WHERE id=?')
           .run(JSON.stringify(policy), now, device);
@@ -1946,34 +2307,46 @@ export class Store {
         }
         this.applyTaskUpdate(u, device, boot, now, ack, taskEvents, freedUsers);
       }
-      const approvalMode = normalizeApprovalMode(dev.approval_mode);
       const ownerRow = dev.user_id
         ? (this.db.prepare('SELECT email FROM users WHERE id=?').get(dev.user_id) as { email?: string | null } | undefined)
         : undefined;
-      const parsedCaps = parseDeviceCaps(dev.caps);
       const deviceMeta = {
         ...(dev.name ? { deviceName: String(dev.name).slice(0, 128) } : {}),
         ...(ownerRow?.email ? { userEmail: String(ownerRow.email).slice(0, 256) } : {}),
-        ...(parsedCaps ? { capabilities: parsedCaps } : {})
+        capabilities: parsedCaps,
+        policyRevision: curPolicyRev
       };
-      const active = this.db.prepare(`SELECT * FROM tasks WHERE device=? AND status IN ${liveSql} ORDER BY created`).all(device) as TaskRow[];
+      const active = this.db.prepare(`SELECT * FROM tasks WHERE device=? AND boot IS NOT NULL AND status IN ${liveSql} ORDER BY created`).all(device) as TaskRow[];
       if (!ready) return { jobs: [], cancel: active.filter(task => task.cancel).map(task => task.id), ack, approvalMode, gatewayVersion: projectVersion, ...deviceMeta };
       const deviceSlots = Math.max(0, maxActive - active.length);
       let dispatchLimit = deviceSlots;
       if (dev.user_id && dispatchLimit > 0) {
-        const userLiveRow = this.db.prepare(`SELECT count(*) AS n FROM tasks WHERE user_id=? AND status IN ${liveSql}`).get(dev.user_id) as { n: number };
+        const userLiveRow = this.db.prepare(`SELECT count(*) AS n FROM tasks WHERE user_id=? AND boot IS NOT NULL AND status IN ${liveSql}`).get(dev.user_id) as { n: number };
         dispatchLimit = Math.min(deviceSlots, Math.max(0, this.maxUserActive - Number(userLiveRow.n)));
       }
       const pending = dispatchLimit > 0
-        ? (this.db.prepare("SELECT * FROM tasks WHERE device=? AND status='queued' AND deadline>? ORDER BY created LIMIT ?").all(device, now, dispatchLimit) as TaskRow[])
+        ? (this.db.prepare("SELECT * FROM tasks WHERE device=? AND status='queued' AND deadline>? ORDER BY created").all(device, now) as TaskRow[])
         : [];
+      const dispatchedPending: TaskRow[] = [];
       for (const t of pending) {
+        if (dispatchedPending.length >= dispatchLimit) break;
+        let parsedArgs: Record<string, unknown> = {};
+        try { parsedArgs = JSON.parse(String(t.args)) as Record<string, unknown>; } catch { parsedArgs = {}; }
+        let allowed = false;
+        try { allowed = parsedCaps.includes(capability(t.op, parsedArgs)); } catch { allowed = false; }
+        if (!allowed) {
+          this.finish(t.id, 'denied', 'Permission restricted before execution.', undefined, 'permission_restricted');
+          taskEvents.push(t.id);
+          if (t.user_id) freedUsers.add(String(t.user_id));
+          continue;
+        }
         const leaseDeadline = Math.min(Number(t.created) + this.maxTaskLifetimeMs, now + this.taskLeaseMs);
         this.db.prepare("UPDATE tasks SET status='dispatched',boot=?,changed=?,deadline=? WHERE id=?").run(boot, now, leaseDeadline, t.id);
         this.db.prepare("UPDATE usage_events SET status='dispatched' WHERE task_id=?").run(t.id);
         this.audit('task_dispatched', { id: t.id, device }, t.user_id);
+        dispatchedPending.push(t);
       }
-      const jobs = [...active.filter(t => t.status === 'dispatched'), ...pending].map(t => ({ id: t.id, op: t.op, args: JSON.parse(t.args) }));
+      const jobs = [...active.filter(t => t.status === 'dispatched'), ...dispatchedPending].map(t => ({ id: t.id, op: t.op, args: JSON.parse(t.args) }));
       return { jobs, cancel: active.filter(t => t.cancel).map(t => t.id), ack, approvalMode, gatewayVersion: projectVersion, ...deviceMeta };
     });
     if (reply) {

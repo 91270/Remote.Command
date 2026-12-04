@@ -239,7 +239,9 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
   let unreachableAttempts = 0;
   let autoRepairing = false;
   let notifiedGatewayVersion = '';
-  type Active = { state: Update; abort: AbortController; finished?: Promise<void> };
+  let appliedPolicyRevision = 0;
+  let lastSentPolicyRevision = 0;
+  type Active = { op: Work['op']; args: Work['args']; state: Update; abort: AbortController; deniedByPolicy?: boolean; finished?: Promise<void> };
   const jobs = new Map<string, Active>();
   const syncedSeq = new Map<string, number>();
   const pendingTerminals = await loadPendingTerminals(cfg, auth.id, {
@@ -405,9 +407,13 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
     if (jobs.has(job.id) || pendingTerminals.has(job.id) || jobs.size >= maxActive) return;
     let initialCapability: Capability | undefined;
     try { initialCapability = capability(job.op, job.args); } catch { /* validated in task body */ }
-    const approvalOutput = 'Confirm on the device (press y/n in the Agent terminal or use the Agent CLI). Approval expires after five minutes.';
+    const approvalOutput = process.stdin.isTTY
+      ? 'Confirm on the device (press y/n in the Agent terminal or use the Agent CLI). Approval expires after five minutes.'
+      : 'Local terminal approval is enabled, but this Agent has no interactive terminal. Confirm with `remote-command agent decide`, cancel in /manage, or turn off local confirmation under Device Advanced Settings.';
     const requiresApproval = !cancel && initialCapability !== undefined && needsLocalApproval(approvalMode, initialCapability);
     const active: Active = {
+      op: job.op,
+      args: job.args,
       state: requiresApproval
         ? { id: job.id, status: 'awaiting_approval', seq: 1, output: approvalOutput }
         : { id: job.id, status: 'running', seq: 1 },
@@ -494,6 +500,10 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
           }
         }
         signal.throwIfAborted();
+        if (!grantedCapabilities.includes(effective)) {
+          state('denied', 'Permission restricted on this device before execution.');
+          return;
+        }
         state('running');
         if (job.op === 'disconnect') {
           state('succeeded', 'Remote Agent is disconnecting. Restart it locally to accept remote work again.');
@@ -518,6 +528,10 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
           state(result.isError ? 'failed' : 'succeeded', clip(output), result, false);
         }
       } catch (e) {
+        if (active.deniedByPolicy) {
+          state('denied', 'Permission restricted on this device before execution.', undefined, false);
+          return;
+        }
         const cancelled = signal.aborted;
         state(cancelled ? (effective === 'write' && active.state.status === 'running' ? 'interrupted' : 'cancelled') : 'failed',
           cancelled ? 'Cancellation received. If a write had already begun, check the workspace before retrying.' : clip(errorText(e)),
@@ -595,7 +609,9 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
       }
     }
 
-    const hasUploadPayload = updatesToSend.length > 0 || needsCatalog || needsPolicy;
+    const sentPolicyRevision = appliedPolicyRevision;
+    const needsPolicyRevisionAck = sentPolicyRevision > lastSentPolicyRevision;
+    const hasUploadPayload = updatesToSend.length > 0 || needsCatalog || needsPolicy || needsPolicyRevisionAck;
     const canLongPoll = agentLongPollMs > 0 && ready && !disconnectTask && !hasUploadPayload && pendingTerminals.size === 0;
     const pollWaitMs = jobs.size > 0 ? Math.min(agentLongPollMs, leaseRenewMs) : agentLongPollMs;
     const lpAbort = canLongPoll && pollWaitMs > 0 ? new AbortController() : undefined;
@@ -612,6 +628,7 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
         ready,
         updates: updatesToSend,
         agentVersion: projectVersion,
+        ...(sentPolicyRevision > 0 ? { appliedPolicyRevision: sentPolicyRevision } : {}),
         ...(needsCatalog ? { catalog: catalogToSend } : {}),
         ...(needsPolicy ? { policy: policyToSend } : {}),
         ...(lpAbort ? { waitMs: pollWaitMs } : {})
@@ -660,6 +677,9 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
     hasSynced = true;
     syncOnline = true;
     lastSync = Date.now();
+    if (sentPolicyRevision > lastSentPolicyRevision) {
+      lastSentPolicyRevision = sentPolicyRevision;
+    }
     if (needsPolicy && policyJsonToSend) {
       lastSentPolicyJson = policyJsonToSend;
     }
@@ -685,12 +705,30 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
         grantedCapabilities = reply.capabilities;
         policyInputsChanged = true;
         if (hasPrintedReady) ui.info(`🛡️ Permissions synced: ${grantedCapabilities.join(', ')}`);
+        for (const active of jobs.values()) {
+          if (active.state.status === 'awaiting_approval') {
+            try {
+              const reqCap = capability(active.op, active.args);
+              if (!grantedCapabilities.includes(reqCap)) {
+                active.deniedByPolicy = true;
+                active.abort.abort();
+              }
+            } catch {
+              // ignored
+            }
+          }
+        }
       }
     }
     if (reply.approvalMode && reply.approvalMode !== approvalMode) {
       approvalMode = reply.approvalMode;
       policyInputsChanged = true;
       if (hasPrintedReady) ui.approvalModeChanged(approvalMode);
+    }
+    if (reply.policyRevision && reply.policyRevision > appliedPolicyRevision) {
+      appliedPolicyRevision = reply.policyRevision;
+      hasMoreUpdates = true;
+      dirtyVersion++;
     }
     if (policyInputsChanged) {
       void refreshPolicy(true);

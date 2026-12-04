@@ -1684,3 +1684,135 @@ test('Multi-tenant hardening: /mcp 413/429, Agent batch splitting, active-job lo
     await rm(temp, { recursive: true, force: true });
   }
 });
+
+test('Remote approval modes (smart without terminal) and live tightening cancelling local awaiting approval', { timeout: 60000 }, async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'rcm-e2e-approval33-'));
+  const db = join(temp, 'gateway.sqlite');
+  const ws = join(temp, 'ws');
+  const stateDir = join(temp, 'state');
+  const config = join(temp, 'agent.json');
+  const gwPort = await port();
+  const origin = `http://127.0.0.1:${gwPort}`;
+
+  let gateway, agent, client;
+  try {
+    await mkdir(ws);
+    await writeFile(join(ws, 'readme.txt'), 'hello-33', 'utf8');
+    await mkdir(stateDir, { mode: 0o700 });
+    await writeFile(config, JSON.stringify({ gateway: origin, workspace: ws, stateDir, allowInsecureLoopback: true }));
+
+    const seed = new Store(db);
+    const adminRes = seed.createGoogleUser({ sub: 'e2e-33-sub', email: 'e2e33@example.com', displayName: 'E2E 33', avatarUrl: null, adminEmails: new Set() });
+    assert.equal(adminRes.status, 'ok');
+    const user = adminRes.user;
+
+    const accessTok = secret(), dashTok = secret(), dashCsrf = secret();
+    seed.putAuth(accessTok, 'access', 3600_000, { userId: user.id, scope: 'remote:use' });
+    seed.putAuth(dashTok, 'dashboard', 3600_000, { userId: user.id, username: user.email, role: user.role, csrf: dashCsrf });
+
+    // Pair device in Smart remote approval mode + client local mode (headless service agent without TTY)
+    const inviteToken = seed.invite('smart-mac', ['read', 'write', 'exec'], user.id, 'client', 'smart');
+    const credential = secret();
+    const dev = seed.pair(inviteToken, credential);
+    await writeFile(join(stateDir, 'identity.json'), JSON.stringify({ origin, id: dev.id, credential }), { mode: 0o600 });
+    seed.db.close();
+
+    const env = {
+      ...process.env,
+      STATE_DB: db,
+      PUBLIC_ORIGIN: origin,
+      ALLOW_INSECURE_LOOPBACK: '1',
+      PORT: String(gwPort),
+      BIND_HOST: '127.0.0.1',
+      OWNER_KEY: secret(),
+      GOOGLE_CLIENT_ID: 'fixture-google-client',
+      GOOGLE_CLIENT_SECRET: 'fixture-google-secret',
+      RCM_LONG_POLL_MS: '5000',
+      RCM_SYNC_WAIT_MS: '5000',
+      RCM_AGENT_LONG_POLL_MS: '5000'
+    };
+
+    gateway = start(['dist/gateway.js'], { env });
+    await until(async () => (await fetch(origin + '/healthz')).ok);
+
+    agent = start(['dist/agent.js', 'run', config], { env });
+    const dashHeaders = { Cookie: `rcm_dashboard=${dashTok}`, 'X-CSRF-Token': dashCsrf, 'Content-Type': 'application/json', Origin: origin };
+    await until(async () => {
+      const ov = await (await fetch(origin + '/manage/api/overview', { headers: { Cookie: `rcm_dashboard=${dashTok}` } })).json();
+      const d = ov.devices?.find(x => x.id === dev.id);
+      return d?.online && d?.policySyncStatus === 'synced';
+    });
+
+    client = new Client({ name: 'e2e-33-client', version: '1.0.0' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(origin + '/mcp'), {
+      requestInit: { headers: jwt(accessTok) }
+    }));
+
+    // 1. Read runs automatically in Smart mode
+    const readRes = await client.callTool({ name: 'read_file', arguments: { device_id: dev.id, path: join(ws, 'readme.txt') } });
+    assert.equal(readRes.isError, undefined);
+    assert.match(readRes.content[0].text, /hello-33/);
+
+    // 2. Write returns awaiting_approval + approval_url without touching disk; deny leaves zero side effects
+    const denyTarget = join(ws, 'should-not-exist.txt');
+    const writePending1 = JSON.parse((await client.callTool({ name: 'write_file', arguments: { device_id: dev.id, path: denyTarget, content: 'nope' } })).content[0].text);
+    assert.equal(writePending1.status, 'awaiting_approval');
+    assert.equal(writePending1.approval_source, 'remote');
+    assert.equal(writePending1.approval_url, `${origin}/manage?approve=${writePending1.call_id}`);
+
+    const denyHttp = await fetch(`${origin}/manage/api/tasks/${writePending1.call_id}/deny`, {
+      method: 'POST', headers: dashHeaders, body: JSON.stringify({ digest: writePending1.args_digest })
+    });
+    assert.equal(denyHttp.status, 200);
+    const deniedOutcome = JSON.parse((await client.callTool({ name: 'get_tool_result', arguments: { call_id: writePending1.call_id } })).content[0].text);
+    assert.equal(deniedOutcome.status, 'denied');
+    await assert.rejects(readFile(denyTarget, 'utf8'));
+
+    // 3. Second write approved remotely via /manage/api/tasks/:id/approve wakes agent, executes once, and finishes
+    const approveTarget = join(ws, 'approved-once.txt');
+    const writePending2 = JSON.parse((await client.callTool({ name: 'write_file', arguments: { device_id: dev.id, path: approveTarget, content: 'approved-33' } })).content[0].text);
+    const appHttp = await fetch(`${origin}/manage/api/tasks/${writePending2.call_id}/approve`, {
+      method: 'POST', headers: dashHeaders, body: JSON.stringify({ digest: writePending2.args_digest })
+    });
+    assert.equal(appHttp.status, 200);
+    await until(async () => {
+      const check = await client.callTool({ name: 'get_tool_result', arguments: { call_id: writePending2.call_id } });
+      return check.content?.[0]?.text?.includes('Successfully wrote');
+    });
+    assert.equal(await readFile(approveTarget, 'utf8'), 'approved-33');
+
+    // 4. Enable local strict mode, trigger local awaiting_approval, then tighten device to read-only -> Agent cancels local approval and even calling decide approve cannot run it!
+    assert.equal((await fetch(`${origin}/manage/api/devices/${dev.id}/policy`, {
+      method: 'POST', headers: dashHeaders,
+      body: JSON.stringify({ capabilities: ['read', 'write', 'exec'], approvalMode: 'strict', remoteApprovalMode: 'full' })
+    })).status, 200);
+    await until(async () => {
+      const ov = await (await fetch(origin + '/manage/api/overview', { headers: { Cookie: `rcm_dashboard=${dashTok}` } })).json();
+      const d = ov.devices.find(x => x.id === dev.id);
+      return d?.approvalMode === 'strict' && d?.policySyncStatus === 'synced';
+    });
+
+    const tightenedTarget = join(ws, 'tightened.txt');
+    const localPending = JSON.parse((await client.callTool({
+      name: 'write_file', arguments: { device_id: dev.id, path: tightenedTarget, content: 'should-not-write' }
+    })).content[0].text);
+    assert.equal(localPending.status, 'awaiting_approval');
+
+    assert.equal((await fetch(`${origin}/manage/api/devices/${dev.id}/policy`, {
+      method: 'POST', headers: dashHeaders,
+      body: JSON.stringify({ capabilities: ['read'], approvalMode: 'strict', remoteApprovalMode: 'full' })
+    })).status, 200);
+
+    await until(async () => {
+      const r = await fetch(`${origin}/manage/api/tasks/${localPending.call_id}`, { headers: { Cookie: `rcm_dashboard=${dashTok}` } });
+      const b = await r.json();
+      return b.status === 'denied';
+    });
+    await assert.rejects(readFile(tightenedTarget, 'utf8'));
+  } finally {
+    await client?.close().catch(() => {});
+    await stop(agent);
+    await stop(gateway);
+    await rm(temp, { recursive: true, force: true });
+  }
+});

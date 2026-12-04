@@ -4,16 +4,28 @@ export const FREE_QUOTA = 10000;
 export const terminalStates = new Set(['succeeded', 'failed', 'denied', 'cancelled', 'timed_out', 'interrupted']);
 
 export const labels = {
-  queued: '排队中', dispatched: '已派发', awaiting_approval: '待本机确认', running: '运行中',
+  queued: '排队中', dispatched: '已派发', awaiting_approval: '待确认', running: '运行中',
   succeeded: '已完成', failed: '失败', denied: '已拒绝', cancelled: '已取消', timed_out: '已超时', interrupted: '已中断'
 };
 
 export const capabilityNames = { read: '读取', write: '写入', exec: '命令' };
 
 export const approvalModeLabels = {
-  client: '客户端确认',
-  'exec-only': '命令需本机确认',
+  client: '关闭本机终端确认（默认）',
+  'exec-only': '仅命令需本机确认',
   strict: '写入与命令需本机确认'
+};
+
+export const remoteApprovalModeLabels = {
+  full: '完全访问',
+  smart: '帮我审批',
+  ask: '请求批准'
+};
+
+export const capabilityProfiles = {
+  full: { label: '完整能力（读 / 写 / 命令）', capabilities: ['read', 'write', 'exec'] },
+  readwrite: { label: '读写文件（读 / 写）', capabilities: ['read', 'write'] },
+  readonly: { label: '仅读取（只读）', capabilities: ['read'] }
 };
 
 export const permissionPresets = {
@@ -130,6 +142,7 @@ export const state = {
   },
   activePromptCat: 'inspect',
   currentTask: '',
+  pendingApprovalTask: null,
   openTaskSummary: null,
   taskDetailRequestSeq: 0,
   refreshing: false,

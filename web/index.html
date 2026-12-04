@@ -352,8 +352,8 @@
               <p>不会。你的设备仍保持配对状态，只是会暂停新的设备工具调用，待次月重置或升级 Pro 后立即恢复。</p>
             </details>
             <details>
-              <summary>哪些操作会触发本地人工审批？</summary>
-              <p>所有写文件、修改配置、执行终端命令、终止进程和断开 Agent 等敏感操作均会在目标设备终端等待人工确认。</p>
+              <summary>三种审批模式和本机确认分别是什么机制？</summary>
+              <p>每台设备可独立设置远端「审批模式」（完全访问 / 帮我审批 / 请求批准）与设备「能力范围」（仅读取 / 读写文件 / 完整能力）：完全访问直接在授权范围内执行；帮我审批自动放行只读操作，写入和命令需在本控制台一键确认（支持按工具或简单命令前缀记住放行）；请求批准则每次读写和命令都需在控制台确认。如在设备高级设置开启本机终端确认，还需在目标电脑终端按 y/n。ChatGPT 等客户端自身也可能展示应用确认弹窗，两者互不冲突。</p>
             </details>
             <details>
               <summary>多台 AI 客户端可以共享同一账号下的设备吗？</summary>
@@ -727,20 +727,37 @@
       <div class="dialog-heading"><h2 id="pair-title">创建一次性令牌</h2><button type="button" data-close class="icon-button" aria-label="关闭">×</button></div>
       <p class="dialog-sub">生成一个 10 分钟内有效的配对令牌，用于无浏览器环境的设备接入。</p>
       <label for="device-name">设备名称</label><input id="device-name" name="name" type="text" maxlength="80" placeholder="例如：MacBook-Pro" required>
-      <fieldset class="cap-group"><legend>权限模式</legend>
+      <p class="notice info">文件工具仅在目标设备工作区目录内生效；终端命令（exec）将以目标电脑当前系统账号权限运行。客户端自身的确认提示仍有效。</p>
+      <fieldset class="cap-group"><legend>审批模式</legend>
         <div class="cap-list">
           <label class="cap-option">
-            <input type="radio" name="permissionPreset" value="full" checked>
-            <span class="cap-text"><strong>完全访问</strong><small>允许读取、写入和运行命令，直接执行</small></span>
+            <input type="radio" name="remoteApprovalMode" value="full" checked>
+            <span class="cap-text"><strong>完全访问</strong><small>设备授权操作直接执行，Remote.Command 不再逐次询问</small></span>
             <span class="cap-badge recommended">推荐</span>
           </label>
           <label class="cap-option">
-            <input type="radio" name="permissionPreset" value="safe">
-            <span class="cap-text"><strong>安全模式</strong><small>允许读取和写入，运行命令前需要授权</small></span>
+            <input type="radio" name="remoteApprovalMode" value="smart">
+            <span class="cap-text"><strong>帮我审批</strong><small>读取/搜索自动放行；写入与命令先在控制台确认并支持记住规则</small></span>
           </label>
           <label class="cap-option">
-            <input type="radio" name="permissionPreset" value="readonly">
-            <span class="cap-text"><strong>仅读取</strong><small>仅浏览和搜索工作区文件，禁止修改与运行命令</small></span>
+            <input type="radio" name="remoteApprovalMode" value="ask">
+            <span class="cap-text"><strong>请求批准</strong><small>每次实际读写文件或运行命令前均在控制台确认（状态轮询不打扰）</small></span>
+          </label>
+        </div>
+      </fieldset>
+      <fieldset class="cap-group"><legend>设备能力范围</legend>
+        <div class="cap-list">
+          <label class="cap-option">
+            <input type="radio" name="capabilityProfile" value="full" checked>
+            <span class="cap-text"><strong>完整能力（读 / 写 / 命令）</strong><small>允许读取、修改文件与执行终端命令</small></span>
+          </label>
+          <label class="cap-option">
+            <input type="radio" name="capabilityProfile" value="readwrite">
+            <span class="cap-text"><strong>读写文件（读 / 写）</strong><small>允许读写工作区文件，禁止运行终端命令</small></span>
+          </label>
+          <label class="cap-option">
+            <input type="radio" name="capabilityProfile" value="readonly">
+            <span class="cap-text"><strong>仅读取（只读）</strong><small>仅浏览和搜索工作区文件，禁止修改与运行命令</small></span>
           </label>
         </div>
       </fieldset>
@@ -784,24 +801,42 @@
           <div class="pairing-preview-main">
             <span class="subtle">请求配对的设备</span>
             <strong id="verify-host"></strong>
+            <small id="verify-workspace" class="subtle" hidden></small>
             <small id="verify-expiry" class="subtle"></small>
           </div>
           <span class="pill">待确认</span>
         </div>
-        <fieldset class="cap-group"><legend>权限模式</legend>
+        <p class="notice info">文件工具受目标工作区与本机目录规则限制；终端命令（exec）将以目标电脑系统账号权限运行。后续可在控制台随时调整审批模式与能力范围。</p>
+        <fieldset class="cap-group"><legend>审批模式</legend>
           <div class="cap-list">
             <label class="cap-option">
-              <input type="radio" name="permissionPreset" value="full" checked>
-              <span class="cap-text"><strong>完全访问</strong><small>允许读取、写入和运行命令，直接执行</small></span>
+              <input type="radio" name="remoteApprovalMode" value="full" checked>
+              <span class="cap-text"><strong>完全访问</strong><small>设备授权操作直接执行，Remote.Command 不再逐次询问</small></span>
               <span class="cap-badge recommended">推荐</span>
             </label>
             <label class="cap-option">
-              <input type="radio" name="permissionPreset" value="safe">
-              <span class="cap-text"><strong>安全模式</strong><small>允许读取和写入，运行命令前需要授权</small></span>
+              <input type="radio" name="remoteApprovalMode" value="smart">
+              <span class="cap-text"><strong>帮我审批</strong><small>读取/搜索自动放行；写入与命令先在控制台确认并支持记住规则</small></span>
             </label>
             <label class="cap-option">
-              <input type="radio" name="permissionPreset" value="readonly">
-              <span class="cap-text"><strong>仅读取</strong><small>仅浏览和搜索工作区文件，禁止修改与运行命令</small></span>
+              <input type="radio" name="remoteApprovalMode" value="ask">
+              <span class="cap-text"><strong>请求批准</strong><small>每次实际读写文件或运行命令前均在控制台确认（状态轮询不打扰）</small></span>
+            </label>
+          </div>
+        </fieldset>
+        <fieldset class="cap-group"><legend>设备能力范围</legend>
+          <div class="cap-list">
+            <label class="cap-option">
+              <input type="radio" name="capabilityProfile" value="full" checked>
+              <span class="cap-text"><strong>完整能力（读 / 写 / 命令）</strong><small>允许读取、修改文件与执行终端命令</small></span>
+            </label>
+            <label class="cap-option">
+              <input type="radio" name="capabilityProfile" value="readwrite">
+              <span class="cap-text"><strong>读写文件（读 / 写）</strong><small>允许读写工作区文件，禁止运行终端命令</small></span>
+            </label>
+            <label class="cap-option">
+              <input type="radio" name="capabilityProfile" value="readonly">
+              <span class="cap-text"><strong>仅读取（只读）</strong><small>仅浏览和搜索工作区文件，禁止修改与运行命令</small></span>
             </label>
           </div>
         </fieldset>
@@ -822,7 +857,38 @@
     <p id="task-purged-notice" class="notice" hidden></p>
     <h3>输出与结果</h3>
     <pre id="task-output" class="output"></pre>
-    <div class="dialog-actions"><button id="refresh-task-detail" type="button" class="secondary">刷新详情</button><button id="cancel-task" type="button" class="danger">请求取消任务</button><button type="button" data-close class="secondary">关闭</button></div>
+    <div class="dialog-actions"><button id="open-task-approval" type="button" class="primary" hidden>前往审批</button><button id="refresh-task-detail" type="button" class="secondary">刷新详情</button><button id="cancel-task" type="button" class="danger">请求取消任务</button><button type="button" data-close class="secondary">关闭</button></div>
+  </dialog>
+
+  <!-- Remote One-Click Approval Dialog -->
+  <dialog id="remote-approval-dialog" class="wide-dialog" aria-labelledby="remote-approval-title">
+    <div class="dialog-heading"><h2 id="remote-approval-title">请求批准远程操作</h2><button type="button" data-close class="icon-button" aria-label="关闭">×</button></div>
+    <div class="pairing-preview">
+      <div class="pairing-preview-main">
+        <span class="subtle">目标设备</span>
+        <strong id="remote-approval-device"></strong>
+        <small id="remote-approval-workspace" class="subtle" hidden></small>
+        <small id="remote-approval-expires" class="subtle"></small>
+      </div>
+      <div class="remote-approval-badges">
+        <span id="remote-approval-tool" class="pill"></span>
+        <span id="remote-approval-cap" class="pill"></span>
+      </div>
+    </div>
+    <p class="notice info">此审批单次绑定上方设备与下方精确参数。聊天文本回复或模型预览均无法代替本人确认。</p>
+    <h3>精确调用参数</h3>
+    <pre id="remote-approval-args" class="output"></pre>
+    <p class="subtle">参数校验摘要：<code id="remote-approval-digest"></code></p>
+    <label id="remote-approval-remember-wrap" class="checkbox-row" hidden>
+      <input id="remote-approval-remember" type="checkbox">
+      <span id="remote-approval-remember-label"></span>
+    </label>
+    <p id="remote-approval-error" class="error" role="alert"></p>
+    <div class="dialog-actions">
+      <button type="button" data-close class="secondary">暂不处理</button>
+      <button id="remote-approval-deny" type="button" class="danger">拒绝</button>
+      <button id="remote-approval-approve" type="button" class="primary">批准执行</button>
+    </div>
   </dialog>
 
   <!-- Admin User Plan Dialog -->

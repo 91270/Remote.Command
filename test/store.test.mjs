@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store, describeTaskOutcome, evaluateMonthlySoftQuota } from '../dist/store.js';
-import { compareSemver, devicePolicy, endpoint, evaluateVersionStatus, hash, parseSemver, projectVersion, secret, syncReply } from '../dist/protocol.js';
+import { compareSemver, describeApprovalRuleCandidate, devicePolicy, endpoint, evaluateVersionStatus, extractSafeCommandPrefix, hash, parseSemver, projectVersion, secret, syncReply } from '../dist/protocol.js';
 
 test('store: invites, capability checks, lost responses, replacement, terminal acknowledgement and revocation', () => {
   const tmp = mkdtempSync(join(tmpdir(), 'rcm-store-'));
@@ -159,7 +159,7 @@ test('schema v1->v2 migration backfills duration_ms and desensitized usage_event
   const file = join(folder, 'gateway.sqlite');
   let store = new Store(file);
   try {
-    assert.equal(store.db.prepare('PRAGMA user_version').get().user_version, 4);
+    assert.equal(store.db.prepare('PRAGMA user_version').get().user_version, 5);
     const created = store.createGoogleUser({
       sub: 'sub-migrate-v2',
       email: 'migrate@example.com',
@@ -178,7 +178,7 @@ test('schema v1->v2 migration backfills duration_ms and desensitized usage_event
     store.db.close();
 
     store = new Store(file);
-    assert.equal(store.db.prepare('PRAGMA user_version').get().user_version, 4);
+    assert.equal(store.db.prepare('PRAGMA user_version').get().user_version, 5);
     const cols = store.db.prepare('PRAGMA table_info(usage_events)').all().map(c => c.name);
     assert.equal(cols.includes('args'), false);
     assert.equal(cols.includes('output'), false);
@@ -316,7 +316,7 @@ test('schema v2->v3 migration and short-lived relay payload purge preserve metad
     store.db.close();
 
     store = new Store(file);
-    assert.equal(store.db.prepare('PRAGMA user_version').get().user_version, 4);
+    assert.equal(store.db.prepare('PRAGMA user_version').get().user_version, 5);
 
     const now = Date.now();
     // Backdate expiredDone to 31m ago, freshDone to 5m ago, activeTask to 40m ago (with future deadline)
@@ -410,7 +410,7 @@ test('schema v3->v4 migration, billable monthly metering, redeem codes, idempote
     store.db.exec('DELETE FROM usage_monthly; PRAGMA user_version = 3;');
     store.db.close();
     store = new Store(file);
-    assert.equal(store.db.prepare('PRAGMA user_version').get().user_version, 4);
+    assert.equal(store.db.prepare('PRAGMA user_version').get().user_version, 5);
     assert.equal(store.billableMonthlyCalls(freeId), 2);
 
     // Next UTC month automatically resets billableMonthlyCalls to 0
@@ -982,6 +982,153 @@ test('store: WAL PRAGMAs, auth/task indexes, recentTaskSummaries without payload
     assert.equal(Number(db.db.prepare('SELECT count(*) AS n FROM auth').get().n), 0);
   } finally {
     db.db.close();
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('protocol: extractSafeCommandPrefix and describeApprovalRuleCandidate reject chaining and allow simple commands', () => {
+  assert.equal(extractSafeCommandPrefix('ls -la'), 'ls');
+  assert.equal(extractSafeCommandPrefix('git status -s'), 'git status');
+  assert.equal(extractSafeCommandPrefix('npm test -- --grep foo'), 'npm test');
+  assert.equal(extractSafeCommandPrefix('/usr/bin/python3 -m unittest'), '/usr/bin/python3');
+
+  // Shell metacharacters / chaining / redirection / subshells / quotes must be rejected
+  for (const unsafe of [
+    '',
+    '   ',
+    'npm test && rm -rf /',
+    'git status; id',
+    'ls | grep secret',
+    'cat a.txt > b.txt',
+    'echo $(whoami)',
+    'echo `id`',
+    'npm test\nrm -rf /',
+    'sh -c "rm -rf /"',
+    "python3 -c 'import os'"
+  ]) {
+    assert.equal(extractSafeCommandPrefix(unsafe), null, `Expected unsafe prefix null for: ${unsafe}`);
+  }
+
+  assert.deepEqual(describeApprovalRuleCandidate('dc_call', { tool: 'move_file', arguments: { source: 'a', destination: 'b' } }), {
+    kind: 'tool',
+    pattern: 'move_file',
+    label: '工具 move_file'
+  });
+  assert.deepEqual(describeApprovalRuleCandidate('dc_call', { tool: 'start_process', arguments: { command: 'npm test' } }), {
+    kind: 'command_prefix',
+    pattern: 'npm test',
+    label: '命令前缀 npm test'
+  });
+  assert.equal(describeApprovalRuleCandidate('dc_call', { tool: 'start_process', arguments: { command: 'npm test && whoami' } }), null);
+  assert.equal(describeApprovalRuleCandidate('dc_call', { tool: 'kill_process', arguments: { pid: 123 } }), null);
+  assert.equal(describeApprovalRuleCandidate('disconnect', {}), null);
+});
+
+test('store: remote approval modes (full/smart/ask), single-use binding, remembered rules, tightening rechecks, and offline sync status', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'rcm-store-approval-'));
+  const dbPath = join(tmp, 'gateway.sqlite');
+  let store = new Store(dbPath);
+  try {
+    const admin = store.createGoogleUser({ sub: 'sub-33-a', email: 'a33@example.com', displayName: 'A', avatarUrl: null, adminEmails: new Set() });
+    assert.equal(admin.status, 'ok');
+    const userId = admin.user.id;
+
+    // Pair device in full mode, start online and ack initial policy revision
+    const dev = store.pair(store.invite('mac-33', ['read', 'write', 'exec'], userId, 'client', 'full'), secret());
+    const otherDev = store.pair(store.invite('other-33', ['read', 'write'], userId, 'exec-only', 'smart'), secret());
+    const boot = randomUUID();
+    const r1 = store.sync(dev.id, boot, 'darwin', []);
+    assert.equal(r1.policyRevision, 1);
+    store.sync(dev.id, boot, 'darwin', [], undefined, true, undefined, undefined, r1.policyRevision);
+    assert.equal(store.devices(userId).find(d => d.id === dev.id)?.policySyncStatus, 'synced');
+
+    // Compare directory listing across all 3 modes: full/smart skip approval, ask requires approval
+    const readFull = store.submit(dev.id, 'dc_call', { tool: 'list_directory', arguments: { path: '.' } }, userId);
+    assert.equal(readFull.status, 'queued');
+    store.cancel(readFull.id, userId);
+
+    assert.equal(store.setDeviceRemoteApprovalMode(dev.id, 'smart', userId), true);
+    const readSmart = store.submit(dev.id, 'dc_call', { tool: 'list_directory', arguments: { path: '.' } }, userId);
+    assert.equal(readSmart.status, 'queued');
+    store.cancel(readSmart.id, userId);
+
+    // Smart requires approval for write/delete/exec and cannot execute before approval
+    const writeSmart = store.submit(dev.id, 'dc_call', { tool: 'move_file', arguments: { source: 'a.txt', destination: 'b.txt' } }, userId);
+    assert.equal(writeSmart.status, 'awaiting_approval');
+    assert.equal(writeSmart.approvalSource, 'remote');
+    assert.equal(store.sync(dev.id, boot, 'darwin', []).jobs.length, 0);
+
+    // Mismatched digest is rejected; valid approve queues once & prevents replay
+    assert.throws(() => store.decideRemoteApproval(writeSmart.id, 'approve', userId, { digest: 'wrong-digest' }), /do not match/);
+    const approved = store.decideRemoteApproval(writeSmart.id, 'approve', userId, {
+      digest: writeSmart.approvalDigest,
+      remember: true
+    });
+    assert.equal(approved.status, 'queued');
+    assert.throws(() => store.decideRemoteApproval(writeSmart.id, 'approve', userId), /already been resolved/);
+
+    // Subsequent move_file on smart mode reuses remembered rule
+    const secondWrite = store.submit(dev.id, 'dc_call', { tool: 'move_file', arguments: { source: 'c.txt', destination: 'd.txt' } }, userId);
+    assert.equal(secondWrite.status, 'queued');
+    store.cancel(secondWrite.id, userId);
+
+    // Remembered start_process prefix skips safe invocations while rejecting chained commands
+    const exec1 = store.submit(dev.id, 'dc_call', { tool: 'start_process', arguments: { command: 'npm test' } }, userId);
+    assert.equal(exec1.status, 'awaiting_approval');
+    store.decideRemoteApproval(exec1.id, 'approve', userId, { digest: exec1.approvalDigest, remember: true });
+    const exec2 = store.submit(dev.id, 'dc_call', { tool: 'start_process', arguments: { command: 'npm test -- --concurrency=1' } }, userId);
+    assert.equal(exec2.status, 'queued');
+    store.cancel(exec2.id, userId);
+    const execChained = store.submit(dev.id, 'dc_call', { tool: 'start_process', arguments: { command: 'npm test && id' } }, userId);
+    assert.equal(execChained.status, 'awaiting_approval');
+    const denied = store.decideRemoteApproval(execChained.id, 'deny', userId, { digest: execChained.approvalDigest });
+    assert.equal(denied.status, 'denied');
+    assert.equal(denied.outcome.execution, 'not_executed');
+
+    // Removing remembered rule restores prompting
+    const rules = store.devices(userId).find(d => d.id === dev.id)?.approvalRules ?? [];
+    assert.equal(rules.length, 2);
+    for (const rule of rules) assert.equal(store.deleteDeviceApprovalRule(dev.id, rule.id, userId), true);
+    const writeAfterDelete = store.submit(dev.id, 'dc_call', { tool: 'move_file', arguments: { source: 'e', destination: 'f' } }, userId);
+    assert.equal(writeAfterDelete.status, 'awaiting_approval');
+
+    // Ask mode prompts even for list_directory & verifies expiration handling
+    assert.equal(store.setDeviceRemoteApprovalMode(dev.id, 'ask', userId), true);
+    const readAsk = store.submit(dev.id, 'dc_call', { tool: 'list_directory', arguments: { path: '.' } }, userId);
+    assert.equal(readAsk.status, 'awaiting_approval');
+    store.db.prepare('UPDATE tasks SET approval_expires_at=? WHERE id=?').run(Date.now() - 1000, readAsk.id);
+    assert.throws(() => store.decideRemoteApproval(readAsk.id, 'approve', userId), /expired/);
+    assert.equal(store.task(readAsk.id)?.status, 'denied');
+
+    // Tightening to read-only immediately rejects queued/awaiting writes and leaves other device intact
+    const queuedExec = store.submit(dev.id, 'dc_call', { tool: 'start_process', arguments: { command: 'echo hi' } }, userId);
+    assert.equal(queuedExec.status, 'awaiting_approval');
+    assert.equal(store.setDevicePolicy(dev.id, ['read'], 'client', userId, 'full'), true);
+    assert.equal(store.task(writeAfterDelete.id)?.status, 'denied');
+    assert.equal(store.task(queuedExec.id)?.status, 'denied');
+    assert.throws(() => store.submit(dev.id, 'dc_call', { tool: 'write_file', arguments: { path: 'x', content: 'y' } }, userId), /not paired/);
+    assert.deepEqual(store.devices(userId).find(d => d.id === otherDev.id)?.capabilities, ['read', 'write']);
+
+    // Offline edit shows pending until reconnect sync acknowledges appliedPolicyRevision
+    store.markOffline(dev.id, boot);
+    assert.equal(store.setDevicePolicy(dev.id, ['read', 'write'], 'strict', userId, 'smart'), true);
+    const pendingView = store.devices(userId).find(d => d.id === dev.id);
+    assert.equal(pendingView?.policySyncStatus, 'pending');
+    const boot2 = randomUUID();
+    const reconn = store.sync(dev.id, boot2, 'darwin', []);
+    store.sync(dev.id, boot2, 'darwin', [], undefined, true, undefined, undefined, reconn.policyRevision);
+    assert.equal(store.devices(userId).find(d => d.id === dev.id)?.policySyncStatus, 'synced');
+
+    // Simulate v4 -> v5 upgrade retaining existing strict local approvalMode
+    store.db.exec('PRAGMA user_version = 4;');
+    store.db.close();
+    store = new Store(dbPath);
+    assert.equal(store.db.prepare('PRAGMA user_version').get().user_version, 5);
+    const migratedDev = store.devices(userId).find(d => d.id === dev.id);
+    assert.equal(migratedDev?.approvalMode, 'strict');
+    assert.equal(migratedDev?.remoteApprovalMode, 'smart');
+  } finally {
+    store.db.close();
     rmSync(tmp, { recursive: true, force: true });
   }
 });

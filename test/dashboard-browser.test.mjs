@@ -195,7 +195,16 @@ test('dashboard browser behavior: preserve edits across polls, recover failed sa
 
   const dev = store.pair(store.invite('Browser Test Mac', ['read', 'write', 'exec'], admin.id), secret());
   const boot = randomUUID();
-  store.sync(dev.id, boot, 'darwin', [], { agentVersion: '1.0.0' });
+  store.sync(dev.id, boot, 'darwin', [], { agentVersion: '1.0.0' }, true, undefined, '1.0.0', 1);
+  const roDev = store.pair(store.invite('ReadOnly Device', ['read'], admin.id, 'client', 'ask'), secret());
+  store.sync(roDev.id, randomUUID(), 'linux', [], { agentVersion: '1.0.0' }, true, undefined, '1.0.0', 1);
+  // Offline smart device with pending remote approval + offline capability edit
+  const smartDev = store.pair(store.invite('Offline Smart Mac', ['read', 'write'], admin.id, 'client', 'smart'), secret());
+  const smartBoot = randomUUID();
+  store.sync(smartDev.id, smartBoot, 'darwin', [], { agentVersion: '1.0.0' }, true, undefined, '1.0.0', 1);
+  const smartPendingTask = store.submit(smartDev.id, 'dc_call', { tool: 'move_file', arguments: { source: 'demo.txt', destination: 'demo2.txt' } }, admin.id);
+  store.markOffline(smartDev.id, smartBoot);
+  store.setDevicePolicy(smartDev.id, ['read', 'write', 'exec'], 'client', admin.id, 'smart');
 
   let failNextSettingsPost = false;
   let failNextPlanPost = false;
@@ -384,7 +393,7 @@ test('dashboard browser behavior: preserve edits across polls, recover failed sa
     store.sync(dev.id, boot, 'darwin', []);
     store.sync(dev.id, boot, 'darwin', [{ id: t2.id, seq: 1, status: 'running', boot, output: 'running t2...' }]);
 
-    await cdp.waitFor('document.querySelectorAll("#tasks tr").length >= 2', 't2 appears in task list');
+    await cdp.waitFor('Array.from(document.querySelectorAll("#tasks tr")).some(r => r.textContent.includes("write_file"))', 't2 appears in task list');
     await cdp.evalJs(`(() => {
       const rows = Array.from(document.querySelectorAll("#tasks tr"));
       const t2Row = rows.find(r => r.textContent.includes("write_file"));
@@ -398,6 +407,69 @@ test('dashboard browser behavior: preserve edits across polls, recover failed sa
       't2 live update to failed'
     );
     assert.equal(await cdp.evalJs('document.getElementById("cancel-task").hidden'), true);
+
+    // Scenario 4 (#33): Pending sync indicator -> synced after reconnect; mode select does not expand read-only caps; ?approve=<taskId> remote 1-click approval + remember rule deletion
+    await cdp.evalJs('document.querySelector("[data-panel=\\"devices\\"]").click()');
+    await cdp.waitFor('!document.getElementById("panel-devices").hidden', 'devices panel open');
+
+    // Offline smartDev shows 等待设备同步; after reconnect ack it becomes 已生效
+    const syncStateOffline = await cdp.evalJs(`(() => {
+      const items = Array.from(document.querySelectorAll("#devices .device-item"));
+      const item = items.find(el => el.textContent.includes("Offline Smart Mac"));
+      return item ? item.querySelector(".sync-pill-pending")?.textContent || "" : "";
+    })()`);
+    assert.equal(syncStateOffline, '等待设备同步');
+
+    const newSmartBoot = randomUUID();
+    const syncRes1 = store.sync(smartDev.id, newSmartBoot, 'darwin', [], undefined, true, undefined, '1.0.0');
+    store.sync(smartDev.id, newSmartBoot, 'darwin', [], undefined, true, undefined, '1.0.0', syncRes1.policyRevision);
+    const pollBaseSync = await cdp.evalJs('window.__pollCount');
+    await cdp.waitFor(`window.__pollCount >= ${pollBaseSync + 2}`, 'poll refreshes sync pill');
+    const syncStateOnline = await cdp.evalJs(`(() => {
+      const items = Array.from(document.querySelectorAll("#devices .device-item"));
+      const item = items.find(el => el.textContent.includes("Offline Smart Mac"));
+      return item ? item.querySelector(".sync-pill-synced")?.textContent || "" : "";
+    })()`);
+    assert.equal(syncStateOnline, '已生效');
+
+    // Switch ReadOnly Device from 'ask' to 'full' in UI; read-only capability must remain ['read']
+    await cdp.evalJs(`(() => {
+      const items = Array.from(document.querySelectorAll("#devices .device-item"));
+      const roItem = items.find(el => el.textContent.includes("ReadOnly Device"));
+      const sel = roItem.querySelector("select.approval-select");
+      sel.value = "full";
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+    await cdp.waitFor(`(() => {
+      const items = Array.from(document.querySelectorAll("#devices .device-item"));
+      const roItem = items.find(el => el.textContent.includes("ReadOnly Device"));
+      return roItem && roItem.textContent.includes("审批模式：完全访问");
+    })()`, 'readonly device mode switched to full');
+    assert.deepEqual(store.devices(admin.id).find(d => d.id === roDev.id)?.capabilities, ['read']);
+
+    // Open /manage?approve=<smartPendingTask.id> directly, check remember rule, approve, and remove remembered rule in drawer
+    await cdp.send('Page.navigate', { url: `${origin}/manage?approve=${smartPendingTask.id}` });
+    await cdp.waitFor(
+      'document.getElementById("remote-approval-dialog").open && document.getElementById("remote-approval-args").textContent.includes("demo2.txt")',
+      'remote approval dialog opened from query param'
+    );
+    await cdp.evalJs('document.getElementById("remote-approval-remember").click()');
+    await cdp.evalJs('document.getElementById("remote-approval-approve").click()');
+    await cdp.waitFor('!document.getElementById("remote-approval-dialog").open', 'remote approval submitted and closed');
+    assert.equal(store.task(smartPendingTask.id)?.status, 'queued');
+    assert.equal(store.devices(admin.id).find(d => d.id === smartDev.id)?.approvalRules.length, 1);
+
+    // Expand Offline Smart Mac drawer -> open Advanced Settings -> remove remembered rule
+    await cdp.evalJs(`(() => {
+      const items = Array.from(document.querySelectorAll("#devices .device-item"));
+      const item = items.find(el => el.textContent.includes("Offline Smart Mac"));
+      item.querySelector("button").click();
+    })()`);
+    await cdp.waitFor('document.querySelector(".approval-rule-row button") !== null', 'remembered rule visible in drawer');
+    await cdp.evalJs('document.querySelector(".approval-rule-row button").click()');
+    await cdp.waitFor('document.querySelector(".approval-rule-row") === null', 'remembered rule deleted via UI');
+    assert.equal(store.devices(admin.id).find(d => d.id === smartDev.id)?.approvalRules.length, 0);
+
     assert.deepEqual(cdp.getPageErrors(), []);
   } finally {
     await cdp.close();

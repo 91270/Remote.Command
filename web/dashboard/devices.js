@@ -1,4 +1,4 @@
-import { capabilityNames, approvalModeLabels, permissionPresets, platformNames, state } from './state.js';
+import { capabilityNames, approvalModeLabels, remoteApprovalModeLabels, capabilityProfiles, permissionPresets, platformNames, state } from './state.js';
 import { byId, node, button, notice, api, act, formatTime, relativeTime, detectOS, copyText, confirmAction } from './core.js';
 
 let refreshHandler = async () => {};
@@ -12,6 +12,13 @@ export function resolveDevicePreset(device) {
   if (!caps.some(c => c !== 'read')) return 'readonly';
   if (device.approvalMode === 'exec-only' || device.approvalMode === 'strict') return 'safe';
   return 'full';
+}
+
+export function resolveCapabilityProfile(device) {
+  const caps = Array.isArray(device.capabilities) ? device.capabilities : [];
+  if (caps.includes('exec')) return 'full';
+  if (caps.includes('write')) return 'readwrite';
+  return 'readonly';
 }
 
 export function formatCapabilities(caps) {
@@ -65,6 +72,116 @@ export function buildDeviceUpgradeCommand(device) {
 
 export function renderDevicePolicyDrawer(device) {
   const drawer = node('div', 'device-policy-drawer');
+
+  if (!device.revoked) {
+    const controlsSec = node('div', 'policy-section');
+    controlsSec.appendChild(node('div', 'policy-section-label', '能力范围与高级审批设置（独立于上方审批模式，不会扩大只读上限）'));
+    const grid = node('div', 'policy-controls-grid');
+
+    const capField = node('div', 'policy-control-field');
+    const capLabel = node('label', '', '设备能力范围');
+    const capSelect = document.createElement('select');
+    capSelect.className = 'approval-select';
+    capSelect.setAttribute('aria-label', `${device.name} 设备能力范围`);
+    for (const [key, item] of Object.entries(capabilityProfiles)) {
+      const opt = document.createElement('option');
+      opt.value = key;
+      opt.textContent = item.label;
+      capSelect.appendChild(opt);
+    }
+    const currentCapKey = resolveCapabilityProfile(device);
+    capSelect.value = currentCapKey;
+    capSelect.addEventListener('change', async () => {
+      const nextKey = capSelect.value;
+      const profile = capabilityProfiles[nextKey] || capabilityProfiles.readonly;
+      capSelect.disabled = true;
+      try {
+        await api(`devices/${device.id}/policy`, {
+          capabilities: profile.capabilities,
+          approvalMode: device.approvalMode || 'client',
+          remoteApprovalMode: device.remoteApprovalMode || 'full'
+        });
+        notice(
+          device.online
+            ? `已将「${device.name}」能力范围调整为「${profile.label}」。`
+            : `已保存「${device.name}」能力范围（等待设备上线同步后完全生效；服务端已按新边界拦截）。`
+        );
+        await refreshHandler();
+      } catch (err) {
+        capSelect.value = currentCapKey;
+        notice(err.message, true);
+      } finally {
+        capSelect.disabled = false;
+      }
+    });
+    capField.append(capLabel, capSelect);
+    grid.appendChild(capField);
+    controlsSec.appendChild(grid);
+
+    const advDetails = node('details', 'advanced-settings-box');
+    const advSummary = node('summary', '', '高级设置：本机终端二次确认与已记住放行规则');
+    advDetails.appendChild(advSummary);
+
+    const localField = node('div', 'policy-control-field');
+    localField.appendChild(node('label', '', '本机终端二次确认（传统模式，默认关闭；无终端服务模式请保持关闭）'));
+    const localSelect = document.createElement('select');
+    localSelect.className = 'approval-select';
+    localSelect.setAttribute('aria-label', `${device.name} 本机终端确认`);
+    for (const [val, labelText] of Object.entries(approvalModeLabels)) {
+      const opt = document.createElement('option');
+      opt.value = val;
+      opt.textContent = labelText;
+      localSelect.appendChild(opt);
+    }
+    const currentLocalMode = device.approvalMode || 'client';
+    localSelect.value = currentLocalMode;
+    localSelect.addEventListener('change', async () => {
+      const nextMode = localSelect.value;
+      localSelect.disabled = true;
+      try {
+        await api(`devices/${device.id}/policy`, {
+          capabilities: Array.isArray(device.capabilities) && device.capabilities.length ? device.capabilities : ['read'],
+          approvalMode: nextMode,
+          remoteApprovalMode: device.remoteApprovalMode || 'full'
+        });
+        notice(`已更新「${device.name}」本机终端确认设置：${approvalModeLabels[nextMode] || nextMode}。`);
+        await refreshHandler();
+      } catch (err) {
+        localSelect.value = currentLocalMode;
+        notice(err.message, true);
+      } finally {
+        localSelect.disabled = false;
+      }
+    });
+    localField.appendChild(localSelect);
+    advDetails.appendChild(localField);
+
+    const rulesWrap = node('div', 'policy-section');
+    const rules = Array.isArray(device.approvalRules) ? device.approvalRules : [];
+    rulesWrap.appendChild(node('div', 'policy-section-label', `「帮我审批」已记住放行规则（共 ${rules.length} 条）`));
+    if (rules.length) {
+      const list = node('div', 'approval-rules-list');
+      for (const rule of rules) {
+        const ruleRow = node('div', 'approval-rule-row');
+        const desc = node('span', '', `${rule.kind === 'tool' ? '工具' : '命令前缀'}：`);
+        desc.appendChild(node('code', '', rule.pattern));
+        const removeBtn = button('移除', 'text-button', async () => {
+          await api(`devices/${device.id}/approval-rules/${rule.id}/delete`, {});
+          notice(`已移除放行规则「${rule.pattern}」。`);
+          await refreshHandler();
+        });
+        ruleRow.append(desc, removeBtn);
+        list.appendChild(ruleRow);
+      }
+      rulesWrap.appendChild(list);
+    } else {
+      rulesWrap.appendChild(node('p', 'subtle', '暂无已记住规则。在「帮我审批」模式下批准写操作或简单命令时，可勾选记住此规则。'));
+    }
+    advDetails.appendChild(rulesWrap);
+    controlsSec.appendChild(advDetails);
+    drawer.appendChild(controlsSec);
+  }
+
   const head = node('div', 'policy-drawer-head');
   const titleWrap = node('div', 'policy-drawer-title');
   titleWrap.append(
@@ -202,11 +319,18 @@ export function renderDevices({ preserveEditing = false } = {}) {
       title.appendChild(node('span', 'pill version-outdated', verStatus.badgeText));
     }
     title.appendChild(node('span', 'pill ' + (device.revoked ? 'revoked' : device.online ? 'online' : ''), device.revoked ? '已撤销' : device.online ? 'Online' : 'Offline'));
+    if (!device.revoked) {
+      const synced = device.policySyncStatus === 'synced';
+      title.appendChild(node('span', 'pill ' + (synced ? 'sync-pill-synced' : 'sync-pill-pending'), synced ? '已生效' : '等待设备同步'));
+    }
     info.appendChild(title);
 
-    const presetKey = resolveDevicePreset(device);
+    const remoteModeKey = device.remoteApprovalMode || 'full';
+    const remoteModeLabel = remoteApprovalModeLabels[remoteModeKey] || '完全访问';
+    const capProfileKey = resolveCapabilityProfile(device);
+    const capProfileLabel = capabilityProfiles[capProfileKey]?.label || formatCapabilities(device.capabilities);
     const seenText = device.online ? '当前在线' : `最后在线 ${relativeTime(device.lastSeen)}`;
-    info.appendChild(node('div', 'device-meta', `${seenText} · 权限模式：${permissionPresets[presetKey].label}`));
+    info.appendChild(node('div', 'device-meta', `${seenText} · 审批模式：${remoteModeLabel} · 能力：${capProfileLabel}`));
 
     if (verStatus.outdated && state.gatewayVersion) {
       const upgradeCmd = buildDeviceUpgradeCommand(device);
@@ -253,37 +377,35 @@ export function renderDevices({ preserveEditing = false } = {}) {
     if (!device.revoked) {
       const modeSelect = document.createElement('select');
       modeSelect.className = 'approval-select';
-      modeSelect.setAttribute('aria-label', `${device.name} 权限模式`);
-      for (const [val, item] of Object.entries(permissionPresets)) {
+      modeSelect.setAttribute('aria-label', `${device.name} 审批模式`);
+      for (const [val, labelText] of Object.entries(remoteApprovalModeLabels)) {
         const opt = document.createElement('option');
         opt.value = val;
-        opt.textContent = item.label;
+        opt.textContent = labelText;
         modeSelect.appendChild(opt);
       }
-      modeSelect.value = presetKey;
+      modeSelect.value = remoteModeKey;
       modeSelect.addEventListener('blur', () => {
         if (state.deferredDeviceRender && modeSelect.dataset.saving !== '1') {
           renderDevices();
         }
       });
       modeSelect.addEventListener('change', async () => {
-        const nextKey = modeSelect.value;
-        const preset = permissionPresets[nextKey] || permissionPresets.full;
+        const nextMode = modeSelect.value;
         modeSelect.dataset.saving = '1';
         modeSelect.disabled = true;
         try {
-          await api(`devices/${device.id}/policy`, {
-            capabilities: preset.capabilities,
-            approvalMode: preset.approvalMode
+          await api(`devices/${device.id}/remote-approval-mode`, {
+            remoteApprovalMode: nextMode
           });
-          notice(`已将「${device.name}」权限模式切换为「${preset.label}」（即时生效）。`);
+          notice(`已将「${device.name}」审批模式切换为「${remoteApprovalModeLabels[nextMode] || nextMode}」（已即时生效，原有能力范围不变）。`);
           delete modeSelect.dataset.saving;
           modeSelect.disabled = false;
           await refreshHandler();
         } catch (err) {
           delete modeSelect.dataset.saving;
           modeSelect.disabled = false;
-          modeSelect.value = presetKey;
+          modeSelect.value = remoteModeKey;
           notice(err.message, true);
         }
       });
@@ -451,6 +573,11 @@ export function resetVerificationPreview() {
   state.verifiedCode = '';
   byId('verify-details').hidden = true;
   byId('verify-actions').hidden = true;
+  const wsEl = byId('verify-workspace');
+  if (wsEl) {
+    wsEl.hidden = true;
+    wsEl.textContent = '';
+  }
 }
 
 export function openVerification(prefill = '') {
@@ -480,6 +607,11 @@ export async function lookupDeviceCode() {
     const info = await api('device-preview', { user_code: formatted });
     state.verifiedCode = formatted;
     byId('verify-host').textContent = info.deviceName;
+    const wsEl = byId('verify-workspace');
+    if (wsEl) {
+      wsEl.hidden = !info.workspace;
+      wsEl.textContent = info.workspace ? '工作区目录：' + info.workspace : '';
+    }
     byId('verify-expiry').textContent = '有效期至 ' + formatTime(info.expiresAt);
     byId('verify-details').hidden = false;
     byId('verify-actions').hidden = false;
@@ -492,13 +624,15 @@ export async function lookupDeviceCode() {
 export async function submitDeviceDecision(approve) {
   if (!state.verifiedCode) return;
   const data = new FormData(byId('verify-form'));
-  const presetKey = (data.get('permissionPreset') || 'full').toString();
-  const preset = permissionPresets[presetKey] || permissionPresets.full;
+  const remoteMode = (data.get('remoteApprovalMode') || 'full').toString();
+  const capKey = (data.get('capabilityProfile') || 'full').toString();
+  const profile = capabilityProfiles[capKey] || capabilityProfiles.full;
   const res = await api('device-verify', {
     user_code: state.verifiedCode,
-    capabilities: preset.capabilities,
+    capabilities: profile.capabilities,
     approve,
-    approvalMode: preset.approvalMode
+    approvalMode: 'client',
+    remoteApprovalMode: ['full', 'smart', 'ask'].includes(remoteMode) ? remoteMode : 'full'
   });
   byId('verify-dialog').close();
   if (approve) {

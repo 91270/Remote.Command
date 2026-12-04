@@ -91,10 +91,63 @@ export const capabilities = ['read', 'write', 'exec'] as const;
 export type Capability = typeof capabilities[number];
 export const approvalModes = ['client', 'exec-only', 'strict'] as const;
 export type ApprovalMode = typeof approvalModes[number];
+export const remoteApprovalModes = ['full', 'smart', 'ask'] as const;
+export type RemoteApprovalMode = typeof remoteApprovalModes[number];
 export function needsLocalApproval(mode: ApprovalMode, cap: Capability): boolean {
   if (mode === 'client') return false;
   if (mode === 'exec-only') return cap === 'exec';
   return cap !== 'read';
+}
+
+const subcommandCLIs = new Set([
+  'git', 'npm', 'pnpm', 'yarn', 'npx', 'docker', 'kubectl', 'cargo', 'go',
+  'brew', 'systemctl', 'launchctl', 'gh', 'uv', 'pip', 'pip3', 'python', 'python3', 'node'
+]);
+
+/** Extract a conservative command prefix for remembered Smart approvals; rejects shell chaining, pipes, redirects, and quotes. */
+export function extractSafeCommandPrefix(command: string): string | null {
+  if (typeof command !== 'string') return null;
+  const trimmed = command.trim();
+  if (!trimmed || trimmed.length > 512) return null;
+  if (/[;&|`$><\r\n\0"'\\]/.test(trimmed)) return null;
+  const parts = trimmed.split(/\s+/);
+  const first = parts[0];
+  if (!first || !/^[A-Za-z0-9._/@:-]+$/.test(first)) return null;
+  const baseName = first.includes('/') ? first.slice(first.lastIndexOf('/') + 1) : first;
+  if (subcommandCLIs.has(baseName) && parts[1] && /^[a-z0-9][a-z0-9_-]{0,31}$/.test(parts[1])) {
+    return `${first} ${parts[1]}`;
+  }
+  return first;
+}
+
+export type ApprovalRuleCandidate = {
+  kind: 'tool' | 'command_prefix';
+  pattern: string;
+  label: string;
+};
+
+/** Describe a domain-agnostic remembered rule candidate for Smart mode, or null if this action cannot be remembered. */
+export function describeApprovalRuleCandidate(op: Op, args: Record<string, unknown> = {}): ApprovalRuleCandidate | null {
+  if (op !== 'dc_call') return null;
+  const tool = typeof args.tool === 'string' ? args.tool : '';
+  const toolArgs = (args.arguments && typeof args.arguments === 'object' ? args.arguments : {}) as Record<string, unknown>;
+  if (!tool) return null;
+  let cap: Capability;
+  try {
+    cap = dcCapability(tool, toolArgs);
+  } catch {
+    return null;
+  }
+  if (cap === 'write') {
+    return { kind: 'tool', pattern: tool, label: `工具 ${tool}` };
+  }
+  if (tool === 'start_process') {
+    const command = typeof toolArgs.command === 'string' ? toolArgs.command : '';
+    const prefix = extractSafeCommandPrefix(command);
+    if (!prefix) return null;
+    return { kind: 'command_prefix', pattern: prefix, label: `命令前缀 ${prefix}` };
+  }
+  return null;
 }
 export function capability(op: Op, args: Record<string, unknown> = {}): Capability {
   if (op === 'dc_call') return dcCapability(String(args.tool), (args.arguments ?? {}) as Record<string, unknown>);
@@ -161,7 +214,8 @@ export const sync = z.strictObject({
   ready: z.boolean().optional(),
   waitMs: z.number().int().min(0).max(maxLongPollMs).optional(),
   policy: devicePolicy.optional(),
-  agentVersion: semverVersion.optional()
+  agentVersion: semverVersion.optional(),
+  appliedPolicyRevision: z.number().int().nonnegative().optional()
 });
 export const syncReply = z.strictObject({
   jobs: z.array(work).max(8),
@@ -171,7 +225,8 @@ export const syncReply = z.strictObject({
   capabilities: z.array(z.enum(capabilities)).min(1).max(3).optional(),
   deviceName: z.string().max(128).optional(),
   userEmail: z.string().max(256).optional(),
-  gatewayVersion: semverVersion.optional()
+  gatewayVersion: semverVersion.optional(),
+  policyRevision: z.number().int().positive().optional()
 });
 export const clip = (s: string) => s.length > 39000 ? s.slice(0, 39000) + '\n[output truncated]' : s;
 export const errorText = (e: unknown) => e instanceof Error ? e.message : String(e);
