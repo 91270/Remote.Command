@@ -293,8 +293,13 @@ export async function runUpgrade(args: string[], deps: UpgradeDeps = {}): Promis
     await mkdir(extractDir, { recursive: true, mode: 0o755 });
     await writeFile(tgzPath, tgzBuffer, { mode: 0o600 });
 
-    const tarBin = platform === 'win32' ? 'tar.exe' : 'tar';
-    await runExec(tarBin, ['-xzf', tgzPath, '-C', extractDir, '--strip-components=1'], { timeout: 60_000 });
+    const sysTar = platform === 'win32'
+      ? join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe')
+      : '';
+    const tarBin = platform === 'win32'
+      ? (await fileExists(sysTar) ? sysTar : 'tar.exe')
+      : 'tar';
+    await runExec(tarBin, ['-xzf', 'agent.tgz', '-C', 'client', '--strip-components=1'], { cwd: stageRoot, timeout: 60_000 });
 
     const pkgJsonRaw = await readFile(join(extractDir, 'package.json'), 'utf8');
     const pkgJson = JSON.parse(pkgJsonRaw) as { name?: unknown; version?: unknown };

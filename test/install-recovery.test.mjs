@@ -13,6 +13,15 @@ import { runStatusCommand } from '../dist/remote-cli.js';
 
 const execFileAsync = promisify(execFile);
 
+function resolveTarBin() {
+  if (process.platform === 'win32') {
+    const sysTar = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
+    if (existsSync(sysTar)) return sysTar;
+    return 'tar.exe';
+  }
+  return 'tar';
+}
+
 function createAgentFixtureTgz(dir) {
   const pkgDir = join(dir, 'package');
   mkdirSync(join(pkgDir, 'dist'), { recursive: true });
@@ -36,8 +45,9 @@ if (args[0] === 'remote') {
   process.exit(0);
 }
 `, { mode: 0o755 });
-  const tgzPath = join(dir, `remote-command-${projectVersion}.tgz`);
-  execFileSync('tar', ['-czf', tgzPath, '-C', dir, 'package']);
+  const tgzName = `remote-command-${projectVersion}.tgz`;
+  const tgzPath = join(dir, tgzName);
+  execFileSync(resolveTarBin(), ['-czf', tgzName, 'package'], { cwd: dir });
   return tgzPath;
 }
 

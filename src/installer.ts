@@ -287,7 +287,9 @@ if (-not (Test-ClientReady $NodeBin $ClientDir)) {
   New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
   try {
     Invoke-WebRequest -UseBasicParsing -Uri "$Origin/install/agent.tgz" -OutFile $tgzPath
-    tar.exe -xzf $tgzPath -C $stageDir --strip-components=1
+    $TarBin = Join-Path $env:SystemRoot 'System32\\tar.exe'
+    if (-not (Test-Path $TarBin)) { $TarBin = 'tar.exe' }
+    & $TarBin -xzf $tgzPath -C $stageDir --strip-components=1
     if ($LASTEXITCODE -ne 0) { throw "Failed to extract Agent package." }
     Push-Location $stageDir
     try {

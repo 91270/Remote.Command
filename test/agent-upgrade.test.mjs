@@ -8,6 +8,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runUpgrade } from '../dist/agent-upgrade.js';
 
+function resolveTarBin() {
+  if (process.platform === 'win32') {
+    const sysTar = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
+    if (existsSync(sysTar)) return sysTar;
+    return 'tar.exe';
+  }
+  return 'tar';
+}
+
 function buildFixtureTgz(dir, { name = 'remote-command', version = '0.7.0', includeCli = true, failStartup = false } = {}) {
   const pkgDir = join(dir, 'pkg');
   mkdirSync(join(pkgDir, 'dist'), { recursive: true });
@@ -18,8 +27,9 @@ function buildFixtureTgz(dir, { name = 'remote-command', version = '0.7.0', incl
       : `#!/usr/bin/env node\nif (process.argv.includes('--version')) { console.log('${version}'); process.exit(0); }\n`;
     writeFileSync(join(pkgDir, 'dist', 'remote-cli.js'), script, { mode: 0o755 });
   }
-  const tgzPath = join(dir, `remote-command-${version}.tgz`);
-  execFileSync('tar', ['-czf', tgzPath, '-C', dir, 'pkg']);
+  const tgzName = `remote-command-${version}.tgz`;
+  const tgzPath = join(dir, tgzName);
+  execFileSync(resolveTarBin(), ['-czf', tgzName, 'pkg'], { cwd: dir });
   return readFileSync(tgzPath);
 }
 
@@ -100,11 +110,11 @@ test('runUpgrade checks versions, performs atomic install preserving credentials
       homeDir: home,
       cliPath: join(cliBase, 'remote-cli.js'),
       currentVersion: '0.5.3',
-      platform: 'linux',
+      platform: process.platform,
       env,
       log: () => {},
       execFile: async (file, args, opts) => {
-        if (file === 'npm') {
+        if (file === 'npm' || file === 'npm.cmd') {
           npmCalls.push({ args, cwd: opts.cwd });
           return { stdout: '', stderr: '' };
         }
@@ -131,9 +141,13 @@ test('runUpgrade checks versions, performs atomic install preserving credentials
     assert.equal(upgraded.installDir, join(rcDir, 'client-0.7.0'));
     assert.equal(existsSync(join(rcDir, 'client-0.7.0', 'dist', 'remote-cli.js')), true);
     assert.equal(existsSync(join(rcDir, 'client-0.7.0', '.install-complete')), true);
-    assert.equal(existsSync(join(rcDir, 'bin', 'remote-command')), true);
-    assert.equal(lstatSync(join(rcDir, 'current')).isSymbolicLink(), true);
-    assert.equal(readlinkSync(join(rcDir, 'current')), join(rcDir, 'client-0.7.0'));
+    if (process.platform === 'win32') {
+      assert.equal(existsSync(join(rcDir, 'bin', 'remote-command.cmd')), true);
+    } else {
+      assert.equal(existsSync(join(rcDir, 'bin', 'remote-command')), true);
+      assert.equal(lstatSync(join(rcDir, 'current')).isSymbolicLink(), true);
+      assert.equal(readlinkSync(join(rcDir, 'current')), join(rcDir, 'client-0.7.0'));
+    }
     assert.deepEqual(npmCalls.length, 1);
     assert.deepEqual(npmCalls[0].args, ['ci', '--omit=dev', '--ignore-scripts']);
     assert.equal(migratedServices.length, 1);
@@ -260,7 +274,7 @@ test('runUpgrade rejects pre-activation startup failures and automatically rolls
   try {
     const env = { ...process.env, HOME: home, RCM_ALLOW_INSECURE_LOOPBACK: '1' };
     const runExec = async (file, args, opts) => {
-      if (file === 'npm') return { stdout: '', stderr: '' };
+      if (file === 'npm' || file === 'npm.cmd') return { stdout: '', stderr: '' };
       return await new Promise((resolve, reject) => {
         try {
           const out = execFileSync(file, args, { cwd: opts?.cwd, encoding: 'utf8' });
@@ -277,7 +291,7 @@ test('runUpgrade rejects pre-activation startup failures and automatically rolls
         homeDir: home,
         cliPath: oldCliPath,
         currentVersion: '0.5.3',
-        platform: 'linux',
+        platform: process.platform,
         env,
         log: () => {},
         execFile: runExec,
@@ -296,7 +310,7 @@ test('runUpgrade rejects pre-activation startup failures and automatically rolls
       homeDir: home,
       cliPath: oldCliPath,
       currentVersion: '0.5.3',
-      platform: 'linux',
+      platform: process.platform,
       env,
       log: msg => logs.push(msg),
       execFile: runExec,
@@ -315,8 +329,15 @@ test('runUpgrade rejects pre-activation startup failures and automatically rolls
     assert.equal(rolledBack.cliPath, oldCliPath);
     assert.equal(existsSync(join(rcDir, 'client-0.7.0')), false);
     assert.deepEqual(serviceTransitions, [join(rcDir, 'client-0.7.0', 'dist', 'remote-cli.js'), oldCliPath]);
-    assert.equal(readlinkSync(join(rcDir, 'current')), oldClientDir);
-    assert.equal(execFileSync(join(rcDir, 'bin', 'remote-command'), ['--version'], { env, encoding: 'utf8' }).trim(), '0.5.3');
+    if (process.platform === 'win32') {
+      assert.equal(
+        execFileSync('cmd.exe', ['/c', join(rcDir, 'bin', 'remote-command.cmd'), '--version'], { env, encoding: 'utf8' }).trim(),
+        '0.5.3'
+      );
+    } else {
+      assert.equal(readlinkSync(join(rcDir, 'current')), oldClientDir);
+      assert.equal(execFileSync(join(rcDir, 'bin', 'remote-command'), ['--version'], { env, encoding: 'utf8' }).trim(), '0.5.3');
+    }
     assert.match(logs.join('\n'), /Rolled back background service to v0\.5\.3/);
 
     // Pairing, workspace config, and local security policy remain untouched
