@@ -232,8 +232,8 @@ node "$rcm_client/dist/remote-cli.js" service install "$HOME/.remote-command/age
 | **Linux** | `systemd` 用户服务 | 可用的 `systemd --user` 会话 |
 | **Windows** | Task Scheduler（当前用户登录触发） | 桌面版 PowerShell 与当前用户任务写入权限 |
 
-- **服务子命令**：`service` 支持 `install`、`render`、`status`、`start`、`stop`、`remove`，均需传入安装时使用的配置文件路径。
-- **平滑升级**：将新版 `.tgz` 解包到新目录并 `npm ci` 后，先 `remove` 旧服务，再用新目录 CLI 指向原配置文件执行 `service install`（旧目录可保留作回退）。
+- **服务子命令与固定入口**：`service` 支持 `install`、`render`、`status`、`start`、`stop`、`remove`，均需传入安装时使用的配置文件路径；同时安装器会维护固定启动入口（macOS / Linux 为 `~/.remote-command/bin/remote-command`，Windows 为 `%USERPROFILE%\.remote-command\bin\remote-command.cmd`），可执行 `~/.remote-command/bin/remote-command status` 或 `remote-command --version` 查看实际运行版本与服务状态。安装失败中断时直接重跑原安装命令即可保留配对、工作区和本机策略继续完成。
+- **平滑升级与失败回滚**：已安装的客户端可直接执行 `~/.remote-command/bin/remote-command upgrade`（或先 `--check` 检查），升级会在暂存目录完成 `npm ci` 与启动自检后再替换并重启服务；若新版启动失败或服务健康检查不通过，会自动回滚服务、固定入口与运行版本并保留所有配对与本机策略。
 - **安全与运行说明**：后台服务的身份、日志与敏感操作审批均归属当前操作系统用户，并遵循系统睡眠设置；退出配对或撤销设备后后台 Agent 会自动停止。
 
 ### 本机日志、预览开关与清理

@@ -78,7 +78,7 @@ Run the Gateway-hosted installer on the target machine (downloads portable Node.
   curl -fsSL https://mcp.example.com/install.sh | bash
   ```
 
-Pass `--workspace /path/to/dir` to set the workspace (defaults to the current directory, or `~/RemoteCommand-Workspace` if run in `$HOME` or `/`). Pass `--install-service` to register a user-level background service after pairing, or `--no-browser` on headless machines. Device capabilities (`read` / `write` / `exec`) and approval mode are chosen in the browser pairing page.
+Pass `--workspace /path/to/dir` to set the workspace (defaults to the current directory, or `~/RemoteCommand-Workspace` if run in `$HOME` or `/`). Pass `--install-service` to register a user-level background service after pairing, or `--no-browser` on headless machines. Installs stage files and dependencies before atomically activating the version; if dependency installation is interrupted, rerun the exact same install command to clean up partial files and recover while preserving existing pairing credentials, workspace, and local policy. A fixed launcher (`~/.remote-command/bin/remote-command` on macOS/Linux, `%USERPROFILE%\.remote-command\bin\remote-command.cmd` on Windows) is created so you can run `~/.remote-command/bin/remote-command status` anytime to inspect the active version, pairing, and service health. Device capabilities (`read` / `write` / `exec`) and approval mode are chosen in the browser pairing page.
 
 <details>
 <summary>Manual offline install (Node.js 24–26 already installed)</summary>
@@ -143,7 +143,7 @@ remote-command agent decide ~/.remote-command/agent.json PASTE_CALL_ID_HERE appr
 
 ### CLI Commands & Options
 
-Alongside `remote-command remote`, the CLI provides `upgrade` (check/install updates from the Gateway or Releases), `service` (`render` / `install` / `start` / `stop` / `status` / `remove`), and `agent` (`approvals` / `decide`).
+Alongside `remote-command remote`, the CLI provides `status` (show active version, fixed launcher, paired device, workspace, and service state), `upgrade` (check/install updates from the Gateway with startup self-checks, service health verification, and automatic rollback on failure), `service` (`render` / `install` / `start` / `stop` / `status` / `remove`), `agent` (`approvals` / `decide`), and `--version`.
 
 Common `remote-command remote` flags:
 

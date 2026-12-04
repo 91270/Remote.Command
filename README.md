@@ -78,7 +78,7 @@ docker compose up -d --wait
   curl -fsSL https://mcp.example.com/install.sh | bash
   ```
 
-首次运行可附加 `--workspace /path/to/dir` 指定工作区（默认使用当前目录，若当前目录为 `$HOME` 或根目录则回退到 `~/RemoteCommand-Workspace`），附加 `--install-service` 可在配对后安装为系统用户级后台服务，无桌面环境可加 `--no-browser`。设备权限（`read` / `write` / `exec`）与审批模式在浏览器的配对确认页选择。
+首次运行可附加 `--workspace /path/to/dir` 指定工作区（默认使用当前目录，若当前目录为 `$HOME` 或根目录则回退到 `~/RemoteCommand-Workspace`），附加 `--install-service` 可在配对后安装为系统用户级后台服务，无桌面环境可加 `--no-browser`。安装过程会在暂存目录完成依赖安装与启动校验后原子生效，若依赖安装意外中断，重新执行同一安装命令即可自动清理残缺目录并重试，不会覆盖已有的配对凭证、工作区与本机策略。安装后会生成固定启动入口（macOS / Linux 为 `~/.remote-command/bin/remote-command`，Windows 为 `%USERPROFILE%\.remote-command\bin\remote-command.cmd`），可随时执行 `~/.remote-command/bin/remote-command status` 查看当前版本、配对状态与后台服务状态。设备权限（`read` / `write` / `exec`）与审批模式在浏览器的配对确认页选择。
 
 <details>
 <summary>手动离线安装方式（已安装 Node.js 24–26）</summary>
@@ -144,7 +144,7 @@ remote-command agent decide ~/.remote-command/agent.json PASTE_CALL_ID_HERE appr
 
 ### CLI 命令与参数
 
-除 `remote-command remote` 外，CLI 还提供 `upgrade`（从 Gateway 或 Release 检查并升级客户端）、`service`（`render` / `install` / `start` / `stop` / `status` / `remove`）和 `agent`（`approvals` / `decide`）子命令。
+除 `remote-command remote` 外，CLI 还提供 `status`（查看当前实际运行版本、固定启动入口、配对设备、工作区与后台服务状态）、`upgrade`（从 Gateway 检查并原子升级客户端，升级前校验启动健康、升级后核验后台服务存活并在失败时自动回滚至上一版本）、`service`（`render` / `install` / `start` / `stop` / `status` / `remove`）和 `agent`（`approvals` / `decide`）子命令，以及 `--version` 查看版本号。
 
 `remote-command remote` 常用参数：
 

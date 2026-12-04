@@ -231,8 +231,8 @@ Extract with `tar.exe` into a fixed directory, run `npm ci --omit=dev --ignore-s
 | **Linux** | `systemd` user unit | Working `systemd --user` session |
 | **Windows** | Task Scheduler (user logon trigger) | Desktop PowerShell and user task write permission |
 
-- **Subcommands**: `service` supports `install`, `render`, `status`, `start`, `stop`, and `remove`, taking the config file path as argument.
-- **Smooth upgrades**: Extract the new `.tgz` into a fresh folder and run `npm ci`, run `service remove` from the old version, then run `service install` from the new version pointing at the same config file.
+- **Subcommands & fixed launcher**: `service` supports `install`, `render`, `status`, `start`, `stop`, and `remove`, taking the config file path as argument. The installers also maintain a stable entrypoint (`~/.remote-command/bin/remote-command` on macOS/Linux, `%USERPROFILE%\.remote-command\bin\remote-command.cmd` on Windows) so you can run `remote-command status` or `--version` anytime. Interrupted installs can be retried with the exact same command while preserving pairing, workspace, and local policy.
+- **Safe upgrades & rollback**: Installed clients can run `~/.remote-command/bin/remote-command upgrade` (or `--check` first). Upgrades verify staged startup and post-restart service health, automatically rolling back the installation, fixed launcher, and service definition to the previous running version if startup or health checks fail while keeping pairing, workspace, and local policy intact.
 - **Security**: Background Agents run under your OS user account, follow system sleep policy, and stop automatically when unpaired or revoked.
 
 ### Local Agent Logs, Preview Opt-In & Cleanup
