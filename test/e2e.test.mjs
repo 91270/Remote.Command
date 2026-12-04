@@ -1498,3 +1498,189 @@ test('Agent --log-file omits command, argument, and result payloads on success, 
     await rm(temp, { recursive: true, force: true });
   }
 });
+
+test('Multi-tenant hardening: /mcp 413/429, Agent batch splitting, active-job long polling, and SIGTERM fast wake', { timeout: 60000 }, async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'rcm-hardening-e2e-'));
+  const db = join(temp, 'gateway.sqlite');
+  const ws = join(temp, 'ws');
+  const stateDir = join(temp, 'state');
+  const config = join(temp, 'agent.json');
+  const gwPort = await port();
+  const proxyPort = await port();
+  const gwOrigin = `http://127.0.0.1:${gwPort}`;
+  const proxyOrigin = `http://127.0.0.1:${proxyPort}`;
+
+  const syncRequests = [];
+  const proxy = httpCreateServer((req, res) => {
+    const chunks = [];
+    req.on('data', c => chunks.push(c));
+    req.on('end', () => {
+      const rawBody = Buffer.concat(chunks);
+      if (req.method === 'POST' && req.url === '/device/sync') {
+        let decoded = rawBody.toString('utf8');
+        if (String(req.headers['content-encoding'] ?? '').includes('gzip')) {
+          decoded = gunzipSync(rawBody).toString('utf8');
+        }
+        try {
+          const parsed = JSON.parse(decoded);
+          syncRequests.push({
+            at: Date.now(),
+            updates: Array.isArray(parsed.updates) ? parsed.updates.length : 0,
+            waitMs: parsed.waitMs ?? 0
+          });
+        } catch { /* ignore */ }
+      }
+      const upstream = httpRequest(gwOrigin + req.url, { method: req.method, headers: req.headers }, r => {
+        res.writeHead(r.statusCode, r.headers);
+        r.pipe(res);
+      });
+      upstream.on('error', () => { if (!res.headersSent) res.writeHead(503).end(); else res.end(); });
+      upstream.end(rawBody);
+    });
+  });
+
+  let gateway, agent, client1, client1b, client2;
+  try {
+    await proxy.listen(proxyPort, '127.0.0.1');
+    await once(proxy, 'listening');
+    await mkdir(ws);
+    await mkdir(stateDir, { mode: 0o700 });
+    await writeFile(config, JSON.stringify({ gateway: proxyOrigin, workspace: ws, stateDir, allowInsecureLoopback: true }));
+
+    const seedStore = new Store(db);
+    const u1Res = seedStore.createGoogleUser({ sub: 'e2e-h-u1', email: 'h1@example.com', displayName: 'H1', avatarUrl: null, adminEmails: new Set() });
+    assert.equal(u1Res.status, 'ok');
+    seedStore.setRegistrationMode('open');
+    const u2Res = seedStore.createGoogleUser({ sub: 'e2e-h-u2', email: 'h2@example.com', displayName: 'H2', avatarUrl: null, adminEmails: new Set() });
+    assert.equal(u2Res.status, 'ok');
+    const u1 = u1Res.user;
+    const u2 = u2Res.user;
+    const tok1 = secret(), tok2 = secret();
+    seedStore.putAuth(tok1, 'access', 3600000, { userId: u1.id, scope: 'remote:use' });
+    seedStore.putAuth(tok2, 'access', 3600000, { userId: u2.id, scope: 'remote:use' });
+    const devCred = secret();
+    const dev = seedStore.pair(seedStore.invite('HardeningBox', ['read', 'write', 'exec'], u1.id, 'client'), devCred);
+    await writeFile(join(stateDir, 'identity.json'), JSON.stringify({ origin: proxyOrigin, id: dev.id, credential: devCred }), { mode: 0o600 });
+    seedStore.db.close();
+
+    const env = {
+      ...process.env,
+      STATE_DB: db,
+      PUBLIC_ORIGIN: proxyOrigin,
+      ALLOW_INSECURE_LOOPBACK: '1',
+      PORT: String(gwPort),
+      BIND_HOST: '127.0.0.1',
+      OWNER_KEY: secret(),
+      GOOGLE_CLIENT_ID: 'fixture-google-client',
+      GOOGLE_CLIENT_SECRET: 'fixture-google-secret',
+      RCM_SYNC_WAIT_MS: '15000',
+      RCM_LONG_POLL_MS: '8000',
+      RCM_MCP_RATE_LIMIT_PER_MIN: '30'
+    };
+    const agentEnv = {
+      ...env,
+      RCM_AGENT_LONG_POLL_MS: '8000',
+      RCM_AGENT_LEASE_RENEW_MS: '15000',
+      RCM_SYNC_MAX_BATCH_BYTES: '4096'
+    };
+
+    gateway = start(['dist/gateway.js'], { env });
+    await until(async () => (await fetch(proxyOrigin + '/healthz')).ok);
+    agent = start(['dist/agent.js', 'run', config], { env: agentEnv });
+
+    client1 = new Client({ name: 'hardening-1', version: '1.0.0' });
+    client1b = new Client({ name: 'hardening-1b', version: '1.0.0' });
+    client2 = new Client({ name: 'hardening-2', version: '1.0.0' });
+    await Promise.all([
+      client1.connect(new StreamableHTTPClientTransport(new URL(proxyOrigin + '/mcp'), { requestInit: { headers: jwt(tok1) } })),
+      client1b.connect(new StreamableHTTPClientTransport(new URL(proxyOrigin + '/mcp'), { requestInit: { headers: jwt(tok1) } })),
+      client2.connect(new StreamableHTTPClientTransport(new URL(proxyOrigin + '/mcp'), { requestInit: { headers: jwt(tok2) } }))
+    ]);
+    await until(async () => {
+      const devs = JSON.parse((await client1.callTool({ name: 'list_devices', arguments: {} })).content[0].text);
+      return devs.find(d => d.id === dev.id)?.online;
+    });
+
+    // 1. /mcp > 2 MiB returns 413
+    const oversized = await fetch(proxyOrigin + '/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tok1 },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: { pad: 'x'.repeat(2_200_000) } })
+    });
+    assert.equal(oversized.status, 413);
+
+    // 2. Agent splits oversized multi-result batch (RCM_SYNC_MAX_BATCH_BYTES=4096) without losing results
+    const scriptSlowLarge = `${JSON.stringify(process.execPath)} -e "setTimeout(()=>console.log('B'.repeat(3000)), 500)"`;
+    syncRequests.length = 0;
+    const [b1, b2] = await Promise.all([
+      client1.callTool({ name: 'start_process', arguments: { device_id: dev.id, command: scriptSlowLarge, timeout_ms: 8000 } }),
+      client1.callTool({ name: 'start_process', arguments: { device_id: dev.id, command: scriptSlowLarge, timeout_ms: 8000 } })
+    ]);
+    assert.match(b1.content[0].text, /B{100,}/);
+    assert.match(b2.content[0].text, /B{100,}/);
+    const updateBatches = syncRequests.filter(s => s.updates > 0).map(s => s.updates);
+    assert.ok(updateBatches.length >= 2 && updateBatches.every(n => n <= 2));
+
+    // 3. Active-job long polling stays open while task is running and wakes immediately on cancel
+    syncRequests.length = 0;
+    const longCmd = `${JSON.stringify(process.execPath)} -e "setTimeout(()=>{}, 12000)"`;
+    const runningPromise = client1.callTool({ name: 'start_process', arguments: { device_id: dev.id, command: longCmd, timeout_ms: 14000 } });
+    await until(() => syncRequests.some(s => s.waitMs >= 5000));
+    const countBeforeQuiet = syncRequests.length;
+    await delay(1000);
+    assert.ok(syncRequests.length - countBeforeQuiet <= 2, 'Active job must maintain long polling instead of 700ms short polling');
+
+    const calls = JSON.parse((await client1b.callTool({ name: 'list_remote_tool_calls', arguments: {} })).content[0].text);
+    // Find currently running task via dashboard API or tasks query
+    const seedCheck = new Store(db);
+    const liveTask = seedCheck.recentTaskSummaries(10, dev.id, u1.id).find(t => t.status === 'running' || t.status === 'dispatched');
+    seedCheck.db.close();
+    assert.ok(liveTask, `Expected active task; calls=${calls.length}`);
+
+    const cancelStarted = performance.now();
+    await client1b.callTool({ name: 'cancel_tool_call', arguments: { call_id: liveTask.id } });
+    const cancelledOutcome = await runningPromise;
+    assert.ok(performance.now() - cancelStarted < 3000);
+    assert.ok(cancelledOutcome.content[0].text.includes('cancelled') || cancelledOutcome.content[0].text.includes('Cancellation'));
+
+    // 4. Per-user /mcp rate limiting isolates tenant 2 (30/min configured) while tenant 1 remains unaffected
+    const u2Who = await client2.callTool({ name: 'who_am_i', arguments: {} });
+    assert.equal(u2Who.isError, undefined);
+    let saw429 = false;
+    for (let i = 0; i < 35; i++) {
+      const r = await fetch(proxyOrigin + '/mcp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tok2 },
+        body: '{}'
+      });
+      if (r.status === 429) {
+        assert.ok(Number(r.headers.get('retry-after')) >= 1);
+        saw429 = true;
+        break;
+      }
+    }
+    assert.equal(saw429, true);
+    const u1Who = await client1.callTool({ name: 'who_am_i', arguments: {} });
+    assert.equal(u1Who.isError, undefined);
+
+    // 5. Gateway SIGTERM wakes in-flight /mcp wait immediately (< 3s instead of 15s wait)
+    const waitingPromise = client1.callTool({ name: 'start_process', arguments: { device_id: dev.id, command: longCmd, timeout_ms: 14000 } });
+    await delay(800);
+    const termAt = performance.now();
+    const stopGateway = stop(gateway);
+    const inFlightRes = await waitingPromise;
+    assert.ok(performance.now() - termAt < 3000, 'SIGTERM should wake in-flight /mcp wait immediately');
+    await stopGateway;
+    const inFlightBody = JSON.parse(inFlightRes.content[0].text);
+    assert.ok(inFlightBody.call_id);
+  } finally {
+    await client1?.close();
+    await client1b?.close();
+    await client2?.close();
+    await stop(agent);
+    await stop(gateway);
+    proxy.closeAllConnections();
+    proxy.close();
+    await rm(temp, { recursive: true, force: true });
+  }
+});

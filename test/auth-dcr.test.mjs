@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
 import { RotatingLogger } from '../dist/logger.js';
+import { RateLimiter } from '../dist/rate-limit.js';
 import { Store } from '../dist/store.js';
 import { OAuth } from '../dist/oauth.js';
 import { Installer } from '../dist/installer.js';
@@ -422,6 +423,51 @@ test('OAuth refresh_token preserves selectedDevice across rotations and drops it
   } finally {
     await new Promise(resolve => server.close(resolve));
     store.db.close();
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('Installer supports external INSTALL_TGZ_URL 302 offload and install_tgz per-IP rate limiting', async () => {
+  assert.throws(() => new Installer('https://mcp.example.com', { tgzUrl: 'ftp://bad.example/a.tgz' }), /HTTP\(S\) URL/);
+  assert.throws(() => new Installer('https://mcp.example.com', { tgzUrl: 'https://user:pass@cdn.example/a.tgz' }), /HTTP\(S\) URL/);
+
+  const temp = await mkdtemp(join(tmpdir(), 'rcm-installer-offload-'));
+  const bundleFile = join(temp, 'dummy-agent.tgz');
+  await writeFile(bundleFile, 'dummy-tgz-bytes');
+
+  const offloadInstaller = new Installer('https://mcp.example.com', { tgzUrl: 'https://cdn.example.com/rcm.tgz' });
+  const limiter = new RateLimiter({ rules: { install_tgz: { max: 1, windowMs: 60_000 } } });
+  const localInstaller = new Installer('https://mcp.example.com', { rateLimiter: limiter, bundledPath: bundleFile });
+
+  let mode = 'offload';
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const active = mode === 'offload' ? offloadInstaller : localInstaller;
+    if (!await active.route(req, res, url)) res.writeHead(404).end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const base = 'http://127.0.0.1:' + server.address().port;
+
+  try {
+    const vOffload = await (await fetch(base + '/install/version')).json();
+    assert.equal(vOffload.bundled, false);
+    const rOffload = await fetch(base + '/install/agent.tgz', { redirect: 'manual' });
+    assert.equal(rOffload.status, 302);
+    assert.equal(rOffload.headers.get('location'), 'https://cdn.example.com/rcm.tgz');
+
+    mode = 'local';
+    const vLocal = await (await fetch(base + '/install/version')).json();
+    assert.equal(vLocal.bundled, true);
+    const first = await fetch(base + '/install/agent.tgz');
+    assert.equal(first.status, 200);
+    assert.equal(await first.text(), 'dummy-tgz-bytes');
+
+    const second = await fetch(base + '/install/agent.tgz');
+    assert.equal(second.status, 429);
+    assert.ok(Number(second.headers.get('retry-after')) >= 1);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
     await rm(temp, { recursive: true, force: true });
   }
 });

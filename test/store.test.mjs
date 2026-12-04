@@ -902,3 +902,86 @@ test('store: disconnect recovery, deduplication, uncertain outcomes, and non-rec
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('store: WAL PRAGMAs, auth/task indexes, recentTaskSummaries without payload parsing, and batched maintain', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'rcm-store-perf-'));
+  const db = new Store(join(tmp, 'state.sqlite'));
+  try {
+    assert.equal(Number(db.db.prepare('PRAGMA synchronous').get().synchronous), 1);
+    assert.equal(Number(db.db.prepare('PRAGMA temp_store').get().temp_store), 2);
+    assert.equal(Number(db.db.prepare('PRAGMA journal_size_limit').get().journal_size_limit), 67108864);
+
+    const planAuthUser = db.db.prepare(
+      "EXPLAIN QUERY PLAN SELECT digest, kind, expires, data FROM auth WHERE kind IN ('access','refresh') AND expires>? AND json_extract(data,'$.userId')=?"
+    ).all(Date.now(), 'u1').map(r => String(r.detail)).join(' | ');
+    assert.match(planAuthUser, /USING INDEX auth_kind_user/);
+
+    const planAuthClient = db.db.prepare(
+      "EXPLAIN QUERY PLAN DELETE FROM auth WHERE kind IN ('access','code','refresh') AND json_extract(data,'$.userId')=? AND json_extract(data,'$.clientId')=?"
+    ).all('u1', 'c1').map(r => String(r.detail)).join(' | ');
+    assert.match(planAuthClient, /USING INDEX auth_kind_user_client/);
+
+    const planAuthSession = db.db.prepare(
+      "EXPLAIN QUERY PLAN SELECT digest,data FROM auth WHERE kind IN ('access','refresh') AND expires>? AND json_extract(data,'$.sessionId')=?"
+    ).all(Date.now(), 's1').map(r => String(r.detail)).join(' | ');
+    assert.match(planAuthSession, /USING INDEX auth_kind_session/);
+
+    const planTasksDeadline = db.db.prepare(
+      "EXPLAIN QUERY PLAN SELECT id,user_id,status FROM tasks WHERE status NOT IN ('succeeded','failed','denied','cancelled','timed_out','interrupted') AND deadline<? LIMIT 500"
+    ).all(Date.now()).map(r => String(r.detail)).join(' | ');
+    assert.match(planTasksDeadline, /USING INDEX tasks_active_deadline/);
+
+    const planTasksChanged = db.db.prepare(
+      "EXPLAIN QUERY PLAN SELECT rowid FROM tasks WHERE status IN ('succeeded','failed','denied','cancelled','timed_out','interrupted') AND changed<? LIMIT 500"
+    ).all(Date.now()).map(r => String(r.detail)).join(' | ');
+    assert.match(planTasksChanged, /USING INDEX tasks_done_changed/);
+
+    const user = db.createGoogleUser({
+      sub: 'sub-summary-test',
+      email: 'summary@example.com',
+      displayName: 'Summary User',
+      avatarUrl: null,
+      adminEmails: new Set()
+    });
+    assert.equal(user.status, 'ok');
+    const dev = db.pair(db.invite('SummaryBox', ['read', 'write'], user.user.id), secret());
+    const boot = randomUUID();
+    db.sync(dev.id, boot, 'linux', []);
+
+    const okTask = db.submit(dev.id, 'dc_call', { tool: 'read_file', arguments: { path: 'a.txt' } }, user.user.id);
+    db.sync(dev.id, boot, 'linux', []);
+    db.sync(dev.id, boot, 'linux', [{ id: okTask.id, seq: 2, status: 'succeeded', output: 'full text', result: { content: [{ type: 'text', text: 'full text' }] } }]);
+    // Corrupt mcp_result directly in SQLite to prove recentTaskSummaries never reads or JSON.parses mcp_result
+    db.db.prepare('UPDATE tasks SET mcp_result=? WHERE id=?').run('{corrupt-json', okTask.id);
+
+    const legacyInterrupted = db.submit(dev.id, 'dc_call', { tool: 'write_file', arguments: { path: 'b.txt', content: 'b' } }, user.user.id);
+    db.sync(dev.id, boot, 'linux', []);
+    db.db.prepare("UPDATE tasks SET status='interrupted', outcome_reason=NULL, output='Agent restarted mid-flight.' WHERE id=?").run(legacyInterrupted.id);
+
+    const summaries = db.recentTaskSummaries(20, dev.id, user.user.id);
+    const sOk = summaries.find(item => item.id === okTask.id);
+    const sLegacy = summaries.find(item => item.id === legacyInterrupted.id);
+    assert.ok(sOk);
+    assert.equal(sOk.output, undefined);
+    assert.equal(sOk.result, undefined);
+    assert.equal(sOk.outcome.certainty, 'known');
+    assert.ok(sLegacy);
+    assert.equal(sLegacy.output, undefined);
+    assert.equal(sLegacy.outcome.certainty, 'uncertain');
+    assert.equal(sLegacy.outcome.reason, 'agent_restarted');
+
+    // Batched maintain deletes 500 expired auth rows per tick without throwing
+    const past = Date.now() - 60_000;
+    const insertAuth = db.db.prepare("INSERT INTO auth(digest, kind, expires, data) VALUES(?, 'access', ?, '{}')");
+    db.tx(() => {
+      for (let i = 0; i < 650; i++) insertAuth.run(hash(`batch-tok-${i}`), past);
+    });
+    db.maintain(7, 90, 30, 210, 30);
+    assert.equal(Number(db.db.prepare('SELECT count(*) AS n FROM auth').get().n), 150);
+    db.maintain(7, 90, 30, 210, 30);
+    assert.equal(Number(db.db.prepare('SELECT count(*) AS n FROM auth').get().n), 0);
+  } finally {
+    db.db.close();
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});

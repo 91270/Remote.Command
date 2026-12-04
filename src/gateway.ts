@@ -19,7 +19,8 @@ import { DeviceFlow } from './device-flow.js';
 import {
   dcCapability, endpoint, uuid, sync, errorText, terminal, catalog, projectVersion, secret,
   defaultLongPollMs, maxLongPollMs, defaultSyncWaitMs, maxSyncWaitMs,
-  maxUserActive, maxUserWaiting, defaultTaskLeaseMs, maxTaskLifetimeMs
+  maxUserActive, maxUserWaiting, defaultTaskLeaseMs, maxTaskLifetimeMs,
+  maxMcpBody
 } from './protocol.js';
 
 const env = process.env;
@@ -79,6 +80,8 @@ const auditDays = retention(env.RCM_AUDIT_RETENTION_DAYS, 90, 3650);
 const dcrClientDays = retention(env.RCM_DCR_CLIENT_TTL_DAYS, 30, 3650);
 const resultTtlMinutes = resultTtl(env.RCM_RESULT_TTL_MINUTES, 30, 525600);
 const monthlySoftQuota = optionalPositiveInt(env.RCM_MONTHLY_SOFT_QUOTA, 10_000_000, 'RCM_MONTHLY_SOFT_QUOTA');
+const mcpRateLimitPerMin = optionalPositiveInt(env.RCM_MCP_RATE_LIMIT_PER_MIN, 100_000, 'RCM_MCP_RATE_LIMIT_PER_MIN');
+const dashboardRateLimitPerMin = optionalPositiveInt(env.RCM_DASHBOARD_RATE_LIMIT_PER_MIN, 100_000, 'RCM_DASHBOARD_RATE_LIMIT_PER_MIN');
 const syncWaitMs = boundedInt(env.RCM_SYNC_WAIT_MS, defaultSyncWaitMs, 0, maxSyncWaitMs, 'RCM_SYNC_WAIT_MS');
 const longPollMs = boundedInt(env.RCM_LONG_POLL_MS, defaultLongPollMs, 0, maxLongPollMs, 'RCM_LONG_POLL_MS');
 const configuredMaxUserActive = boundedInt(env.RCM_MAX_USER_ACTIVE, maxUserActive, 1, 256, 'RCM_MAX_USER_ACTIVE');
@@ -102,6 +105,24 @@ try {
     true
   );
   process.exit(1);
+}
+const rawInstallTgzUrl = (env.INSTALL_TGZ_URL ?? '').trim();
+let installTgzUrl: string | undefined;
+if (rawInstallTgzUrl) {
+  try {
+    const parsed = new URL(rawInstallTgzUrl);
+    const allowLoopback = env.ALLOW_INSECURE_LOOPBACK === '1' && parsed.protocol === 'http:' && parsed.hostname === '127.0.0.1';
+    if (parsed.username || parsed.password || (parsed.protocol !== 'https:' && !allowLoopback)) {
+      throw new Error('Unsupported URL');
+    }
+    installTgzUrl = parsed.toString();
+  } catch {
+    logger.error(
+      'Gateway startup aborted: invalid INSTALL_TGZ_URL. Provide a valid https:// URL without embedded credentials.',
+      true
+    );
+    process.exit(1);
+  }
 }
 const bindHost = env.BIND_HOST ?? '127.0.0.1';
 if (origin.startsWith('http:') && bindHost !== '127.0.0.1') throw new Error('Plaintext test Gateway must bind to 127.0.0.1.');
@@ -151,7 +172,13 @@ const allowedRedirectHostList = (env.OAUTH_ALLOWED_REDIRECT_HOSTS ?? '').split('
 const allowedRedirectHosts = allowedRedirectHostList.length > 0 ? new Set(allowedRedirectHostList) : undefined;
 const staticRedirectList = (env.OAUTH_REDIRECT_URIS ?? '').split(',').map(s => s.trim()).filter(Boolean);
 const staticRedirects = staticRedirectList.length > 0 ? new Set(staticRedirectList) : undefined;
-const rateLimiter = new RateLimiter({ trustProxy: env.TRUST_PROXY === '1' });
+const rateLimiter = new RateLimiter({
+  trustProxy: env.TRUST_PROXY === '1',
+  rules: {
+    ...(mcpRateLimitPerMin ? { mcp_user: { max: mcpRateLimitPerMin, windowMs: 60_000 } } : {}),
+    ...(dashboardRateLimitPerMin ? { dashboard_user: { max: dashboardRateLimitPerMin, windowMs: 60_000 } } : {})
+  }
+});
 const googleAuth = new GoogleAuth(store, {
   origin,
   clientId: googleClientId,
@@ -172,7 +199,7 @@ const oauth = new OAuth(store, {
 });
 const deviceFlow = new DeviceFlow(store, origin, rateLimiter);
 const dashboard = new Dashboard(store, { origin, googleEnabled: true, rateLimiter, monthlySoftQuota, defaultResultTtlMinutes: resultTtlMinutes }, deviceFlow);
-const installer = new Installer(origin);
+const installer = new Installer(origin, { tgzUrl: installTgzUrl, rateLimiter });
 const pinnedCatalog = catalog.parse(JSON.parse(readFileSync(new URL('../vendor/desktop-commander-full/catalog.json', import.meta.url), 'utf8')));
 const reviewUri = 'ui://remote-command/call-review.html';
 const reviewMime = 'text/html;profile=mcp-app';
@@ -197,6 +224,38 @@ const reviewInput = z.strictObject({
   client_error: z.string().trim().min(1).max(1000).optional(),
   likely_reason: z.string().trim().min(1).max(400).optional()
 });
+const remoteControls: Tool[] = [
+  { name: 'shutdown', description: 'Disconnect the selected remote Agent after local approval. Use only when asked to stop remote access. Restart locally to reconnect.',
+    inputSchema: asSchema(deviceSelection), annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false } },
+  { name: 'list_devices', description: 'List paired devices with online status and IDs.',
+    inputSchema: asSchema(z.strictObject({})), annotations: { readOnlyHint: true, openWorldHint: false } },
+  { name: 'select_device', description: 'Select the device for this authenticated MCP connection.',
+    inputSchema: asSchema(z.strictObject({ device_id: uuid })), annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false } },
+  { name: 'who_am_i', description: 'Show the signed-in account identity, plan, paired/online device summary, selected device, and remote usage statistics.',
+    inputSchema: asSchema(z.strictObject({})), annotations: { readOnlyHint: true, openWorldHint: false } },
+  { name: 'get_tool_result', description: 'Read the status or native result of a background call. Do not repeat a pending side-effecting call.',
+    inputSchema: asSchema(callIdArg), annotations: { readOnlyHint: true, openWorldHint: false } },
+  { name: 'cancel_tool_call', description: 'Request cancellation of a queued or active device tool call. Use get_tool_result to check its status.',
+    inputSchema: asSchema(callIdArg), annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false } },
+  { name: 'list_remote_tool_calls', description: 'List recent calls that continued in the background across paired devices. Optionally filter by device.',
+    inputSchema: asSchema(callHistory), annotations: { readOnlyHint: true, openWorldHint: false } },
+  { name: 'review_device_call', description: 'Show a user-requested preview of a device tool before it runs, with its exact arguments. This tool never executes it. If the host has already blocked the call, its review is informational and cannot resubmit it.',
+    inputSchema: asSchema(reviewInput), annotations: { readOnlyHint: true, openWorldHint: false },
+    _meta: { ui: { resourceUri: reviewUri, visibility: ['model'] } } }
+];
+function buildAvailableTools(tools: z.infer<typeof catalog>['tools']): Tool[] {
+  const core = tools.map(tool => {
+    const required = Array.isArray(tool.inputSchema.required) ? tool.inputSchema.required : [];
+    const schema = { ...tool.inputSchema, type: 'object', properties: {
+      ...(tool.inputSchema.properties as Record<string, unknown> ?? {}),
+      device_id: { type: 'string', format: 'uuid', description: 'Target device from list_devices. Optional after select_device or with one online device.' }
+    }, required };
+    const annotations = { ...tool.annotations, readOnlyHint: dcCapability(tool.name) === 'read' };
+    return { ...tool, inputSchema: schema, annotations } as Tool;
+  });
+  return [...remoteControls, ...core];
+}
+const defaultAvailableTools = buildAvailableTools(pinnedCatalog.tools);
 function requestedDevice(args: Record<string, unknown>) {
   if (Object.hasOwn(args, 'deviceId')) throw new Error('Use device_id to target a device.');
   return uuid.optional().parse(args.device_id);
@@ -215,42 +274,15 @@ function mcp(accessToken: string, userId?: string) {
     const task = await syncHub.waitForTaskEvent(
       id,
       () => store.task(id, userId),
-      current => terminal.some(status => status === current.status) || current.status === 'awaiting_approval',
+      current => draining || terminal.some(status => status === current.status) || current.status === 'awaiting_approval',
       syncWaitMs,
       signal
     );
     return task ?? store.task(id, userId)!;
   }
-  const remoteControls: Tool[] = [
-    { name: 'shutdown', description: 'Disconnect the selected remote Agent after local approval. Use only when asked to stop remote access. Restart locally to reconnect.',
-      inputSchema: asSchema(deviceSelection), annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false } },
-    { name: 'list_devices', description: 'List paired devices with online status and IDs.',
-      inputSchema: asSchema(z.strictObject({})), annotations: { readOnlyHint: true, openWorldHint: false } },
-    { name: 'select_device', description: 'Select the device for this authenticated MCP connection.',
-      inputSchema: asSchema(z.strictObject({ device_id: uuid })), annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false } },
-    { name: 'who_am_i', description: 'Show the signed-in account identity, plan, paired/online device summary, selected device, and remote usage statistics.',
-      inputSchema: asSchema(z.strictObject({})), annotations: { readOnlyHint: true, openWorldHint: false } },
-    { name: 'get_tool_result', description: 'Read the status or native result of a background call. Do not repeat a pending side-effecting call.',
-      inputSchema: asSchema(callIdArg), annotations: { readOnlyHint: true, openWorldHint: false } },
-    { name: 'cancel_tool_call', description: 'Request cancellation of a queued or active device tool call. Use get_tool_result to check its status.',
-      inputSchema: asSchema(callIdArg), annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false } },
-    { name: 'list_remote_tool_calls', description: 'List recent calls that continued in the background across paired devices. Optionally filter by device.',
-      inputSchema: asSchema(callHistory), annotations: { readOnlyHint: true, openWorldHint: false } },
-    { name: 'review_device_call', description: 'Show a user-requested preview of a device tool before it runs, with its exact arguments. This tool never executes it. If the host has already blocked the call, its review is informational and cannot resubmit it.',
-      inputSchema: asSchema(reviewInput), annotations: { readOnlyHint: true, openWorldHint: false },
-      _meta: { ui: { resourceUri: reviewUri, visibility: ['model'] } } }
-  ];
   function availableTools(): Tool[] {
-    const core = currentCatalog(undefined, userId).tools.map(tool => {
-      const required = Array.isArray(tool.inputSchema.required) ? tool.inputSchema.required : [];
-      const schema = { ...tool.inputSchema, type: 'object', properties: {
-        ...(tool.inputSchema.properties as Record<string, unknown> ?? {}),
-        device_id: { type: 'string', format: 'uuid', description: 'Target device from list_devices. Optional after select_device or with one online device.' }
-      }, required };
-      const annotations = { ...tool.annotations, readOnlyHint: dcCapability(tool.name) === 'read' };
-      return { ...tool, inputSchema: schema, annotations } as Tool;
-    });
-    return [...remoteControls, ...core];
+    const activeCatalog = currentCatalog(undefined, userId);
+    return activeCatalog === pinnedCatalog ? defaultAvailableTools : buildAvailableTools(activeCatalog.tools);
   }
   const server = new Server({ name: 'remote-command', title: 'Remote.Command', version: projectVersion }, {
     capabilities: { tools: {}, resources: {} },
@@ -482,7 +514,15 @@ const server = createServer({ requestTimeout: 65000, headersTimeout: 10000 }, as
     if (url.pathname === '/mcp') {
       const auth = oauth.authenticateAccess(req);
       if (!auth) return oauth.challenge(res);
-      const message = req.method === 'POST' ? await readJson(req) : undefined;
+      const rlKey = auth.userId ?? auth.token;
+      const rl = rateLimiter.consume('mcp_user', rlKey);
+      if (!rl.allowed) {
+        if (rateLimiter.shouldAudit('mcp_user', rlKey)) {
+          store.audit('rate_limited', { bucket: 'mcp_user', route: '/mcp' }, auth.userId);
+        }
+        return json(res, 429, { error: `Too many MCP requests. Try again in ${rl.retryAfterSec} seconds.` }, { 'Retry-After': String(rl.retryAfterSec) });
+      }
+      const message = req.method === 'POST' ? await readJson(req, maxMcpBody) : undefined;
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       const instance = mcp(auth.token, auth.userId);
       try {

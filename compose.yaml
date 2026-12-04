@@ -28,6 +28,10 @@ services:
       RCM_MAX_USER_ACTIVE: ${RCM_MAX_USER_ACTIVE:-}
       RCM_MAX_USER_WAITING: ${RCM_MAX_USER_WAITING:-}
       RCM_TASK_LEASE_MS: ${RCM_TASK_LEASE_MS:-}
+      # 可选：安装包外链分流与单用户接口限流 / Optional external tgz offload & per-user rate limits
+      INSTALL_TGZ_URL: ${INSTALL_TGZ_URL:-}
+      RCM_MCP_RATE_LIMIT_PER_MIN: ${RCM_MCP_RATE_LIMIT_PER_MIN:-}
+      RCM_DASHBOARD_RATE_LIMIT_PER_MIN: ${RCM_DASHBOARD_RATE_LIMIT_PER_MIN:-}
       # OAuth 客户端与回调地址已通过 DCR (/oauth/register) 自动发现并注册，无需手动配置
       # 如需限制额外回调域名，可按需配置 OAUTH_ALLOWED_REDIRECT_HOSTS: chatgpt.com,platform.openai.com
       OAUTH_ALLOWED_REDIRECT_HOSTS: ${OAUTH_ALLOWED_REDIRECT_HOSTS:-}

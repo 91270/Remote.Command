@@ -1,9 +1,10 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { readFile } from 'node:fs/promises';
+import { gzipSync } from 'node:zlib';
 import { z } from 'zod';
 import { handleAdminApi } from './admin-api.js';
 import { HttpError, json, readJson } from './http.js';
-import { approvalModes, capabilities, match, projectVersion, secret, terminal, uuid, type ApprovalMode, type Capability } from './protocol.js';
+import { approvalModes, capabilities, hash, match, projectVersion, secret, terminal, uuid, type ApprovalMode, type Capability } from './protocol.js';
 import { ipDigest, type RateLimiter } from './rate-limit.js';
 import { evaluateMonthlySoftQuota, type Store, type UserRecord } from './store.js';
 
@@ -29,6 +30,7 @@ type DeviceVerification = {
 
 export class Dashboard {
   private readonly cookieName: string;
+  private readonly assetCache = new Map<string, { raw: Buffer; gzip: Buffer; etag: string }>();
   constructor(private readonly store: Store, private readonly config: DashboardConfig, private readonly deviceFlow?: DeviceVerification) {
     this.cookieName = config.origin.startsWith('https:') ? '__Host-rcm_dashboard' : 'rcm_dashboard';
   }
@@ -63,6 +65,36 @@ export class Dashboard {
     }).end(content);
   }
 
+  private async serveAsset(req: IncomingMessage, res: ServerResponse, filename: string, contentType: string) {
+    let cached = this.assetCache.get(filename);
+    if (!cached) {
+      const raw = await readFile(new URL('../web/' + filename, import.meta.url));
+      const gzip = gzipSync(raw);
+      const etag = `"${hash(raw.toString('base64url')).slice(0, 22)}"`;
+      cached = { raw, gzip, etag };
+      this.assetCache.set(filename, cached);
+    }
+    const baseHeaders: Record<string, string> = {
+      'Content-Type': contentType,
+      'Cache-Control': 'public, no-cache',
+      ETag: cached.etag,
+      Vary: 'Accept-Encoding',
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+      'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' https:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+    };
+    if (req.headers['if-none-match'] === cached.etag) {
+      res.writeHead(304, baseHeaders).end();
+      return;
+    }
+    const acceptsGzip = /\bgzip\b/i.test(String(req.headers['accept-encoding'] ?? ''));
+    if (acceptsGzip && cached.gzip.length < cached.raw.length) {
+      res.writeHead(200, { ...baseHeaders, 'Content-Encoding': 'gzip' }).end(cached.gzip);
+      return;
+    }
+    res.writeHead(200, baseHeaders).end(cached.raw);
+  }
+
   async route(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
     if (req.method === 'GET' && url.pathname === '/') {
       await this.page(res, 'landing.html', 'text/html; charset=utf-8');
@@ -70,7 +102,7 @@ export class Dashboard {
     }
     if (req.method === 'GET' && (url.pathname === '/assets/landing.css' || url.pathname === '/assets/landing.js')) {
       const asset = assets.get(url.pathname)!;
-      await this.page(res, asset[0]!, asset[1]!);
+      await this.serveAsset(req, res, asset[0]!, asset[1]!);
       return true;
     }
     if (url.pathname !== '/manage' && !url.pathname.startsWith('/manage/')) return false;
@@ -82,7 +114,7 @@ export class Dashboard {
       }
       const asset = assets.get(url.pathname);
       if (req.method === 'GET' && asset) {
-        await this.page(res, asset[0]!, asset[1]!);
+        await this.serveAsset(req, res, asset[0]!, asset[1]!);
         return true;
       }
       if (!url.pathname.startsWith('/manage/api/')) throw new HttpError(404, 'Not found.');
@@ -100,6 +132,16 @@ export class Dashboard {
 
       const session = this.session(req);
       if (!session) throw new HttpError(401, 'Sign in to manage this Gateway.');
+      if (this.config.rateLimiter) {
+        const rl = this.config.rateLimiter.consume('dashboard_user', session.user.id);
+        if (!rl.allowed) {
+          if (this.config.rateLimiter.shouldAudit('dashboard_user', session.user.id)) {
+            this.store.audit('rate_limited', { bucket: 'dashboard_user', route: url.pathname }, session.user.id);
+          }
+          json(res, 429, { error: `Too many dashboard requests. Try again in ${rl.retryAfterSec} seconds.` }, { 'Retry-After': String(rl.retryAfterSec) });
+          return true;
+        }
+      }
       if (req.method === 'POST' && (!key.safeParse(req.headers['x-csrf-token']).success || !match(String(req.headers['x-csrf-token']), session.csrf)))
         throw new HttpError(403, 'CSRF token is missing or invalid.');
 
@@ -215,8 +257,7 @@ export class Dashboard {
       if (req.method === 'GET' && url.pathname === '/manage/api/tasks') {
         const selected = url.searchParams.get('device');
         if (selected) uuid.parse(selected);
-        const tasks = this.store.recentTasks(60, selected ?? undefined, userId)
-          .map(task => ({ ...task, output: undefined, result: undefined }));
+        const tasks = this.store.recentTaskSummaries(60, selected ?? undefined, userId);
         json(res, 200, { tasks });
         return true;
       }

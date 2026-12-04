@@ -73,6 +73,7 @@ export class SyncHub {
   wakeAll(reason: WakeReason = 'shutdown'): number {
     const waiters = [...this.activeWaiters.values()];
     for (const waiter of waiters) waiter.wake(reason);
+    for (const taskId of [...this.taskListeners.keys()]) this.notifyTask(taskId);
     return waiters.length;
   }
 

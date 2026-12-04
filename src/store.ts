@@ -304,6 +304,11 @@ export class Store {
   private readonly maxUserWaiting: number;
   private readonly taskLeaseMs: number;
   private readonly maxTaskLifetimeMs: number;
+  private readonly stmtDeviceByToken: ReturnType<DatabaseSync['prepare']>;
+  private readonly stmtAuthByDigestKind: ReturnType<DatabaseSync['prepare']>;
+  private readonly stmtAuthByDigestAny: ReturnType<DatabaseSync['prepare']>;
+  private readonly stmtSyncFastDev: ReturnType<DatabaseSync['prepare']>;
+  private readonly stmtSyncFastWork: ReturnType<DatabaseSync['prepare']>;
 
   private oauthActivityKey(userId: string, clientId: string): string {
     return `${userId}\0${clientId}`;
@@ -317,7 +322,9 @@ export class Store {
     this.maxTaskLifetimeMs = Math.max(this.taskLeaseMs, options?.limits?.maxTaskLifetimeMs ?? maxTaskLifetimeMs);
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(file);
-    this.db.exec(`PRAGMA trusted_schema = OFF; PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;
+    this.db.exec(`PRAGMA trusted_schema = OFF; PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16000; PRAGMA journal_size_limit = 67108864;
+      PRAGMA foreign_keys = ON;
       CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, user_id TEXT, name TEXT NOT NULL, credential TEXT UNIQUE NOT NULL,
         caps TEXT NOT NULL, approval_mode TEXT NOT NULL DEFAULT 'client', policy TEXT, policy_updated_at INTEGER, agent_version TEXT, boot TEXT, seen INTEGER, last_seen INTEGER, platform TEXT, revoked INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS retired_boots (device TEXT NOT NULL, boot TEXT NOT NULL, PRIMARY KEY(device, boot));
@@ -361,6 +368,11 @@ export class Store {
         previous_plan TEXT NOT NULL, new_plan TEXT NOT NULL, new_expires_at INTEGER, redeemed_at INTEGER NOT NULL,
         UNIQUE(code_hash, user_id));`);
     this.migrate();
+    this.stmtDeviceByToken = this.db.prepare('SELECT * FROM devices WHERE credential=? AND revoked=0');
+    this.stmtAuthByDigestKind = this.db.prepare('SELECT digest,kind,expires,data FROM auth WHERE digest=? AND kind=? AND expires>?');
+    this.stmtAuthByDigestAny = this.db.prepare('SELECT digest,kind,expires,data FROM auth WHERE digest=? AND expires>?');
+    this.stmtSyncFastDev = this.db.prepare('SELECT boot,revoked,caps,approval_mode FROM devices WHERE id=?');
+    this.stmtSyncFastWork = this.db.prepare(`SELECT 1 FROM tasks WHERE device=? AND status IN ${outstandingSql} LIMIT 1`);
   }
 
   private ensureColumn(table: string, name: string, definition: string) {
@@ -417,6 +429,11 @@ export class Store {
         CREATE INDEX IF NOT EXISTS usage_events_user_created ON usage_events(user_id, created_at DESC);
         CREATE INDEX IF NOT EXISTS usage_events_created ON usage_events(created_at);
         CREATE INDEX IF NOT EXISTS redeem_redemptions_user ON redeem_redemptions(user_id, redeemed_at DESC);
+        CREATE INDEX IF NOT EXISTS auth_kind_user ON auth(kind, json_extract(data, '$.userId'), expires);
+        CREATE INDEX IF NOT EXISTS auth_kind_user_client ON auth(kind, json_extract(data, '$.userId'), json_extract(data, '$.clientId'));
+        CREATE INDEX IF NOT EXISTS auth_kind_session ON auth(kind, json_extract(data, '$.sessionId'), expires);
+        CREATE INDEX IF NOT EXISTS tasks_active_deadline ON tasks(deadline) WHERE status NOT IN ('succeeded','failed','denied','cancelled','timed_out','interrupted');
+        CREATE INDEX IF NOT EXISTS tasks_done_changed ON tasks(changed) WHERE status IN ('succeeded','failed','denied','cancelled','timed_out','interrupted');
       `);
 
       if (!this.db.prepare("SELECT 1 FROM counters WHERE name='calls'").get()) {
@@ -948,17 +965,19 @@ export class Store {
 
   getAuth(token: string, kind?: string): AuthRecord | undefined {
     const digest = hash(token);
+    const now = Date.now();
     const row = kind
-      ? this.db.prepare('SELECT digest,kind,expires,data FROM auth WHERE digest=? AND kind=? AND expires>?').get(digest, kind, Date.now())
-      : this.db.prepare('SELECT digest,kind,expires,data FROM auth WHERE digest=? AND expires>?').get(digest, Date.now());
+      ? this.stmtAuthByDigestKind.get(digest, kind, now)
+      : this.stmtAuthByDigestAny.get(digest, now);
     if (!row) return undefined;
     return { digest: String(row.digest), kind: String(row.kind), expires: Number(row.expires), data: JSON.parse(String(row.data)) as Record<string, unknown> };
   }
 
   getAuthByDigest(digest: string, kind?: string): AuthRecord | undefined {
+    const now = Date.now();
     const row = kind
-      ? this.db.prepare('SELECT digest,kind,expires,data FROM auth WHERE digest=? AND kind=? AND expires>?').get(digest, kind, Date.now())
-      : this.db.prepare('SELECT digest,kind,expires,data FROM auth WHERE digest=? AND expires>?').get(digest, Date.now());
+      ? this.stmtAuthByDigestKind.get(digest, kind, now)
+      : this.stmtAuthByDigestAny.get(digest, now);
     if (!row) return undefined;
     return { digest: String(row.digest), kind: String(row.kind), expires: Number(row.expires), data: JSON.parse(String(row.data)) as Record<string, unknown> };
   }
@@ -1512,7 +1531,7 @@ export class Store {
   }
 
   deviceByToken(token: string): DeviceRow | undefined {
-    return this.db.prepare('SELECT * FROM devices WHERE credential=? AND revoked=0').get(hash(token)) as DeviceRow | undefined;
+    return this.stmtDeviceByToken.get(hash(token)) as DeviceRow | undefined;
   }
 
   // --- Tasks ---
@@ -1543,6 +1562,37 @@ export class Store {
       rows = this.db.prepare('SELECT * FROM tasks ORDER BY created DESC LIMIT ?').all(limit) as Record<string, unknown>[];
     }
     return rows.map(row => this.view(row as unknown as TaskRow));
+  }
+
+  recentTaskSummaries(limit = 60, device?: string, userId?: string) {
+    const columns = `id, device, op, status, tool_name, cancel, created, changed, duration_ms,
+      payload_purged, payload_purged_at, outcome_reason, result_recovered,
+      CASE WHEN outcome_reason IS NULL AND status='interrupted' THEN substr(output, 1, 256) ELSE NULL END AS output`;
+    let rows: Record<string, unknown>[];
+    if (userId && device) {
+      rows = this.db.prepare(`SELECT ${columns} FROM tasks WHERE user_id=? AND device=? ORDER BY created DESC LIMIT ?`).all(userId, device, limit) as Record<string, unknown>[];
+    } else if (userId) {
+      rows = this.db.prepare(`SELECT ${columns} FROM tasks WHERE user_id=? ORDER BY created DESC LIMIT ?`).all(userId, limit) as Record<string, unknown>[];
+    } else if (device) {
+      rows = this.db.prepare(`SELECT ${columns} FROM tasks WHERE device=? ORDER BY created DESC LIMIT ?`).all(device, limit) as Record<string, unknown>[];
+    } else {
+      rows = this.db.prepare(`SELECT ${columns} FROM tasks ORDER BY created DESC LIMIT ?`).all(limit) as Record<string, unknown>[];
+    }
+    return rows.map(row => {
+      const t = row as unknown as TaskRow;
+      const payloadPurged = !!t.payload_purged;
+      return {
+        id: t.id, device: t.device, operation: t.op, status: t.status,
+        toolName: t.tool_name ?? undefined, cancelRequested: !!t.cancel,
+        createdAt: new Date(t.created).toISOString(), updatedAt: new Date(t.changed).toISOString(),
+        durationMs: t.duration_ms !== undefined && t.duration_ms !== null ? Number(t.duration_ms) : null,
+        payloadPurged,
+        ...(t.payload_purged_at ? { payloadPurgedAt: new Date(Number(t.payload_purged_at)).toISOString() } : {}),
+        outcome: describeTaskOutcome(t),
+        output: undefined,
+        result: undefined
+      };
+    });
   }
 
   view(t: TaskRow) {
@@ -1697,7 +1747,7 @@ export class Store {
     const cutoff = now - resultTtlMinutes * 60_000;
     const res = this.db.prepare(
       `UPDATE tasks SET args='{}', output=NULL, mcp_result=NULL, payload_purged=1, payload_purged_at=?
-       WHERE status IN ${doneSql} AND payload_purged=0 AND changed<?`
+       WHERE rowid IN (SELECT rowid FROM tasks WHERE status IN ${doneSql} AND payload_purged=0 AND changed<? LIMIT 500)`
     ).run(now, cutoff);
     return Number(res.changes);
   }
@@ -1710,7 +1760,7 @@ export class Store {
       const now = Date.now();
       this.flushLiveOAuthActivity(now);
       this._downgradeExpiredProUsers(now);
-      for (const t of this.db.prepare(`SELECT id,user_id,status FROM tasks WHERE status NOT IN ${doneSql} AND deadline<?`).all(now) as { id: string; user_id: string | null; status: string }[]) {
+      for (const t of this.db.prepare(`SELECT id,user_id,status FROM tasks WHERE status NOT IN ${doneSql} AND deadline<? LIMIT 500`).all(now) as { id: string; user_id: string | null; status: string }[]) {
         const taskId = String(t.id);
         this.finish(taskId, t.status === 'queued' ? 'timed_out' : 'interrupted',
           t.status === 'queued' ? 'Expired before dispatch.' : 'Agent result was not received. Check the device before retrying.',
@@ -1720,12 +1770,12 @@ export class Store {
         if (t.user_id) freedUsers.add(String(t.user_id));
       }
       this.purgeExpiredPayloads(resultTtlMinutes, now);
-      this.db.prepare(`DELETE FROM tasks WHERE status IN ${doneSql} AND changed<?`).run(now - taskDays * day);
-      this.db.prepare('DELETE FROM usage_events WHERE created_at<?').run(now - Math.max(usageDays, 210) * day);
-      this.db.prepare('DELETE FROM audit WHERE at<?').run(now - auditDays * day);
-      this.db.prepare('DELETE FROM invites WHERE expires<?').run(now);
-      this.db.prepare('DELETE FROM auth WHERE expires<?').run(now);
-      this.db.prepare('DELETE FROM oauth_clients WHERE COALESCE(last_used_at, created_at)<?').run(now - dcrClientDays * day);
+      this.db.prepare(`DELETE FROM tasks WHERE rowid IN (SELECT rowid FROM tasks WHERE status IN ${doneSql} AND changed<? LIMIT 500)`).run(now - taskDays * day);
+      this.db.prepare('DELETE FROM usage_events WHERE rowid IN (SELECT rowid FROM usage_events WHERE created_at<? LIMIT 500)').run(now - Math.max(usageDays, 210) * day);
+      this.db.prepare('DELETE FROM audit WHERE rowid IN (SELECT rowid FROM audit WHERE at<? LIMIT 500)').run(now - auditDays * day);
+      this.db.prepare('DELETE FROM invites WHERE rowid IN (SELECT rowid FROM invites WHERE expires<? LIMIT 500)').run(now);
+      this.db.prepare('DELETE FROM auth WHERE rowid IN (SELECT rowid FROM auth WHERE expires<? LIMIT 500)').run(now);
+      this.db.prepare('DELETE FROM oauth_clients WHERE rowid IN (SELECT rowid FROM oauth_clients WHERE COALESCE(last_used_at, created_at)<? LIMIT 500)').run(now - dcrClientDays * day);
     });
     this.emitTaskEvents(taskEvents);
     this.wakeQueuedDevicesForUsers(freedUsers);
@@ -1816,9 +1866,9 @@ export class Store {
     if (ready && updates.length === 0 && !catalog && !policy) {
       const mem = this.liveSeen.get(device);
       if (mem && mem.boot === boot && mem.platform === platform && (!agentVersion || mem.agentVersion === agentVersion)) {
-        const devCheck = this.db.prepare('SELECT boot,revoked,caps,approval_mode FROM devices WHERE id=?').get(device) as { boot: string | null; revoked: number; caps?: string; approval_mode?: string | null } | undefined;
+        const devCheck = this.stmtSyncFastDev.get(device) as { boot: string | null; revoked: number; caps?: string; approval_mode?: string | null } | undefined;
         if (devCheck && !devCheck.revoked && devCheck.boot === boot) {
-          const hasWork = this.db.prepare(`SELECT 1 FROM tasks WHERE device=? AND status IN ${outstandingSql} LIMIT 1`).get(device);
+          const hasWork = this.stmtSyncFastWork.get(device);
           if (!hasWork) {
             mem.seen = now;
             mem.dirty = true;

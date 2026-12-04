@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { realpathSync, existsSync } from 'node:fs';
+import { realpathSync, existsSync, watch } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { readFile, writeFile, unlink, readdir, rename, rm } from 'node:fs/promises';
@@ -15,7 +15,7 @@ import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { loadConfig, type AgentConfig } from './agent-config.js';
 import { readDevicePolicySummary, watchCoreConfig } from './agent-policy.js';
 import { createAgentUi, formatDuration } from './agent-ui.js';
-import { agentClientId, approvalMs, capability, catalog, coreResult, clip, defaultLongPollMs, errorText, evaluateVersionStatus, hash, maxActive, maxLongPollMs, needsLocalApproval, offlineMs, operations, projectVersion, secret, syncReply, terminal, update, uuid, work, type ApprovalMode, type Capability, type DevicePolicy, type Update, type Work, type Catalog } from './protocol.js';
+import { agentClientId, approvalMs, capability, catalog, coreResult, clip, defaultLongPollMs, errorText, evaluateVersionStatus, hash, maxActive, maxBody, maxLongPollMs, maxSyncBatchBytes, needsLocalApproval, offlineMs, operations, projectVersion, secret, syncReply, terminal, update, uuid, work, type ApprovalMode, type Capability, type DevicePolicy, type Update, type Work, type Catalog } from './protocol.js';
 import { programEnv } from './workspace.js';
 import { clientEvents, sanitizeDiagnosticCode } from './client-events.js';
 import { deviceLogin, deviceLogout, deviceReport, deviceStatus, agentLock, keepAwake, identity, identityFile, requireUnpaired, saveIdentity, withIdentityLock, revokeIdentity, type DeviceIdentity } from './client-commands.js';
@@ -211,6 +211,7 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
   const agentLongPollMs = agentIntEnv('RCM_AGENT_LONG_POLL_MS', defaultLongPollMs, 0, maxLongPollMs);
   const uploadTimeoutMs = agentIntEnv('RCM_AGENT_UPLOAD_TIMEOUT_MS', 30_000, 5_000, 120_000);
   const leaseRenewMs = agentIntEnv('RCM_AGENT_LEASE_RENEW_MS', 30_000, 200, 120_000);
+  const syncMaxBatchBytes = agentIntEnv('RCM_SYNC_MAX_BATCH_BYTES', maxSyncBatchBytes, 1024, maxBody);
   let gatewaySupportsGzip = true;
   const events = clientEvents(cfg.stateDir);
   events.record({ event: 'starting' });
@@ -221,6 +222,7 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
   let retryExecutorAt = 0;
   let executorFailures = 0;
   let completed = 0;
+  let startedRunning = 0;
   let dirtyVersion = 0;
   let wakeSync: AbortController | undefined;
   let inFlightLongPollAbort: AbortController | undefined;
@@ -413,6 +415,7 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
     };
     jobs.set(job.id, active);
     if (requiresApproval) dirtyVersion++;
+    else startedRunning++;
     if (cancel) active.abort.abort();
     const startedAt = Date.now();
     const toolName = job.op === 'dc_call' ? String(job.args.tool ?? 'dc_call') : job.op;
@@ -446,9 +449,21 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
           state('awaiting_approval', approvalOutput);
           ui.toolAwaitingApproval(job.id, toolName);
           const cancelPrompt = enqueueForegroundApproval(job, request, pending, decision, signal);
+          let approvalDirty = false;
+          let wakeApproval: (() => void) | undefined;
+          let approvalWatcher: ReturnType<typeof watch> | undefined;
+          try {
+            approvalWatcher = watch(cfg.approvals, () => {
+              approvalDirty = true;
+              wakeApproval?.();
+            });
+          } catch {
+            approvalWatcher = undefined;
+          }
           try {
             for (;;) {
               signal.throwIfAborted();
+              approvalDirty = false;
               if (Date.now() >= req.expires) { state('denied', 'Local approval expired.'); return; }
               if (syncOnline || Date.now() - lastSync < offlineMs) {
                 const data = await readFile(decision, 'utf8').catch(e => {
@@ -462,9 +477,18 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
                   break;
                 }
               }
-              await delay(250, undefined, { signal });
+              if (approvalDirty) continue;
+              const waitAbort = new AbortController();
+              wakeApproval = () => waitAbort.abort();
+              if (!approvalDirty) {
+                const waitMs = Math.min(2000, Math.max(50, req.expires - Date.now()));
+                await delay(waitMs, undefined, { signal: AbortSignal.any([signal, waitAbort.signal]) }).catch(() => {});
+              }
+              wakeApproval = undefined;
             }
           } finally {
+            wakeApproval = undefined;
+            approvalWatcher?.close();
             cancelPrompt();
             await Promise.all([pending, decision].map(f => unlink(f).catch(() => {})));
           }
@@ -524,7 +548,7 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
       }
     })();
   }
-  async function poll(): Promise<{ ready: boolean; wokeLocally: boolean }> {
+  async function poll(): Promise<{ ready: boolean; wokeLocally: boolean; hasMoreUpdates: boolean; throttleNextPoll: boolean }> {
     const ready = !disconnectTask && !!dcClient;
     const catalogToSend = dcCatalog;
     const needsCatalog = !catalogSynced && !!catalogToSend;
@@ -534,34 +558,50 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
 
     const updatesToSend: Update[] = [];
     const queuedIds = new Set<string>();
+    let batchBytes = 0;
+    let hasMoreUpdates = false;
+    const tryPushUpdate = (entry: Update): boolean => {
+      if (updatesToSend.length >= 8) {
+        hasMoreUpdates = true;
+        return false;
+      }
+      const entryBytes = Buffer.byteLength(JSON.stringify(entry), 'utf8');
+      if (updatesToSend.length > 0 && batchBytes + entryBytes > syncMaxBatchBytes) {
+        hasMoreUpdates = true;
+        return false;
+      }
+      updatesToSend.push(entry);
+      queuedIds.add(entry.id);
+      batchBytes += entryBytes;
+      return true;
+    };
     for (const active of jobs.values()) {
-      if (updatesToSend.length >= 8) break;
       if (terminal.some(s => s === active.state.status)) {
-        updatesToSend.push(active.state);
-        queuedIds.add(active.state.id);
+        if (!tryPushUpdate(active.state)) break;
       }
     }
-    for (const buffered of pendingTerminals.values()) {
-      if (updatesToSend.length >= 8) break;
-      if (!queuedIds.has(buffered.id)) {
-        updatesToSend.push(buffered);
-        queuedIds.add(buffered.id);
+    if (!hasMoreUpdates) {
+      for (const buffered of pendingTerminals.values()) {
+        if (!queuedIds.has(buffered.id)) {
+          if (!tryPushUpdate(buffered)) break;
+        }
       }
     }
-    for (const active of jobs.values()) {
-      if (updatesToSend.length >= 8) break;
-      if (!queuedIds.has(active.state.id) && active.state.seq > (syncedSeq.get(active.state.id) ?? 0)) {
-        updatesToSend.push(active.state);
-        queuedIds.add(active.state.id);
+    if (!hasMoreUpdates) {
+      for (const active of jobs.values()) {
+        if (!queuedIds.has(active.state.id) && active.state.seq > (syncedSeq.get(active.state.id) ?? 0)) {
+          if (!tryPushUpdate(active.state)) break;
+        }
       }
     }
 
     const hasUploadPayload = updatesToSend.length > 0 || needsCatalog || needsPolicy;
-    const canLongPoll = agentLongPollMs > 0 && ready && !disconnectTask && !hasUploadPayload && jobs.size === 0 && pendingTerminals.size === 0;
-    const lpAbort = canLongPoll ? new AbortController() : undefined;
+    const canLongPoll = agentLongPollMs > 0 && ready && !disconnectTask && !hasUploadPayload && pendingTerminals.size === 0;
+    const pollWaitMs = jobs.size > 0 ? Math.min(agentLongPollMs, leaseRenewMs) : agentLongPollMs;
+    const lpAbort = canLongPoll && pollWaitMs > 0 ? new AbortController() : undefined;
     if (lpAbort) inFlightLongPollAbort = lpAbort;
     const signal = lpAbort ? AbortSignal.any([shutdown.signal, lpAbort.signal]) : shutdown.signal;
-    const timeoutMs = canLongPoll ? agentLongPollMs + 10_000 : hasUploadPayload ? uploadTimeoutMs : 10_000;
+    const timeoutMs = lpAbort ? pollWaitMs + 10_000 : hasUploadPayload ? uploadTimeoutMs : 10_000;
 
     let response: Response;
     let replyJson: unknown;
@@ -574,7 +614,7 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
         agentVersion: projectVersion,
         ...(needsCatalog ? { catalog: catalogToSend } : {}),
         ...(needsPolicy ? { policy: policyToSend } : {}),
-        ...(canLongPoll ? { waitMs: agentLongPollMs } : {})
+        ...(lpAbort ? { waitMs: pollWaitMs } : {})
       };
       let usedGzip = false;
       response = await fetchJson(cfg, '/device/sync', syncBody, auth.credential, {
@@ -609,7 +649,7 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
       replyJson = await response.json();
     } catch (err) {
       if (lpAbort?.signal.aborted && !shutdown.signal.aborted) {
-        return { ready, wokeLocally: true };
+        return { ready, wokeLocally: true, hasMoreUpdates: false, throttleNextPoll: false };
       }
       throw err;
     } finally {
@@ -667,12 +707,17 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
         void removePendingTerminal(cfg, id);
       }
     }
+    const hasNewCancel = reply.cancel.some(id => {
+      const job = jobs.get(id);
+      return Boolean(job && !job.abort.signal.aborted);
+    });
     for (const id of reply.cancel) jobs.get(id)?.abort.abort();
     if (!shutdown.signal.aborted && !disconnectTask) {
       for (const job of reply.jobs) start(job, reply.cancel.includes(job.id));
       if (!ready) recoverExecutor();
     }
-    return { ready, wokeLocally: false };
+    const throttleNextPoll = reply.cancel.length > 0 && !hasNewCancel && reply.jobs.length === 0 && !hasUploadPayload;
+    return { ready, wokeLocally: false, hasMoreUpdates, throttleNextPoll };
   }
   await refreshPolicy(false);
   ensurePolicyWatcher();
@@ -681,14 +726,19 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
   try {
     while (!shutdown.signal.aborted) {
       const sentCompletion = completed;
+      const sentStarted = startedRunning;
       const sentDirty = dirtyVersion;
       let synced = false;
       let ready = false;
       let wokeLocally = false;
+      let hasMoreUpdates = false;
+      let throttleNextPoll = false;
       try {
         const outcome = await poll();
         ready = outcome.ready;
         wokeLocally = outcome.wokeLocally;
+        hasMoreUpdates = outcome.hasMoreUpdates;
+        throttleNextPoll = outcome.throttleNextPoll;
         synced = !wokeLocally;
         if (synced) {
           if (ready && !connected) {
@@ -739,12 +789,13 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
         retry = Math.min(7000, retry * 2);
         ui.gatewayUnreachable(errorText(e), retry, unreachableAttempts);
       }
-      if (wokeLocally || (synced && (completed !== sentCompletion || dirtyVersion !== sentDirty || pendingTerminals.size > 0 || (ready && !disconnectTask && jobs.size === 0 && agentLongPollMs > 0)))) {
+      const justStartedRunning = synced && startedRunning !== sentStarted && completed === sentCompletion && dirtyVersion === sentDirty && !hasMoreUpdates && pendingTerminals.size === 0;
+      if (wokeLocally || (synced && !justStartedRunning && (hasMoreUpdates || completed !== sentCompletion || dirtyVersion !== sentDirty || pendingTerminals.size > 0 || (ready && !disconnectTask && agentLongPollMs > 0 && !throttleNextPoll)))) {
         continue;
       }
       wakeSync = synced ? new AbortController() : undefined;
       const signal = wakeSync ? AbortSignal.any([shutdown.signal, wakeSync.signal]) : shutdown.signal;
-      await delay(retry + Math.round(Math.random() * 200), undefined, { signal }).catch(() => {});
+      await delay(justStartedRunning ? 150 : retry + Math.round(Math.random() * 200), undefined, { signal }).catch(() => {});
       wakeSync = undefined;
     }
   } finally {

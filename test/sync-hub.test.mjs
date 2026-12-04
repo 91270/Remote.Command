@@ -78,4 +78,22 @@ test('SyncHub waitForTaskEvent notifies immediately and rejects cleanly on Abort
     () => hub.waitForTaskEvent('task-3', () => ({ id: 'task-3', status: 'queued' }), t => t.status === 'succeeded', 5000, ac.signal),
     { name: 'AbortError' }
   );
+
+  // wakeAll('shutdown') wakes waiting taskListeners as well as device waiters
+  let draining = false;
+  const shutdownStarted = performance.now();
+  const waitDevice = hub.waitForDevice('dev-shutdown', 'boot-s', true, 5000);
+  const waitTask = hub.waitForTaskEvent(
+    'task-shutdown',
+    () => ({ id: 'task-shutdown', status: 'running' }),
+    t => draining || t.status === 'succeeded',
+    5000
+  );
+  await delay(20);
+  draining = true;
+  assert.equal(hub.wakeAll('shutdown'), 1);
+  assert.equal(await waitDevice, 'shutdown');
+  const taskOnShutdown = await waitTask;
+  assert.equal(taskOnShutdown.status, 'running');
+  assert.ok(performance.now() - shutdownStarted < 500);
 });

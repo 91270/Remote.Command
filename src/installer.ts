@@ -1,6 +1,8 @@
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { json } from './http.js';
 import { projectVersion } from './protocol.js';
+import type { RateLimiter } from './rate-limit.js';
 
 const releaseRepo = '91270/Remote.Command';
 
@@ -256,11 +258,28 @@ function renderWindowsCmdLauncher(origin: string, installService = false, create
   return lines.join('\r\n');
 }
 
+function assertSafeTgzUrl(rawUrl: string): string {
+  if (/[\u0000-\u001f\u007f]/.test(rawUrl)) {
+    throw new Error('INSTALL_TGZ_URL cannot contain control characters.');
+  }
+  const url = new URL(rawUrl);
+  if (url.username || url.password || (url.protocol !== 'https:' && url.protocol !== 'http:')) {
+    throw new Error('INSTALL_TGZ_URL must be an HTTP(S) URL without embedded credentials.');
+  }
+  return url.toString();
+}
+
 export class Installer {
   private readonly safeOrigin: string;
+  private readonly tgzUrl?: string;
+  private readonly rateLimiter?: RateLimiter;
+  private readonly bundledPath?: string;
 
-  constructor(origin: string) {
+  constructor(origin: string, options: { tgzUrl?: string; rateLimiter?: RateLimiter; bundledPath?: string } = {}) {
     this.safeOrigin = assertSafeOrigin(origin);
+    this.tgzUrl = options.tgzUrl ? assertSafeTgzUrl(options.tgzUrl) : undefined;
+    this.rateLimiter = options.rateLimiter;
+    this.bundledPath = options.bundledPath;
   }
 
   async route(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
@@ -296,10 +315,11 @@ export class Installer {
       return true;
     }
     if (url.pathname === '/install/version') {
+      const bundled = this.bundledPath && existsSync(this.bundledPath) ? this.bundledPath : findBundledAgentTgz();
       const body = JSON.stringify({
         version: projectVersion,
         tgzUrl: `${this.safeOrigin}/install/agent.tgz`,
-        bundled: Boolean(findBundledAgentTgz())
+        bundled: Boolean(!this.tgzUrl && bundled)
       });
       res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
@@ -309,8 +329,24 @@ export class Installer {
       return true;
     }
     if (url.pathname === '/install/agent.tgz') {
-      const bundled = findBundledAgentTgz();
+      if (this.tgzUrl) {
+        res.writeHead(302, {
+          Location: this.tgzUrl,
+          'X-Remote-Command-Version': projectVersion,
+          'Cache-Control': 'no-store'
+        }).end();
+        return true;
+      }
+      const bundled = this.bundledPath && existsSync(this.bundledPath) ? this.bundledPath : findBundledAgentTgz();
       if (bundled) {
+        if (this.rateLimiter) {
+          const ip = this.rateLimiter.clientIp(req);
+          const st = this.rateLimiter.consume('install_tgz', ip);
+          if (!st.allowed) {
+            json(res, 429, { error: `Too many installer downloads. Try again in ${st.retryAfterSec} seconds.` }, { 'Retry-After': String(st.retryAfterSec) });
+            return true;
+          }
+        }
         const size = statSync(bundled).size;
         res.writeHead(200, {
           'Content-Type': 'application/gzip',

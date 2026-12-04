@@ -18,7 +18,10 @@ export type RateLimitBucket =
   | 'google_activate'
   | 'device_start'
   | 'device_pair'
-  | 'redeem_code';
+  | 'redeem_code'
+  | 'mcp_user'
+  | 'dashboard_user'
+  | 'install_tgz';
 
 export type RateLimitConfig = {
   trustProxy?: boolean;
@@ -33,7 +36,10 @@ const defaultRules: Record<RateLimitBucket, RateLimitRule> = {
   google_activate: { max: 10, windowMs: 15 * 60_000 },
   device_start: { max: 20, windowMs: 15 * 60_000 },
   device_pair: { max: 20, windowMs: 15 * 60_000 },
-  redeem_code: { max: 10, windowMs: 15 * 60_000 }
+  redeem_code: { max: 10, windowMs: 15 * 60_000 },
+  mcp_user: { max: 600, windowMs: 60_000 },
+  dashboard_user: { max: 180, windowMs: 60_000 },
+  install_tgz: { max: 20, windowMs: 15 * 60_000 }
 };
 
 function normalizeIp(raw: string | undefined): string {

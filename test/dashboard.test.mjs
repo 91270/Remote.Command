@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
+import { gunzipSync } from 'node:zlib';
 import { Dashboard } from '../dist/dashboard.js';
 import { OAuth } from '../dist/oauth.js';
 import { RateLimiter } from '../dist/rate-limit.js';
@@ -1183,6 +1184,74 @@ test('dashboard tasks API and web assets distinguish known, recovered, and uncer
     assert.match(dashJs, /结果已恢复/);
     assert.match(dashCss, /\.pill\.uncertain/);
     assert.match(dashCss, /\.pill\.recovered/);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    store.db.close();
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('dashboard caches static assets with ETag/304/gzip and isolates per-tenant dashboard_user rate limits', async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'rcm-dash-cache-rl-'));
+  const store = new Store(join(temp, 'gateway.sqlite'));
+  const u1Res = store.createGoogleUser({ sub: 'sub-d-1', email: 'u1@example.com', displayName: 'U1', avatarUrl: null, adminEmails: new Set() });
+  assert.equal(u1Res.status, 'ok');
+  store.setRegistrationMode('open');
+  const u2Res = store.createGoogleUser({ sub: 'sub-d-2', email: 'u2@example.com', displayName: 'U2', avatarUrl: null, adminEmails: new Set() });
+  assert.equal(u2Res.status, 'ok');
+  const u1 = u1Res.user;
+  const u2 = u2Res.user;
+  const tok1 = secret(), tok2 = secret();
+  store.putAuth(tok1, 'dashboard', 3600000, { csrf: secret(), userId: u1.id, username: u1.email, role: u1.role });
+  store.putAuth(tok2, 'dashboard', 3600000, { csrf: secret(), userId: u2.id, username: u2.email, role: u2.role });
+  const limiter = new RateLimiter({ rules: { dashboard_user: { max: 2, windowMs: 60_000 } } });
+
+  let origin = '';
+  let dash;
+  const server = createServer(async (req, res) => {
+    try {
+      if (!await dash.route(req, res, new URL(req.url, origin))) res.writeHead(404).end();
+    } catch { res.writeHead(500).end('Internal failure'); }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  origin = 'http://127.0.0.1:' + server.address().port;
+  dash = new Dashboard(store, { origin, rateLimiter: limiter });
+
+  try {
+    const jsRes = await fetch(origin + '/manage/assets/dashboard.js');
+    assert.equal(jsRes.status, 200);
+    const etag = jsRes.headers.get('etag');
+    assert.ok(etag);
+    assert.equal(jsRes.headers.get('cache-control'), 'public, no-cache');
+    assert.match(jsRes.headers.get('vary') ?? '', /Accept-Encoding/);
+    const rawJs = await jsRes.text();
+
+    const notModified = await fetch(origin + '/manage/assets/dashboard.js', { headers: { 'If-None-Match': etag } });
+    assert.equal(notModified.status, 304);
+    await notModified.body?.cancel();
+
+    const { request } = await import('node:http');
+    const gzBytes = await new Promise((resolve, reject) => {
+      const r = request(origin + '/manage/assets/dashboard.js', { headers: { 'Accept-Encoding': 'gzip' } }, resp => {
+        assert.equal(resp.statusCode, 200);
+        assert.equal(resp.headers['content-encoding'], 'gzip');
+        const chunks = [];
+        resp.on('data', c => chunks.push(c));
+        resp.on('end', () => resolve(Buffer.concat(chunks)));
+      });
+      r.on('error', reject);
+      r.end();
+    });
+    assert.equal(gunzipSync(gzBytes).toString('utf8'), rawJs);
+
+    assert.equal((await fetch(origin + '/manage/api/overview', { headers: { Cookie: `rcm_dashboard=${tok1}` } })).status, 200);
+    assert.equal((await fetch(origin + '/manage/api/overview', { headers: { Cookie: `rcm_dashboard=${tok1}` } })).status, 200);
+    const limited = await fetch(origin + '/manage/api/overview', { headers: { Cookie: `rcm_dashboard=${tok1}` } });
+    assert.equal(limited.status, 429);
+    assert.ok(Number(limited.headers.get('retry-after')) >= 1);
+
+    assert.equal((await fetch(origin + '/manage/api/overview', { headers: { Cookie: `rcm_dashboard=${tok2}` } })).status, 200);
   } finally {
     await new Promise(resolve => server.close(resolve));
     store.db.close();
