@@ -52,10 +52,6 @@ export function clearNoticeTimer() {
 export function notice(message, failed = false, options = {}) {
   const { persist = false, autoHideMs = 5000 } = options;
   clearNoticeTimer();
-  if (!persist) {
-    state.pendingOnlineDeviceName = '';
-    state.pendingOnlineBaselineIds.clear();
-  }
   const el = byId('notice');
   el.textContent = message;
   el.className = 'notice' + (failed ? ' error' : '');

@@ -31,7 +31,7 @@ type DashboardConfig = { origin: string; googleEnabled?: boolean; rateLimiter?: 
 type Session = { digest: string; csrf: string; user: UserRecord };
 type DeviceVerification = {
   preview(code: string): { deviceName: string; expiresAt: string; workspace?: string } | undefined;
-  verify(code: string, name: string | undefined, caps: Capability[], approve: boolean, userId?: string, approvalMode?: ApprovalMode, remoteApprovalMode?: RemoteApprovalMode): { status: string; deviceName: string };
+  verify(code: string, name: string | undefined, caps: Capability[], approve: boolean, userId?: string, approvalMode?: ApprovalMode, remoteApprovalMode?: RemoteApprovalMode): { status: string; deviceName: string; deviceId?: string };
 };
 
 export class Dashboard {
@@ -193,6 +193,9 @@ export class Dashboard {
           softQuota,
           planQuota,
           activeTasks: Object.entries(taskCounts).filter(([status]) => !terminal.some(value => value === status)).reduce((sum, [, count]) => sum + count, 0),
+          oauthClientCount: this.store.countAuthorizedOAuthClients(userId),
+          pendingEnrollments: this.store.listPendingDeviceEnrollments(userId),
+          deviceOnboarding: this.store.deviceCallSummaries(userId),
           mcpUrl: this.config.origin + '/mcp',
           gatewayVersion: projectVersion,
           serverTime: new Date().toISOString()

@@ -9,7 +9,9 @@ import {
   renderDevices, updateDeviceStartCommands, setDialogOS, setDialogStep,
   stopOnlineWatch, openDeviceDialog, getCodeSlots, normalizeUserCode,
   syncCodeValue, fillCodeSlots, resetVerificationPreview, openVerification,
-  lookupDeviceCode, submitDeviceDecision, setDevicesRefreshHandler
+  lookupDeviceCode, submitDeviceDecision, setDevicesRefreshHandler,
+  setDevicesTaskHandlers, loadOnboardingTracker, clearOnboardingMemory,
+  applyOverviewDevicesState
 } from './dashboard/devices.js';
 import {
   refreshTasks, renderAudit, openTask, updateTask, closeTaskDetail, syncOpenTaskDetail,
@@ -27,9 +29,8 @@ function showLogin() {
   clearNoticeTimer();
   closeTaskDetail();
   resetAdminFormStates();
+  clearOnboardingMemory();
   state.expandedPolicyDevices.clear();
-  state.pendingOnlineDeviceName = '';
-  state.pendingOnlineBaselineIds.clear();
   state.csrf = '';
   state.currentSession = null;
   state.currentPlanQuota = null;
@@ -93,6 +94,7 @@ async function showApp(session) {
   byId('overview-mcp-url').textContent = mcpUrl;
 
   applyTheme(getTheme());
+  loadOnboardingTracker(session.userId);
   renderPromptLibrary();
   await refresh();
 
@@ -220,19 +222,7 @@ async function refresh() {
   try {
     const overview = await api('overview');
     state.gatewayVersion = typeof overview.gatewayVersion === 'string' ? overview.gatewayVersion : null;
-    state.devices = overview.devices;
-    renderDevices({ preserveEditing: true });
-    if (state.pendingOnlineDeviceName) {
-      const onlineDevice = state.devices.find(
-        d => !d.revoked && d.online && d.name === state.pendingOnlineDeviceName && !state.pendingOnlineBaselineIds.has(d.id)
-      );
-      if (onlineDevice) {
-        const onlineName = onlineDevice.name;
-        state.pendingOnlineDeviceName = '';
-        state.pendingOnlineBaselineIds.clear();
-        notice(`设备「${onlineName}」已成功上线！`, false, { autoHideMs: 4000 });
-      }
-    }
+    applyOverviewDevicesState(overview, { notifyOnline: !byId('start-device-dialog')?.open });
     renderQuotaAndUsage(overview.monthlyCalls ?? overview.totalCalls ?? 0, overview.softQuota ?? null, overview.planQuota ?? null);
     byId('last-refresh').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false });
 
@@ -274,6 +264,7 @@ async function refresh() {
 
 setUnauthorizedHandler(showLogin);
 setDevicesRefreshHandler(refresh);
+setDevicesTaskHandlers({ openTask, openRemoteApproval });
 setAdminRefreshHandler(refresh);
 
 // --- Event Bindings ---

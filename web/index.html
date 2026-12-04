@@ -103,6 +103,8 @@
 
       <!-- Panel 1: Devices -->
       <section id="panel-devices" class="panel" aria-label="设备">
+        <div id="device-onboarding-card" class="card onboarding-card" hidden aria-live="polite"></div>
+
         <div class="card">
           <div class="card-head">
             <div>
@@ -703,6 +705,8 @@
     </div>
 
     <p id="step-2-hint" class="subtle" hidden>已复制！请打开目标电脑的终端（或 PowerShell），粘贴并按回车运行，保持窗口开启。</p>
+
+    <div id="add-device-watch-status" class="onboarding-watch-status" hidden aria-live="polite"></div>
 
     <div id="reconnect-live-pill" class="live-wait-pill" hidden>
       <span class="status-dot online"></span>

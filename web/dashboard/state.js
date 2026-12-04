@@ -1,4 +1,5 @@
 export const THEME_KEY = 'rcm_theme';
+export const ONBOARDING_STORAGE_KEY = 'rcm_device_onboarding_v1';
 export const FREE_QUOTA = 10000;
 
 export const terminalStates = new Set(['succeeded', 'failed', 'denied', 'cancelled', 'timed_out', 'interrupted']);
@@ -148,11 +149,13 @@ export const state = {
   refreshing: false,
   verifiedCode: '',
   watchOnlineDeviceId: '',
-  watchOnlineBaselineCount: 0,
+  watchOnlineBaselineIds: new Set(),
   watchOnlineTimer: null,
   noticeTimer: null,
-  pendingOnlineDeviceName: '',
-  pendingOnlineBaselineIds: new Set(),
+  oauthClientCount: 0,
+  pendingEnrollments: [],
+  deviceOnboarding: {},
+  onboardingTracker: null,
   expandedPolicyDevices: new Set(),
   deferredDeviceRender: false,
   policyForm: {

@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { z } from 'zod';
 import { readJson, json, bearer } from './http.js';
@@ -79,10 +79,15 @@ export class DeviceFlow {
       enrollment.caps = caps;
       enrollment.approvalMode = approvalMode;
       enrollment.remoteApprovalMode = remoteApprovalMode;
+      if (approve) enrollment.deviceId = randomUUID();
       if (userId) enrollment.userId = userId;
       this.store.updateAuthDataByDigest(row.digest, enrollment as unknown as Record<string, unknown>);
-      this.store.audit(approve ? 'device_pairing_approved' : 'device_pairing_denied', { name: enrollment.name, caps, approvalMode, remoteApprovalMode }, userId);
-      return { status: enrollment.status, deviceName: enrollment.name };
+      this.store.audit(
+        approve ? 'device_pairing_approved' : 'device_pairing_denied',
+        { name: enrollment.name, ...(enrollment.deviceId ? { device: enrollment.deviceId } : {}), caps, approvalMode, remoteApprovalMode },
+        userId
+      );
+      return { status: enrollment.status, deviceName: enrollment.name, ...(enrollment.deviceId ? { deviceId: enrollment.deviceId } : {}) };
     });
   }
 
@@ -110,7 +115,8 @@ export class DeviceFlow {
         enrollment.caps ?? ['read'],
         enrollment.userId,
         enrollment.approvalMode ?? 'client',
-        enrollment.remoteApprovalMode ?? 'full'
+        enrollment.remoteApprovalMode ?? 'full',
+        enrollment.deviceId
       );
       enrollment.status = 'issued';
       enrollment.deviceId = created.id;

@@ -1132,3 +1132,98 @@ test('store: remote approval modes (full/smart/ask), single-use binding, remembe
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('store: pre-assigned paired device ID, pending enrollments, OAuth client count, and per-device onboarding summaries (#36)', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'rcm-onboarding-store-'));
+  const store = new Store(join(tmp, 'state.sqlite'));
+  try {
+    store.setRegistrationMode('open');
+    const alice = store.createGoogleUser({
+      sub: 'sub-onboard-alice',
+      email: 'alice-onboard@example.com',
+      displayName: 'Alice',
+      avatarUrl: null,
+      adminEmails: new Set()
+    }).user;
+    const bob = store.createGoogleUser({
+      sub: 'sub-onboard-bob',
+      email: 'bob-onboard@example.com',
+      displayName: 'Bob',
+      avatarUrl: null,
+      adminEmails: new Set()
+    }).user;
+
+    const fixedId = randomUUID();
+    const devA = store.pair(store.invite('Device A', ['read', 'write', 'exec'], alice.id), secret());
+    const devB = store.createPairedDevice('Device B', secret(), ['read', 'write', 'exec'], alice.id, 'client', 'full', fixedId);
+    assert.equal(devB.id, fixedId);
+
+    const bootA = randomUUID();
+    const bootB = randomUUID();
+    store.sync(devA.id, bootA, 'darwin', []);
+    store.sync(devB.id, bootB, 'linux', []);
+
+    // Succeeded call and disconnect on Device A must not affect Device B's onboarding summary
+    const taskA = store.submit(devA.id, 'dc_call', { tool: 'list_directory', arguments: { path: '.' } }, alice.id);
+    store.sync(devA.id, bootA, 'darwin', []);
+    store.sync(devA.id, bootA, 'darwin', [{ id: taskA.id, seq: 2, status: 'succeeded', boot: bootA, output: 'ok' }]);
+
+    const disconnectB = store.submit(devB.id, 'disconnect', {}, alice.id);
+    store.sync(devB.id, bootB, 'linux', []);
+    store.sync(devB.id, bootB, 'linux', [{ id: disconnectB.id, seq: 2, status: 'succeeded', boot: bootB, output: 'bye' }]);
+
+    let summaries = store.deviceCallSummaries(alice.id);
+    assert.ok(summaries[devA.id]?.firstSucceededAt);
+    assert.equal(summaries[devA.id]?.firstSucceededTool, 'list_directory');
+    assert.equal(summaries[devB.id], undefined);
+
+    // Failed call on Device B records sanitized first-line errorSummary without marking firstSucceededAt
+    const failB = store.submit(devB.id, 'dc_call', { tool: 'read_file', arguments: { path: 'missing.txt' } }, alice.id);
+    store.sync(devB.id, bootB, 'linux', []);
+    store.sync(devB.id, bootB, 'linux', [{ id: failB.id, seq: 2, status: 'failed', boot: bootB, output: 'ENOENT:\u0007 file not found\nstack trace line 2' }]);
+
+    summaries = store.deviceCallSummaries(alice.id);
+    assert.equal(summaries[devB.id]?.firstSucceededAt, null);
+    assert.equal(summaries[devB.id]?.lastCall?.status, 'failed');
+    assert.equal(summaries[devB.id]?.lastCall?.tool, 'read_file');
+    assert.equal(summaries[devB.id]?.lastCall?.errorSummary, 'ENOENT: file not found');
+
+    // Subsequent succeeded read-only call on Device B populates firstSucceededAt while tenant isolation holds
+    const okB = store.submit(devB.id, 'dc_call', { tool: 'read_file', arguments: { path: 'README.md' } }, alice.id);
+    store.sync(devB.id, bootB, 'linux', []);
+    store.sync(devB.id, bootB, 'linux', [{ id: okB.id, seq: 2, status: 'succeeded', boot: bootB, output: '# Readme' }]);
+
+    summaries = store.deviceCallSummaries(alice.id);
+    assert.ok(summaries[devB.id]?.firstSucceededAt);
+    assert.equal(summaries[devB.id]?.firstSucceededTool, 'read_file');
+    assert.equal(summaries[devB.id]?.lastCall?.status, 'succeeded');
+    assert.deepEqual(store.deviceCallSummaries(bob.id), {});
+
+    // OAuth client counting & pending approved enrollment scoping
+    assert.equal(store.countAuthorizedOAuthClients(alice.id), 0);
+    store.putAuth(secret(), 'access', 60_000, { userId: alice.id, clientId: 'c_alice_1', sessionId: 's1' });
+    store.putAuth(secret(), 'refresh', 60_000, { userId: alice.id, clientId: 'c_alice_1', sessionId: 's1' });
+    store.putAuth(secret(), 'access', 60_000, { userId: bob.id, clientId: 'c_bob_1', sessionId: 's2' });
+    assert.equal(store.countAuthorizedOAuthClients(alice.id), 1);
+    assert.equal(store.countAuthorizedOAuthClients(bob.id), 1);
+
+    const pendingId = randomUUID();
+    store.putAuth(secret(), 'device-enrollment', 60_000, {
+      code: 'ABCDE12345',
+      name: 'Pending B',
+      challenge: hash(secret()),
+      lastPoll: 0,
+      status: 'approved',
+      deviceId: pendingId,
+      userId: alice.id
+    });
+    const alicePending = store.listPendingDeviceEnrollments(alice.id);
+    assert.equal(alicePending.length, 1);
+    assert.equal(alicePending[0]?.deviceId, pendingId);
+    assert.equal(alicePending[0]?.deviceName, 'Pending B');
+    assert.equal(store.listPendingDeviceEnrollments(bob.id).length, 0);
+  } finally {
+    store.db.close();
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});

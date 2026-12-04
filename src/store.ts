@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { hash, secret, offlineMs, approvalMs, maxActive, maxWaiting, maxUserActive, maxUserWaiting, defaultTaskLeaseMs, maxTaskLifetimeMs, terminal, capability, capabilities, names, approvalModes, remoteApprovalModes, describeApprovalRuleCandidate, devicePolicy, projectVersion, type ApprovalMode, type RemoteApprovalMode, type Op, type Update, type Capability, type Catalog, type DevicePolicy } from './protocol.js';
+import { hash, secret, uuid, offlineMs, approvalMs, maxActive, maxWaiting, maxUserActive, maxUserWaiting, defaultTaskLeaseMs, maxTaskLifetimeMs, terminal, capability, capabilities, names, approvalModes, remoteApprovalModes, describeApprovalRuleCandidate, devicePolicy, projectVersion, type ApprovalMode, type RemoteApprovalMode, type Op, type Update, type Capability, type Catalog, type DevicePolicy } from './protocol.js';
 
 const day = 86400000;
 const SCHEMA_VERSION = 5;
@@ -290,7 +290,35 @@ export type AuthorizedOAuthClient = {
   expiresAt: string;
   activeSessions: number;
 };
+export type PendingDeviceEnrollment = {
+  deviceId: string;
+  deviceName: string;
+  status: 'approved';
+  expiresAt: string;
+};
+export type DeviceOnboardingSummary = {
+  firstSucceededAt: string | null;
+  firstSucceededTool: string | null;
+  lastCall: {
+    taskId: string;
+    tool: string;
+    op: string;
+    status: string;
+    at: string;
+    errorSummary: string | null;
+  } | null;
+};
 export type AuthRecord = { digest: string; kind: string; expires: number; data: Record<string, unknown> };
+
+function sanitizeOnboardingErrorSummary(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const firstLine = raw
+    .split(/\r?\n/)
+    .map(line => line.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim())
+    .find(Boolean);
+  if (!firstLine) return null;
+  return firstLine.length > 200 ? firstLine.slice(0, 197) + '...' : firstLine;
+}
 
 function mapUser(row: Record<string, unknown>): UserRecord {
   return {
@@ -1381,14 +1409,89 @@ export class Store {
     caps: Capability[],
     userId?: string,
     approvalMode: ApprovalMode = 'client',
-    remoteApprovalMode: RemoteApprovalMode = 'full'
+    remoteApprovalMode: RemoteApprovalMode = 'full',
+    fixedId?: string
   ) {
-    const id = randomUUID();
+    const id = fixedId ? uuid.parse(fixedId) : randomUUID();
     const owner = this.resolveOwner(userId);
     this.db.prepare('INSERT INTO devices(id,user_id,name,credential,caps,approval_mode,remote_approval_mode) VALUES(?,?,?,?,?,?,?)')
       .run(id, owner, name, hash(credential), JSON.stringify(caps), approvalMode, remoteApprovalMode);
     this.audit('device_paired', { device: id, approvalMode, remoteApprovalMode }, owner);
     return { id, name, userId: owner, approvalMode, remoteApprovalMode };
+  }
+
+  countAuthorizedOAuthClients(userId: string): number {
+    const rows = this.db.prepare(
+      "SELECT DISTINCT json_extract(data,'$.clientId') AS client_id FROM auth WHERE kind IN ('access','refresh') AND expires>? AND json_extract(data,'$.userId')=?"
+    ).all(Date.now(), userId) as { client_id: unknown }[];
+    return rows.filter(row => typeof row.client_id === 'string' && row.client_id.length > 0).length;
+  }
+
+  listPendingDeviceEnrollments(userId: string): PendingDeviceEnrollment[] {
+    const rows = this.db.prepare(
+      "SELECT expires, data FROM auth WHERE kind='device-enrollment' AND expires>? AND json_extract(data,'$.status')='approved' AND json_extract(data,'$.userId')=? ORDER BY expires DESC"
+    ).all(Date.now(), userId) as { expires: number; data: string }[];
+    const pending: PendingDeviceEnrollment[] = [];
+    for (const row of rows) {
+      let data: Record<string, unknown>;
+      try {
+        data = JSON.parse(String(row.data)) as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      if (typeof data.deviceId !== 'string' || !uuid.safeParse(data.deviceId).success) continue;
+      if (typeof data.name !== 'string' || !data.name) continue;
+      pending.push({
+        deviceId: data.deviceId,
+        deviceName: data.name,
+        status: 'approved',
+        expiresAt: new Date(Number(row.expires)).toISOString()
+      });
+    }
+    return pending;
+  }
+
+  deviceCallSummaries(userId: string): Record<string, DeviceOnboardingSummary> {
+    const summaries: Record<string, DeviceOnboardingSummary> = {};
+    const succeededRows = this.db.prepare(
+      "SELECT device_id, tool_name, op, COALESCE(finished_at, created_at) AS completed_at FROM usage_events WHERE user_id=? AND op IN ('dc_call','dc_resource') AND status='succeeded' ORDER BY COALESCE(finished_at, created_at) ASC, created_at ASC"
+    ).all(userId) as { device_id: string; tool_name: string; op: string; completed_at: number }[];
+    for (const row of succeededRows) {
+      const deviceId = String(row.device_id);
+      if (summaries[deviceId]) continue;
+      summaries[deviceId] = {
+        firstSucceededAt: new Date(Number(row.completed_at)).toISOString(),
+        firstSucceededTool: String(row.tool_name || row.op),
+        lastCall: null
+      };
+    }
+
+    const latestRows = this.db.prepare(
+      "SELECT u.task_id, u.device_id, u.tool_name, u.op, u.status, COALESCE(u.finished_at, u.created_at) AS event_at, t.output FROM usage_events u LEFT JOIN tasks t ON t.id=u.task_id WHERE u.user_id=? AND u.op IN ('dc_call','dc_resource') ORDER BY u.created_at DESC, COALESCE(u.finished_at, u.created_at) DESC"
+    ).all(userId) as { task_id: string; device_id: string; tool_name: string; op: string; status: string; event_at: number; output: string | null }[];
+    const seenLast = new Set<string>();
+    const diagnosticStatuses = new Set(['failed', 'denied', 'timed_out', 'interrupted', 'awaiting_approval', 'cancelled']);
+    for (const row of latestRows) {
+      const deviceId = String(row.device_id);
+      if (seenLast.has(deviceId)) continue;
+      seenLast.add(deviceId);
+      const status = String(row.status);
+      const entry = summaries[deviceId] ?? {
+        firstSucceededAt: null,
+        firstSucceededTool: null,
+        lastCall: null
+      };
+      entry.lastCall = {
+        taskId: String(row.task_id),
+        tool: String(row.tool_name || row.op),
+        op: String(row.op),
+        status,
+        at: new Date(Number(row.event_at)).toISOString(),
+        errorSummary: diagnosticStatuses.has(status) ? sanitizeOnboardingErrorSummary(row.output) : null
+      };
+      summaries[deviceId] = entry;
+    }
+    return summaries;
   }
 
   private deviceApprovalRules(deviceId: string): DeviceApprovalRule[] {

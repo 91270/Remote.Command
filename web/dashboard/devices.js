@@ -1,10 +1,21 @@
-import { capabilityNames, approvalModeLabels, remoteApprovalModeLabels, capabilityProfiles, permissionPresets, platformNames, state } from './state.js';
+import { ONBOARDING_STORAGE_KEY, capabilityNames, approvalModeLabels, remoteApprovalModeLabels, capabilityProfiles, permissionPresets, platformNames, labels, state } from './state.js';
 import { byId, node, button, notice, api, act, formatTime, relativeTime, detectOS, copyText, confirmAction } from './core.js';
 
 let refreshHandler = async () => {};
+let taskHandlers = {
+  openTask: async () => {},
+  openRemoteApproval: async () => {}
+};
 
 export function setDevicesRefreshHandler(fn) {
   refreshHandler = typeof fn === 'function' ? fn : async () => {};
+}
+
+export function setDevicesTaskHandlers(handlers = {}) {
+  taskHandlers = {
+    openTask: typeof handlers.openTask === 'function' ? handlers.openTask : async () => {},
+    openRemoteApproval: typeof handlers.openRemoteApproval === 'function' ? handlers.openRemoteApproval : async () => {}
+  };
 }
 
 export function resolveDevicePreset(device) {
@@ -478,18 +489,315 @@ export function setDialogStep(stepNum) {
   byId('step-2-hint').hidden = stepNum < 2;
 }
 
+export function saveOnboardingTracker(tracker) {
+  state.onboardingTracker = tracker;
+  try {
+    if (tracker) {
+      localStorage.setItem(ONBOARDING_STORAGE_KEY, JSON.stringify(tracker));
+    } else {
+      localStorage.removeItem(ONBOARDING_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
+}
+
+export function loadOnboardingTracker(userId) {
+  state.onboardingTracker = null;
+  if (!userId) return null;
+  try {
+    const raw = localStorage.getItem(ONBOARDING_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (parsed.userId !== userId || typeof parsed.deviceId !== 'string' || !parsed.deviceId) return null;
+    state.onboardingTracker = {
+      userId,
+      deviceId: parsed.deviceId,
+      deviceName: typeof parsed.deviceName === 'string' && parsed.deviceName ? parsed.deviceName : '新设备',
+      startedAt: typeof parsed.startedAt === 'string' ? parsed.startedAt : new Date().toISOString(),
+      dismissed: Boolean(parsed.dismissed),
+      onlineNotified: Boolean(parsed.onlineNotified)
+    };
+    return state.onboardingTracker;
+  } catch {
+    return null;
+  }
+}
+
+export function clearOnboardingMemory() {
+  state.onboardingTracker = null;
+  state.oauthClientCount = 0;
+  state.pendingEnrollments = [];
+  state.deviceOnboarding = {};
+  state.watchOnlineBaselineIds = new Set();
+  const card = byId('device-onboarding-card');
+  if (card) {
+    card.hidden = true;
+    card.replaceChildren();
+  }
+}
+
+export function beginDeviceOnboarding(deviceId, deviceName, { onlineNotified = false } = {}) {
+  const userId = state.currentSession?.userId;
+  if (!userId || !deviceId) return null;
+  const existing = state.onboardingTracker;
+  const tracker = {
+    userId,
+    deviceId,
+    deviceName: deviceName || (existing?.deviceId === deviceId ? existing.deviceName : '新设备'),
+    startedAt: existing?.deviceId === deviceId ? existing.startedAt : new Date().toISOString(),
+    dismissed: false,
+    onlineNotified: existing?.deviceId === deviceId ? Boolean(existing.onlineNotified || onlineNotified) : Boolean(onlineNotified)
+  };
+  saveOnboardingTracker(tracker);
+  renderOnboardingCard();
+  return tracker;
+}
+
+export function dismissDeviceOnboarding() {
+  if (state.onboardingTracker) {
+    saveOnboardingTracker({ ...state.onboardingTracker, dismissed: true });
+  }
+  renderOnboardingCard();
+}
+
+export function applyOverviewDevicesState(overview, { notifyOnline = true } = {}) {
+  state.devices = Array.isArray(overview.devices) ? overview.devices : [];
+  state.oauthClientCount = Number(overview.oauthClientCount ?? 0);
+  state.pendingEnrollments = Array.isArray(overview.pendingEnrollments) ? overview.pendingEnrollments : [];
+  state.deviceOnboarding = overview.deviceOnboarding && typeof overview.deviceOnboarding === 'object' ? overview.deviceOnboarding : {};
+  renderDevices({ preserveEditing: true });
+
+  const tracker = state.onboardingTracker;
+  if (tracker && !tracker.dismissed && tracker.userId === state.currentSession?.userId) {
+    const trackedDevice = state.devices.find(d => d.id === tracker.deviceId);
+    if (trackedDevice?.name && trackedDevice.name !== tracker.deviceName) {
+      saveOnboardingTracker({ ...tracker, deviceName: trackedDevice.name });
+    }
+    if (notifyOnline && trackedDevice && !trackedDevice.revoked && trackedDevice.online && !tracker.onlineNotified) {
+      saveOnboardingTracker({ ...state.onboardingTracker, onlineNotified: true });
+      notice(`设备「${trackedDevice.name}」已成功上线！可在上方进度卡片完成 ChatGPT 首次调用验证（可跳过）。`, false, { autoHideMs: 5000 });
+    }
+  }
+  renderOnboardingCard();
+}
+
+export function renderOnboardingCard() {
+  const card = byId('device-onboarding-card');
+  if (!card) return;
+  const tracker = state.onboardingTracker;
+  const userId = state.currentSession?.userId;
+  if (!tracker || tracker.dismissed || !userId || tracker.userId !== userId) {
+    card.hidden = true;
+    card.replaceChildren();
+    return;
+  }
+
+  const device = state.devices.find(d => d.id === tracker.deviceId) || null;
+  const pending = state.pendingEnrollments.find(e => e.deviceId === tracker.deviceId) || null;
+  const summary = state.deviceOnboarding?.[tracker.deviceId] || { firstSucceededAt: null, firstSucceededTool: null, lastCall: null };
+  const displayName = device?.name || pending?.deviceName || tracker.deviceName || '新设备';
+  const readOnlyPrompt = `请使用 Remote.Command 在设备「${displayName}」上只读列出工作区根目录文件，不要修改任何文件或执行命令。`;
+  const mcpUrl = state.currentSession?.mcpUrl || location.origin + '/mcp';
+
+  const makeStep = (indexLabel, title, stateKind, badgeText, detailText) => {
+    const step = node('div', `onboarding-step is-${stateKind}`);
+    const titleRow = node('div', 'onboarding-step-title');
+    titleRow.append(
+      node('span', '', `${indexLabel}. ${title}`),
+      node('span', 'pill ' + (stateKind === 'done' ? 'online' : stateKind === 'error' ? 'revoked' : ''), badgeText)
+    );
+    step.append(titleRow, node('div', 'onboarding-step-detail', detailText));
+    return step;
+  };
+
+  let step1;
+  if (device?.revoked) {
+    step1 = makeStep('1', '已配对', 'error', '已撤销', '该设备已被撤销，无法继续接入。');
+  } else if (device || pending) {
+    step1 = makeStep('1', '已配对', 'done', '已完成', `设备「${displayName}」已完成配对授权。`);
+  } else {
+    step1 = makeStep('1', '已配对', 'error', '未找到', '配对已过期或设备记录已移除。');
+  }
+
+  let step2;
+  if (device?.revoked) {
+    step2 = makeStep('2', '该设备在线', 'error', '已停止', '设备已撤销，需重新添加并配对。');
+  } else if (device && device.online) {
+    step2 = makeStep('2', '该设备在线', 'done', '在线', `设备「${displayName}」已上报心跳并处于在线状态。`);
+  } else if (!device && pending) {
+    step2 = makeStep('2', '该设备在线', 'active', '等待心跳', '等待目标设备拉取凭据并发送首次心跳上线。');
+  } else if (device && !device.online) {
+    step2 = makeStep('2', '该设备在线', 'error', '离线', '设备当前离线，请检查本机 Agent 进程或重连。');
+  } else {
+    step2 = makeStep('2', '该设备在线', 'pending', '待上线', '等待设备完成配对并上报在线心跳。');
+  }
+
+  let step3;
+  const lastCall = summary.lastCall;
+  const failureStates = new Set(['failed', 'denied', 'timed_out', 'interrupted', 'cancelled']);
+  if (summary.firstSucceededAt) {
+    step3 = makeStep(
+      '3',
+      'ChatGPT 首次调用',
+      'done',
+      '已成功',
+      `已于 ${formatTime(summary.firstSucceededAt)} 通过 ${summary.firstSucceededTool || 'MCP'} 完成首次调用。`
+    );
+  } else if (lastCall?.status === 'awaiting_approval') {
+    step3 = makeStep('3', 'ChatGPT 首次调用', 'error', '待审批', `调用「${lastCall.tool}」正在等待远端审批。`);
+  } else if (lastCall && failureStates.has(lastCall.status)) {
+    const statusLabel = labels[lastCall.status] || lastCall.status;
+    step3 = makeStep('3', 'ChatGPT 首次调用', 'error', statusLabel, `最近一次调用（${lastCall.tool}）状态：${statusLabel}。`);
+  } else if (device && !device.revoked && device.online && state.oauthClientCount === 0) {
+    step3 = makeStep('3', 'ChatGPT 首次调用', 'active', '待授权', '尚未检测到已授权 AI 客户端，请先完成 OAuth 连接。');
+  } else if (device && !device.revoked && device.online) {
+    step3 = makeStep('3', 'ChatGPT 首次调用', 'active', '待调用', '请在 ChatGPT 中复制下方只读测试指令发起首次调用。');
+  } else {
+    step3 = makeStep('3', 'ChatGPT 首次调用', 'pending', '等待中', '设备在线后即可在 ChatGPT 中验证首次只读调用。');
+  }
+
+  const head = node('div', 'onboarding-head');
+  const titleWrap = node('div', '');
+  titleWrap.append(
+    node('h2', '', `新设备接入验证：${displayName}`),
+    node('p', '', `仅追踪当前设备（ID: ${tracker.deviceId.slice(0, 8)}…），其他已在线设备的连接或调用不会误推进此进度。`)
+  );
+  const dismissLabel = summary.firstSucceededAt ? '完成并收起' : '跳过验证';
+  const dismissBtn = button(dismissLabel, 'secondary', () => dismissDeviceOnboarding());
+  dismissBtn.id = 'onboarding-dismiss-btn';
+  head.append(titleWrap, dismissBtn);
+
+  const stepsRow = node('div', 'onboarding-steps');
+  stepsRow.append(step1, step2, step3);
+
+  const diag = node('div', 'onboarding-diagnostic');
+  const diagActions = node('div', 'onboarding-actions');
+
+  if (!device && !pending) {
+    diag.classList.add('is-error');
+    diag.append(
+      node('strong', '', '原因：配对码已过期或设备记录不存在'),
+      node('p', '', '请点击下方「重新添加设备」生成新的配对命令，或在设备恢复后重新配对。')
+    );
+    diagActions.append(
+      button('重新添加设备', 'primary', () => openDeviceDialog({ mode: 'add' })),
+      button('关闭提示', 'secondary', () => dismissDeviceOnboarding())
+    );
+  } else if (device?.revoked) {
+    diag.classList.add('is-error');
+    diag.append(
+      node('strong', '', '原因：该设备已被撤销'),
+      node('p', '', '已撤销设备的凭据永久失效，如需继续使用请重新添加设备。')
+    );
+    diagActions.append(
+      button('重新添加设备', 'primary', () => openDeviceDialog({ mode: 'add' })),
+      button('关闭提示', 'secondary', () => dismissDeviceOnboarding())
+    );
+  } else if (!device && pending) {
+    diag.append(
+      node('strong', '', '下一步：等待目标设备完成初始化并发送心跳'),
+      node('p', '', `已批准「${displayName}」的配对请求，请保持目标电脑终端窗口运行（有效期至 ${formatTime(pending.expiresAt)}），页面每 5 秒自动检测上线。`)
+    );
+    diagActions.append(button('立即刷新状态', 'secondary', () => act(refreshHandler)));
+  } else if (device && !device.online) {
+    diag.classList.add('is-error');
+    diag.append(
+      node('strong', '', `原因：设备「${displayName}」当前离线`),
+      node('p', '', 'ChatGPT 无法向离线设备派发工具调用。请确认目标电脑的 Remote Agent 终端或后台常驻服务正在运行。')
+    );
+    diagActions.append(button('重新连接该设备', 'primary', () => openDeviceDialog({ mode: 'reconnect', device })));
+  } else if (summary.firstSucceededAt) {
+    diag.classList.add('is-success');
+    diag.append(
+      node('strong', '', `验证通过：设备「${displayName}」已准备好配合 ChatGPT 使用`),
+      node('p', '', `已确认该设备成功执行首次调用（${summary.firstSucceededTool || 'MCP'}），你现在可以直接在 ChatGPT 中开展工作或收起此卡片。`)
+    );
+    diagActions.append(button('完成并收起', 'primary', () => dismissDeviceOnboarding()));
+  } else if (lastCall?.status === 'awaiting_approval') {
+    diag.classList.add('is-warn');
+    diag.append(
+      node('strong', '', `下一步：调用「${lastCall.tool}」正在等待远端审批`),
+      node('p', '', lastCall.errorSummary
+        ? `设备处于请求批准/帮我审批模式，批准后该调用将自动执行：${lastCall.errorSummary}`
+        : '设备处于请求批准/帮我审批模式，请先批准本次工具调用以完成首次验证。')
+    );
+    diagActions.append(
+      button('前往审批', 'primary', () => act(() => taskHandlers.openRemoteApproval(lastCall.taskId))),
+      button('复制只读验证 Prompt', 'secondary', () => copyText(readOnlyPrompt, '已复制新设备只读验证 Prompt。'))
+    );
+  } else if (lastCall && failureStates.has(lastCall.status)) {
+    const statusLabel = labels[lastCall.status] || lastCall.status;
+    diag.classList.add('is-error');
+    diag.append(
+      node('strong', '', `原因：ChatGPT 首次调用未能完成（${statusLabel}）`),
+      node('p', '', lastCall.errorSummary
+        ? `工具 ${lastCall.tool} 返回：${lastCall.errorSummary}`
+        : `工具 ${lastCall.tool} 执行结果为「${statusLabel}」，请查看任务详情核对工作区路径或设备权限设置。`)
+    );
+    diagActions.append(
+      button('查看任务详情', 'primary', () => act(() => taskHandlers.openTask(lastCall.taskId))),
+      button('复制只读验证 Prompt', 'secondary', () => copyText(readOnlyPrompt, '已复制新设备只读验证 Prompt。'))
+    );
+  } else if (state.oauthClientCount === 0) {
+    diag.classList.add('is-warn');
+    diag.append(
+      node('strong', '', '下一步：尚未检测到已授权的 ChatGPT / MCP 客户端'),
+      node('p', '', '设备已在线，但当前账号还没有活跃的 OAuth 客户端连接。请在 ChatGPT 中添加 Remote MCP Server URL 并完成一键 OAuth 授权。')
+    );
+    diagActions.append(
+      button('复制 MCP Server URL', 'primary', () => copyText(mcpUrl, '已复制 MCP Server URL。')),
+      button('查看 ChatGPT 连接步骤', 'secondary', () => {
+        const drawer = byId('drawer-chatgpt');
+        if (drawer) {
+          drawer.hidden = false;
+          const toggleBtn = document.querySelector('.client-toggle[data-target="drawer-chatgpt"]');
+          if (toggleBtn) toggleBtn.textContent = '收起';
+          drawer.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      })
+    );
+  } else {
+    diag.append(
+      node('strong', '', '下一步：让 ChatGPT 对这台新设备发起一次只读验证调用'),
+      node('p', '', `推荐测试指令：「${readOnlyPrompt}」`)
+    );
+    diagActions.append(
+      button('复制只读验证 Prompt', 'primary', () => copyText(readOnlyPrompt, '已复制新设备只读验证 Prompt。')),
+      button('刷新状态', 'secondary', () => act(refreshHandler))
+    );
+  }
+
+  diag.appendChild(diagActions);
+  card.replaceChildren(head, stepsRow, diag);
+  card.hidden = false;
+}
+
 export function stopOnlineWatch() {
   if (state.watchOnlineTimer) {
     clearInterval(state.watchOnlineTimer);
     state.watchOnlineTimer = null;
   }
   state.watchOnlineDeviceId = '';
+  state.watchOnlineBaselineIds = new Set();
+  const watchStatus = byId('add-device-watch-status');
+  if (watchStatus) {
+    watchStatus.hidden = true;
+    watchStatus.textContent = '';
+  }
 }
 
 export function startOnlineWatch(targetDeviceId) {
   stopOnlineWatch();
+  const isReconnect = Boolean(targetDeviceId);
   state.watchOnlineDeviceId = targetDeviceId || '';
-  state.watchOnlineBaselineCount = state.devices.filter(d => d.online).length;
+  state.watchOnlineBaselineIds = isReconnect
+    ? new Set()
+    : new Set([
+        ...state.devices.map(d => d.id),
+        ...state.pendingEnrollments.map(e => e.deviceId)
+      ]);
   state.watchOnlineTimer = setInterval(async () => {
     const dialog = byId('start-device-dialog');
     if (!dialog.open || !state.csrf) {
@@ -498,19 +806,45 @@ export function startOnlineWatch(targetDeviceId) {
     }
     try {
       const overview = await api('overview');
-      state.devices = overview.devices;
-      renderDevices({ preserveEditing: true });
-      if (state.watchOnlineDeviceId) {
+      applyOverviewDevicesState(overview, { notifyOnline: false });
+      if (isReconnect) {
         const target = state.devices.find(d => d.id === state.watchOnlineDeviceId);
         if (target?.online) {
           stopOnlineWatch();
           dialog.close();
           notice(`设备「${target.name}」已重新上线！`);
         }
-      } else if (state.devices.filter(d => d.online).length > state.watchOnlineBaselineCount) {
-        stopOnlineWatch();
-        dialog.close();
-        notice('新设备已成功连接并上线！');
+        return;
+      }
+
+      if (!state.watchOnlineDeviceId) {
+        const newPending = state.pendingEnrollments.find(e => !state.watchOnlineBaselineIds.has(e.deviceId));
+        const newDevice = state.devices.find(d => !d.revoked && !state.watchOnlineBaselineIds.has(d.id));
+        const bound = newPending
+          ? { id: newPending.deviceId, name: newPending.deviceName }
+          : newDevice
+            ? { id: newDevice.id, name: newDevice.name }
+            : null;
+        if (bound) {
+          state.watchOnlineDeviceId = bound.id;
+          beginDeviceOnboarding(bound.id, bound.name);
+          setDialogStep(3);
+          const watchStatus = byId('add-device-watch-status');
+          if (watchStatus) {
+            watchStatus.textContent = `已检测到新设备「${bound.name}」完成配对，正在等待该设备发送首次心跳上线…`;
+            watchStatus.hidden = false;
+          }
+        }
+      }
+
+      if (state.watchOnlineDeviceId) {
+        const target = state.devices.find(d => d.id === state.watchOnlineDeviceId);
+        if (target && !target.revoked && target.online) {
+          beginDeviceOnboarding(target.id, target.name, { onlineNotified: true });
+          stopOnlineWatch();
+          dialog.close();
+          notice(`新设备「${target.name}」已配对并上线！可在上方进度卡片完成 ChatGPT 首次调用验证（可跳过）。`, false, { autoHideMs: 6000 });
+        }
       }
     } catch { /* ignore transient poll errors */ }
   }, 2500);
@@ -636,9 +970,10 @@ export async function submitDeviceDecision(approve) {
   });
   byId('verify-dialog').close();
   if (approve) {
-    state.pendingOnlineDeviceName = res.deviceName || '';
-    state.pendingOnlineBaselineIds = new Set(state.devices.filter(d => !d.revoked && d.online).map(d => d.id));
-    notice(`已授权设备「${res.deviceName}」，等待设备完成上线。`, false, { persist: true });
+    if (res.deviceId) {
+      beginDeviceOnboarding(res.deviceId, res.deviceName || '新设备');
+    }
+    notice(`已授权设备「${res.deviceName}」，等待该设备完成首次心跳上线。`, false, { persist: true });
   } else {
     notice(`已拒绝设备「${res.deviceName}」的配对请求。`);
   }

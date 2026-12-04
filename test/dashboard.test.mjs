@@ -1390,6 +1390,55 @@ test('dashboard remote approval API, orthogonal mode switching, rule deletion, a
     const denyRes = await asAlice(`/api/tasks/${pendingDeny.id}/deny`, { digest: pendingDeny.approvalDigest });
     assert.equal(denyRes.status, 200);
     assert.equal((await denyRes.json()).status, 'denied');
+
+    // 4 (#36). device-verify returns pre-assigned deviceId on approve, omits on deny,
+    // exposes pendingEnrollments in /manage/api/overview until polled, and isolates deviceOnboarding
+    const proofDeny = secret();
+    const denyStart = await (await fetch(serverOrigin + '/device/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ client_id: 'remote-command-agent', device_name: 'Declined Box', code_challenge: hash(proofDeny), code_challenge_method: 'S256' })
+    })).json();
+    const denyVerify = await (await asAlice('/api/device-verify', {
+      user_code: denyStart.user_code,
+      capabilities: ['read'],
+      approve: false
+    })).json();
+    assert.equal(denyVerify.status, 'denied');
+    assert.equal(denyVerify.deviceId, undefined);
+
+    const proofB = secret(), credB = secret();
+    const bStart = await (await fetch(serverOrigin + '/device/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ client_id: 'remote-command-agent', device_name: 'Device B', code_challenge: hash(proofB), code_challenge_method: 'S256' })
+    })).json();
+    const bVerify = await (await asAlice('/api/device-verify', {
+      user_code: bStart.user_code,
+      capabilities: ['read'],
+      approve: true,
+      remoteApprovalMode: 'full'
+    })).json();
+    assert.equal(bVerify.status, 'approved');
+    assert.match(bVerify.deviceId, /^[0-9a-f-]{36}$/);
+
+    // Overview lists B in pendingEnrollments for Alice (and not Bob) before poll
+    const ovAlice1 = await (await asAlice('/api/overview')).json();
+    const ovBob1 = await (await asBob('/api/overview')).json();
+    assert.equal(ovAlice1.oauthClientCount, 0);
+    assert.ok(ovAlice1.pendingEnrollments.some(e => e.deviceId === bVerify.deviceId && e.deviceName === 'Device B'));
+    assert.equal(ovBob1.pendingEnrollments.length, 0);
+
+    // Poll creates Device B with the exact pre-assigned deviceId and clears pendingEnrollments
+    const pollRes = await (await fetch(serverOrigin + '/device/poll', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ client_id: 'remote-command-agent', device_code: bStart.device_code, code_verifier: proofB, credential: credB })
+    })).json();
+    assert.equal(pollRes.device_id, bVerify.deviceId);
+    const ovAlice2 = await (await asAlice('/api/overview')).json();
+    assert.equal(ovAlice2.pendingEnrollments.some(e => e.deviceId === bVerify.deviceId), false);
+    assert.ok(ovAlice2.devices.some(d => d.id === bVerify.deviceId && d.online === false));
   } finally {
     await new Promise(resolve => server.close(resolve));
     store.db.close();

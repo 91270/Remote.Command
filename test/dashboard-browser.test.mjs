@@ -9,8 +9,9 @@ import { join } from 'node:path';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { Dashboard } from '../dist/dashboard.js';
+import { DeviceFlow } from '../dist/device-flow.js';
 import { Store } from '../dist/store.js';
-import { secret } from '../dist/protocol.js';
+import { hash, secret } from '../dist/protocol.js';
 
 function findChromeBinary() {
   const candidates = [
@@ -469,6 +470,196 @@ test('dashboard browser behavior: preserve edits across polls, recover failed sa
     await cdp.evalJs('document.querySelector(".approval-rule-row button").click()');
     await cdp.waitFor('document.querySelector(".approval-rule-row") === null', 'remembered rule deleted via UI');
     assert.equal(store.devices(admin.id).find(d => d.id === smartDev.id)?.approvalRules.length, 0);
+
+    assert.deepEqual(cdp.getPageErrors(), []);
+  } finally {
+    await cdp.close();
+    server.closeAllConnections?.();
+    await new Promise(resolve => server.close(resolve));
+    store.db.close();
+    await rm(temp, { recursive: true, force: true }).catch(() => {});
+  }
+});
+
+test('dashboard browser behavior (#36): isolate new device B from online device A, show diagnostics, persist across reload, and support skipping', async t => {
+  const cdp = await launchChromeCdp();
+  if (!cdp) {
+    t.skip('Chrome/Chromium binary not installed in this environment.');
+    return;
+  }
+
+  const temp = await mkdtemp(join(tmpdir(), 'rcm-dash-onboarding-browser-'));
+  const store = new Store(join(temp, 'gateway.sqlite'));
+  const admin = store.createGoogleUser({
+    sub: 'sub-onboard-browser',
+    email: 'onboard-browser@example.com',
+    displayName: 'Onboarding Browser User',
+    avatarUrl: null,
+    adminEmails: new Set()
+  }).user;
+
+  const sessionToken = secret();
+  store.putAuth(sessionToken, 'dashboard', 3600_000, {
+    csrf: secret(),
+    userId: admin.id,
+    username: admin.email,
+    role: admin.role
+  });
+
+  // Device A is already online and running commands before adding Device B
+  const devA = store.pair(store.invite('Device A', ['read', 'write', 'exec'], admin.id), secret());
+  const bootA = randomUUID();
+  store.sync(devA.id, bootA, 'darwin', [], { agentVersion: '1.0.0' }, true, undefined, '1.0.0', 1);
+
+  let dashboard;
+  let deviceFlow;
+  const server = createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url, origin);
+      if (await deviceFlow.route(req, res, url)) return;
+      if (!await dashboard.route(req, res, url)) {
+        res.writeHead(404).end();
+      }
+    } catch {
+      res.writeHead(500).end('Internal failure');
+    }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  deviceFlow = new DeviceFlow(store, origin);
+  dashboard = new Dashboard(store, { origin }, deviceFlow);
+
+  try {
+    await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `(() => {
+        const origSetInterval = window.setInterval.bind(window);
+        window.__pollCount = 0;
+        window.setInterval = (fn, ms, ...args) => {
+          if (ms >= 1000) {
+            return origSetInterval(() => {
+              window.__pollCount += 1;
+              return fn();
+            }, 200, ...args);
+          }
+          return origSetInterval(fn, ms, ...args);
+        };
+      })();`
+    });
+    await cdp.send('Network.setCookie', {
+      url: origin,
+      name: 'rcm_dashboard',
+      value: sessionToken,
+      httpOnly: true,
+      sameSite: 'Strict'
+    });
+    await cdp.send('Page.navigate', { url: `${origin}/manage` });
+    await cdp.waitFor(
+      '!document.getElementById("app-view").hidden && document.getElementById("devices").textContent.includes("Device A")',
+      'dashboard loaded with Device A online'
+    );
+
+    // 1. Open "+ 添加设备" while Device A flaps offline->online and executes a call: wizard must NOT close early
+    await cdp.evalJs('document.getElementById("new-device").click()');
+    await cdp.waitFor('document.getElementById("start-device-dialog").open', 'add device dialog opened');
+    store.markOffline(devA.id, bootA);
+    const bootA2 = randomUUID();
+    store.sync(devA.id, bootA2, 'darwin', [], { agentVersion: '1.0.0' }, true, undefined, '1.0.0', 1);
+    const callA1 = store.submit(devA.id, 'dc_call', { tool: 'list_directory', arguments: { path: '.' } }, admin.id);
+    store.sync(devA.id, bootA2, 'darwin', []);
+    store.sync(devA.id, bootA2, 'darwin', [{ id: callA1.id, seq: 2, status: 'succeeded', boot: bootA2, output: 'dir ok' }]);
+
+    const pollBase1 = await cdp.evalJs('window.__pollCount');
+    await cdp.waitFor(`window.__pollCount >= ${pollBase1 + 3}`, 'wizard stayed open across A reconnect & call');
+    assert.equal(await cdp.evalJs('document.getElementById("start-device-dialog").open'), true);
+    assert.equal(await cdp.evalJs('document.getElementById("device-onboarding-card").hidden'), true);
+
+    // 2. Device B starts pairing; simulate approval (as if approved in verification tab) while add-device dialog watches
+    const proofB = secret(), credB = secret();
+    const offerB = deviceFlow.start('New Device B', hash(proofB), '/Users/test/ProjectB');
+    const verifiedB = deviceFlow.verify(offerB.user_code, 'New Device B', ['read', 'write'], true, admin.id, 'client', 'full');
+    assert.ok(verifiedB.deviceId);
+
+    // Wizard sees exact pending Device B, moves to step 3 + status note, and stays open until B polls & syncs
+    await cdp.waitFor(
+      'document.getElementById("step-3").classList.contains("active") && !document.getElementById("add-device-watch-status").hidden && document.getElementById("add-device-watch-status").textContent.includes("New Device B")',
+      'wizard bound to exact Device B'
+    );
+    assert.equal(await cdp.evalJs('document.getElementById("start-device-dialog").open'), true);
+    assert.equal(await cdp.evalJs('document.getElementById("device-onboarding-card").hidden'), false);
+
+    // Reload browser while B is paired but not yet online -> card persists accurately
+    await cdp.send('Page.reload', { ignoreCache: true });
+    await cdp.waitFor(
+      '!document.getElementById("device-onboarding-card").hidden && document.getElementById("device-onboarding-card").textContent.includes("New Device B")',
+      'onboarding card restored after reload'
+    );
+    const afterReloadWait = await cdp.evalJs('document.getElementById("device-onboarding-card").textContent');
+    assert.match(afterReloadWait, /已完成/);
+    assert.match(afterReloadWait, /等待心跳/);
+
+    // 3. Complete Device B poll + offline/online check + OAuth missing diagnostic
+    const rowB = store.db.prepare('SELECT data FROM auth WHERE digest=?').get(hash(offerB.device_code));
+    const parsedB = JSON.parse(rowB.data);
+    parsedB.lastPoll = 0;
+    store.db.prepare('UPDATE auth SET data=? WHERE digest=?').run(JSON.stringify(parsedB), hash(offerB.device_code));
+    const polledB = deviceFlow.poll(offerB.device_code, proofB, credB);
+    assert.equal(polledB.device_id, verifiedB.deviceId);
+
+    // While B has polled but not yet sent heartbeat -> offline diagnostic shown
+    await cdp.waitFor(
+      'document.getElementById("device-onboarding-card").textContent.includes("当前离线")',
+      'card shows offline cause before first heartbeat'
+    );
+
+    // Send B's heartbeat -> Step 2 becomes done, and with 0 OAuth clients it prompts to complete OAuth
+    const bootB = randomUUID();
+    store.sync(verifiedB.deviceId, bootB, 'linux', [], { agentVersion: '1.0.0' }, true, undefined, '1.0.0', 1);
+    await cdp.waitFor(
+      'document.getElementById("device-onboarding-card").textContent.includes("尚未检测到已授权的 ChatGPT / MCP 客户端")',
+      'card shows OAuth incomplete cause once B is online'
+    );
+
+    // 4. Add OAuth authorization, then simulate failed call on B -> failure cause + task detail button
+    store.putAuth(secret(), 'access', 60_000, { userId: admin.id, clientId: 'chatgpt_client', sessionId: 'sess-b' });
+    const failB = store.submit(verifiedB.deviceId, 'dc_call', { tool: 'read_file', arguments: { path: '/no/such/file' } }, admin.id);
+    store.sync(verifiedB.deviceId, bootB, 'linux', []);
+    store.sync(verifiedB.deviceId, bootB, 'linux', [{ id: failB.id, seq: 2, status: 'failed', boot: bootB, output: 'Permission denied on workspace boundary\ndetail line 2' }]);
+    await cdp.waitFor(
+      'document.getElementById("device-onboarding-card").textContent.includes("Permission denied on workspace boundary") && document.getElementById("device-onboarding-card").textContent.includes("查看任务详情")',
+      'card displays failure cause and view-task action'
+    );
+
+    // 5. Another succeeded call on Device A must NOT mark Device B's Step 3 as done
+    const callA2 = store.submit(devA.id, 'dc_call', { tool: 'read_file', arguments: { path: 'index.ts' } }, admin.id);
+    store.sync(devA.id, bootA2, 'darwin', []);
+    store.sync(devA.id, bootA2, 'darwin', [{ id: callA2.id, seq: 2, status: 'succeeded', boot: bootA2, output: 'ok' }]);
+    const pollBase2 = await cdp.evalJs('window.__pollCount');
+    await cdp.waitFor(`window.__pollCount >= ${pollBase2 + 2}`, 'wait polls after Device A call');
+    const step3AfterA = await cdp.evalJs('document.querySelectorAll("#device-onboarding-card .onboarding-step")[2].className');
+    assert.equal(step3AfterA.includes('is-done'), false);
+
+    // 6. Succeeded read-only call on Device B completes Step 3 and persists across page reload
+    const okB = store.submit(verifiedB.deviceId, 'dc_call', { tool: 'list_directory', arguments: { path: '.' } }, admin.id);
+    store.sync(verifiedB.deviceId, bootB, 'linux', []);
+    store.sync(verifiedB.deviceId, bootB, 'linux', [{ id: okB.id, seq: 2, status: 'succeeded', boot: bootB, output: 'src/' }]);
+    await cdp.waitFor(
+      'document.querySelectorAll("#device-onboarding-card .onboarding-step")[2].classList.contains("is-done") && document.getElementById("device-onboarding-card").textContent.includes("list_directory")',
+      'Step 3 succeeded on Device B call'
+    );
+
+    await cdp.send('Page.reload', { ignoreCache: true });
+    await cdp.waitFor(
+      '!document.getElementById("device-onboarding-card").hidden && document.querySelectorAll("#device-onboarding-card .onboarding-step")[2].classList.contains("is-done")',
+      'Step 3 completion preserved after reload'
+    );
+
+    // 7. Clicking dismiss hides card and keeps it dismissed after reload
+    await cdp.evalJs('document.getElementById("onboarding-dismiss-btn").click()');
+    await cdp.waitFor('document.getElementById("device-onboarding-card").hidden', 'card dismissed');
+    await cdp.send('Page.reload', { ignoreCache: true });
+    await cdp.waitFor('!document.getElementById("app-view").hidden && document.getElementById("devices").textContent.includes("New Device B")', 'reloaded after dismiss');
+    assert.equal(await cdp.evalJs('document.getElementById("device-onboarding-card").hidden'), true);
 
     assert.deepEqual(cdp.getPageErrors(), []);
   } finally {
