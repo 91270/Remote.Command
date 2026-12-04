@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -87,11 +87,16 @@ test('installer retries safely after interrupted dependency install, preserves p
       'exit /b 0',
       ''
     ].join('\r\n'));
+    // install.ps1 prepends the directory of the resolved `node` to PATH, so the stub npm.cmd
+    // must live next to the node.exe it finds first; otherwise the real npm would run `npm ci`.
+    copyFileSync(process.execPath, join(fakeBin, 'node.exe'));
+    const nodeDir = dirname(process.execPath).toLowerCase();
+    const restPath = (process.env.PATH ?? '').split(';').filter(p => p && p.toLowerCase() !== nodeDir).join(';');
     env = {
       ...process.env,
       USERPROFILE: home,
       HOME: home,
-      PATH: `${fakeBin};${dirname(process.execPath)};${process.env.PATH ?? ''}`
+      PATH: `${fakeBin};${restPath}`
     };
   } else {
     // Put symlink to real node + offline stub npm in fakeBin so PATH stays offline & hermetic
