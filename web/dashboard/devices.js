@@ -1,0 +1,512 @@
+import { capabilityNames, approvalModeLabels, permissionPresets, platformNames, state } from './state.js';
+import { byId, node, button, notice, api, act, formatTime, relativeTime, detectOS, copyText, confirmAction } from './core.js';
+
+let refreshHandler = async () => {};
+
+export function setDevicesRefreshHandler(fn) {
+  refreshHandler = typeof fn === 'function' ? fn : async () => {};
+}
+
+export function resolveDevicePreset(device) {
+  const caps = Array.isArray(device.capabilities) ? device.capabilities : [];
+  if (!caps.some(c => c !== 'read')) return 'readonly';
+  if (device.approvalMode === 'exec-only' || device.approvalMode === 'strict') return 'safe';
+  return 'full';
+}
+
+export function formatCapabilities(caps) {
+  if (!Array.isArray(caps) || !caps.length) return '读取';
+  return caps.map(cap => capabilityNames[cap] || cap).join(' / ');
+}
+
+export function parseSemverParts(version) {
+  if (typeof version !== 'string') return null;
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.exec(version.trim());
+  if (!match) return null;
+  return { major: Number(match[1]), minor: Number(match[2]), patch: Number(match[3]), prerelease: match[4] || null };
+}
+
+export function compareSemverStrings(a, b) {
+  const pa = parseSemverParts(a);
+  const pb = parseSemverParts(b);
+  if (!pa || !pb) return null;
+  if (pa.major !== pb.major) return pa.major > pb.major ? 1 : -1;
+  if (pa.minor !== pb.minor) return pa.minor > pb.minor ? 1 : -1;
+  if (pa.patch !== pb.patch) return pa.patch > pb.patch ? 1 : -1;
+  if (pa.prerelease === pb.prerelease) return 0;
+  if (!pa.prerelease) return 1;
+  if (!pb.prerelease) return -1;
+  return pa.prerelease > pb.prerelease ? 1 : -1;
+}
+
+export function evaluateDeviceVersion(agentVersion, gwVersion, hasSynced) {
+  if (!gwVersion) return { outdated: false, badgeText: '', status: 'unknown' };
+  if (!agentVersion) {
+    if (!hasSynced) return { outdated: false, badgeText: '', status: 'unknown' };
+    return { outdated: true, badgeText: `需升级 · 最新 v${gwVersion}`, status: 'legacy' };
+  }
+  const pa = parseSemverParts(agentVersion);
+  const pb = parseSemverParts(gwVersion);
+  const cmp = compareSemverStrings(agentVersion, gwVersion);
+  if (!pa || !pb || cmp === null) return { outdated: false, badgeText: '', status: 'unknown' };
+  if (cmp >= 0) return { outdated: false, badgeText: '', status: cmp === 0 ? 'current' : 'ahead' };
+  if (pa.major !== pb.major || pa.minor !== pb.minor) {
+    return { outdated: true, badgeText: `需升级 · 最新 v${gwVersion}`, status: 'minor_or_major_behind' };
+  }
+  return { outdated: true, badgeText: `可更新 · v${gwVersion}`, status: 'patch_behind' };
+}
+
+export function buildDeviceUpgradeCommand(device) {
+  if (device.agentVersion) return 'remote-command upgrade';
+  const origin = state.currentSession?.origin || window.location.origin;
+  if (device.platform === 'win32') return `irm ${origin}/install.ps1 | iex`;
+  return `curl -fsSL ${origin}/install.sh | bash`;
+}
+
+export function renderDevicePolicyDrawer(device) {
+  const drawer = node('div', 'device-policy-drawer');
+  const head = node('div', 'policy-drawer-head');
+  const titleWrap = node('div', 'policy-drawer-title');
+  titleWrap.append(
+    node('strong', '', '本机安全策略边界'),
+    node('span', 'pill', '仅本机生效 · 控制台只读')
+  );
+  head.appendChild(titleWrap);
+  if (device.policy?.updatedAt) {
+    head.appendChild(node('span', 'subtle', `同步于 ${formatTime(device.policy.updatedAt)}`));
+  }
+  drawer.appendChild(head);
+
+  const policy = device.policy;
+  if (policy) {
+    const wsSec = node('div', 'policy-section');
+    wsSec.appendChild(node('div', 'policy-section-label', '工作区根目录（workspace）'));
+    const wsRow = node('div', 'policy-path-row');
+    wsRow.appendChild(node('code', 'policy-path-code', policy.workspace));
+    wsRow.appendChild(button('复制', 'text-button', () => copyText(policy.workspace, '已复制工作区路径。')));
+    wsSec.appendChild(wsRow);
+    drawer.appendChild(wsSec);
+
+    const dirs = Array.isArray(policy.allowedDirectories) && policy.allowedDirectories.length
+      ? policy.allowedDirectories
+      : [policy.workspace];
+    const dirSec = node('div', 'policy-section');
+    dirSec.appendChild(node('div', 'policy-section-label', `允许访问目录（allowedDirectories · ${dirs.length}，仅限工作区目录内）`));
+    const dirList = node('div', 'policy-dir-list');
+    for (const dir of dirs) {
+      dirList.appendChild(node('code', 'policy-path-code', dir));
+    }
+    dirSec.appendChild(dirList);
+    drawer.appendChild(dirSec);
+
+    const totalBlocked = Number(policy.blockedCommandsCount ?? 0);
+    const preview = Array.isArray(policy.blockedCommandsPreview) ? policy.blockedCommandsPreview : [];
+    const cmdSec = node('div', 'policy-section');
+    cmdSec.appendChild(node('div', 'policy-section-label', `拦截命令（blockedCommands · 共 ${totalBlocked} 项）`));
+    if (preview.length) {
+      const cmdList = node('div', 'policy-cmd-list');
+      for (const cmd of preview) {
+        cmdList.appendChild(node('code', 'policy-cmd-chip', cmd));
+      }
+      if (totalBlocked > preview.length) {
+        cmdList.appendChild(node('span', 'pill', `+ 其余 ${totalBlocked - preview.length} 项`));
+      }
+      cmdSec.appendChild(cmdList);
+    } else {
+      cmdSec.appendChild(node('p', 'subtle', '未配置拦截命令（可在本机 core/config.json 中设置 blockedCommands）。'));
+    }
+    drawer.appendChild(cmdSec);
+
+    const capSec = node('div', 'policy-section');
+    capSec.appendChild(node('div', 'policy-section-label', '本机生效能力与审批（capabilities / approvalMode）'));
+    const capRow = node('div', 'policy-cap-row');
+    for (const cap of (Array.isArray(policy.capabilities) ? policy.capabilities : device.capabilities || ['read'])) {
+      capRow.appendChild(node('span', 'pill online', capabilityNames[cap] || cap));
+    }
+    const modeKey = policy.approvalMode || device.approvalMode || 'client';
+    capRow.appendChild(node('span', 'pill', `审批策略：${approvalModeLabels[modeKey] || modeKey}`));
+    capSec.appendChild(capRow);
+    drawer.appendChild(capSec);
+  } else {
+    drawer.appendChild(node('p', 'subtle', '设备上线并完成同步后，将在此只读展示本机工作区、allowedDirectories 与 blockedCommands 策略边界。'));
+  }
+
+  const guide = node('div', 'policy-guide');
+  guide.appendChild(node('strong', '', '本地修改指引（控制台只读，禁止远端放宽本机边界）'));
+  const steps = node('ol', 'steps');
+  steps.append(
+    node('li', '', '修改工作区目录：编辑本机 ~/.remote-command/agent.json（或 --config 指定的配置文件）中的 workspace 字段并重启 Agent。'),
+    node('li', '', '调整 allowedDirectories / blockedCommands：编辑本机 <stateDir>/core/config.json（默认 ~/.remote-command/device/core/config.json），保存后 Desktop Commander 自动热重载并在下次同步时刷新展示。')
+  );
+  guide.appendChild(steps);
+  drawer.appendChild(guide);
+
+  return drawer;
+}
+
+export function renderDevices({ preserveEditing = false } = {}) {
+  const container = byId('devices');
+  if (preserveEditing && container.querySelector('.approval-select:focus, .approval-select[data-saving="1"]')) {
+    state.deferredDeviceRender = true;
+    return;
+  }
+  state.deferredDeviceRender = false;
+  container.replaceChildren();
+
+  const knownIds = new Set(state.devices.map(d => d.id));
+  for (const id of state.expandedPolicyDevices) {
+    if (!knownIds.has(id)) state.expandedPolicyDevices.delete(id);
+  }
+  const activeCount = state.devices.filter(d => !d.revoked).length;
+  const onlineCount = state.devices.filter(d => d.online).length;
+  const revokedCount = state.devices.filter(d => d.revoked).length;
+  const clearRevokedBtn = byId('clear-revoked-devices');
+  if (clearRevokedBtn) clearRevokedBtn.hidden = revokedCount === 0;
+  byId('device-count').textContent = activeCount
+    ? `${onlineCount} 台在线 · 共 ${activeCount} 台已配对设备`
+    : '还没有配对设备，点击右上角「+ 添加设备」开始。';
+  byId('device-filters').hidden = state.devices.length < 4;
+
+  const query = byId('device-search').value.trim().toLowerCase();
+  const statusFilter = byId('device-status').value;
+  const visible = state.devices.filter(d => {
+    if (statusFilter === 'online' && !d.online) return false;
+    if (statusFilter === 'offline' && (d.online || d.revoked)) return false;
+    if (statusFilter === 'revoked' && !d.revoked) return false;
+    if (query && !d.name.toLowerCase().includes(query) && !d.id.toLowerCase().includes(query)) return false;
+    return true;
+  });
+
+  if (!visible.length) {
+    container.appendChild(node('div', 'empty-state', state.devices.length ? '没有匹配的设备。' : '点击「+ 添加设备」，在目标电脑运行一行命令即可连接。'));
+    return;
+  }
+
+  for (const device of visible) {
+    const item = node('div', 'device-item');
+    const row = node('div', 'device-row');
+    const main = node('div', 'device-main');
+    main.appendChild(node('span', 'status-dot' + (device.online ? ' online' : '')));
+
+    const info = node('div', 'device-info');
+    const title = node('div', 'device-name');
+    title.appendChild(node('span', '', device.name));
+    if (device.platform) title.appendChild(node('span', 'pill', platformNames[device.platform] || device.platform));
+    if (device.agentVersion) {
+      title.appendChild(node('span', 'pill version-pill', `v${device.agentVersion}`));
+    } else if (!device.revoked && device.lastSeen) {
+      title.appendChild(node('span', 'pill version-pill', '旧版 Agent'));
+    }
+    const verStatus = !device.revoked ? evaluateDeviceVersion(device.agentVersion, state.gatewayVersion, Boolean(device.lastSeen)) : { outdated: false, badgeText: '', status: 'unknown' };
+    if (verStatus.outdated && verStatus.badgeText) {
+      title.appendChild(node('span', 'pill version-outdated', verStatus.badgeText));
+    }
+    title.appendChild(node('span', 'pill ' + (device.revoked ? 'revoked' : device.online ? 'online' : ''), device.revoked ? '已撤销' : device.online ? 'Online' : 'Offline'));
+    info.appendChild(title);
+
+    const presetKey = resolveDevicePreset(device);
+    const seenText = device.online ? '当前在线' : `最后在线 ${relativeTime(device.lastSeen)}`;
+    info.appendChild(node('div', 'device-meta', `${seenText} · 权限模式：${permissionPresets[presetKey].label}`));
+
+    if (verStatus.outdated && state.gatewayVersion) {
+      const upgradeCmd = buildDeviceUpgradeCommand(device);
+      const upgradeBar = node('div', 'device-upgrade-bar');
+      const hint = device.agentVersion
+        ? `当前 Agent v${device.agentVersion} 低于网关 v${state.gatewayVersion}，请在本机运行：`
+        : `该设备尚未上报版本号（网关最新 v${state.gatewayVersion}），请在本机重新安装升级：`;
+      upgradeBar.append(
+        node('span', 'upgrade-hint', hint),
+        node('code', 'upgrade-cmd-code', upgradeCmd),
+        button('复制升级命令', 'text-button', () => copyText(upgradeCmd, '已复制升级命令。'))
+      );
+      info.appendChild(upgradeBar);
+    }
+
+    if (device.policy) {
+      const p = device.policy;
+      const summary = node('div', 'device-policy-summary');
+      const wsPill = node('code', 'policy-ws-pill', p.workspace);
+      wsPill.title = `工作区：${p.workspace}`;
+      summary.append(
+        wsPill,
+        node('span', '', `允许目录 ${Array.isArray(p.allowedDirectories) ? p.allowedDirectories.length : 1}`),
+        node('span', '', `拦截命令 ${Number(p.blockedCommandsCount ?? 0)}`),
+        node('span', '', `本机生效 ${formatCapabilities(p.capabilities)}`)
+      );
+      info.appendChild(summary);
+    } else if (!device.revoked) {
+      info.appendChild(node('div', 'device-policy-summary subtle', '安全策略：等待设备上线同步（工作区与拦截命令仅在本机生效）'));
+    }
+    main.appendChild(info);
+
+    const actions = node('div', 'device-actions');
+    const expanded = state.expandedPolicyDevices.has(device.id);
+    if (!device.revoked || device.policy) {
+      const policyBtn = button(expanded ? '收起策略' : '安全策略', 'secondary', () => {
+        if (state.expandedPolicyDevices.has(device.id)) state.expandedPolicyDevices.delete(device.id);
+        else state.expandedPolicyDevices.add(device.id);
+        renderDevices();
+      });
+      policyBtn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+      actions.appendChild(policyBtn);
+    }
+    if (!device.revoked) {
+      const modeSelect = document.createElement('select');
+      modeSelect.className = 'approval-select';
+      modeSelect.setAttribute('aria-label', `${device.name} 权限模式`);
+      for (const [val, item] of Object.entries(permissionPresets)) {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = item.label;
+        modeSelect.appendChild(opt);
+      }
+      modeSelect.value = presetKey;
+      modeSelect.addEventListener('blur', () => {
+        if (state.deferredDeviceRender && modeSelect.dataset.saving !== '1') {
+          renderDevices();
+        }
+      });
+      modeSelect.addEventListener('change', async () => {
+        const nextKey = modeSelect.value;
+        const preset = permissionPresets[nextKey] || permissionPresets.full;
+        modeSelect.dataset.saving = '1';
+        modeSelect.disabled = true;
+        try {
+          await api(`devices/${device.id}/policy`, {
+            capabilities: preset.capabilities,
+            approvalMode: preset.approvalMode
+          });
+          notice(`已将「${device.name}」权限模式切换为「${preset.label}」（即时生效）。`);
+          delete modeSelect.dataset.saving;
+          modeSelect.disabled = false;
+          await refreshHandler();
+        } catch (err) {
+          delete modeSelect.dataset.saving;
+          modeSelect.disabled = false;
+          modeSelect.value = presetKey;
+          notice(err.message, true);
+        }
+      });
+      actions.appendChild(modeSelect);
+      if (!device.online) {
+        actions.appendChild(button('重连', 'primary', () => openDeviceDialog({ mode: 'reconnect', device })));
+      }
+      actions.appendChild(button('重命名', 'secondary', async () => {
+        const renamed = await confirmAction('重命名设备', `修改「${device.name}」的显示名称。`, device.name);
+        if (!renamed) return;
+        await api(`devices/${device.id}/rename`, { name: renamed });
+        notice('设备名称已更新。');
+        await refreshHandler();
+      }));
+      actions.appendChild(button(device.online ? '撤销' : '移除', 'danger', async () => {
+        if (!await confirmAction('撤销设备', `确认撤销「${device.name}」？撤销后需重新配对，进行中任务将中断。`)) return;
+        await api(`devices/${device.id}/revoke`, {});
+        notice(`已撤销设备「${device.name}」。`);
+        await refreshHandler();
+      }));
+    } else {
+      actions.appendChild(button('删除记录', 'secondary', async () => {
+        if (!await confirmAction('删除已撤销设备', `确认彻底移除「${device.name}」的已撤销设备记录？保留的历史任务与审计日志不受影响。`)) return;
+        await api(`devices/${device.id}/delete`, {});
+        notice(`已移除设备记录「${device.name}」。`);
+        await refreshHandler();
+      }));
+    }
+    row.append(main, actions);
+    item.appendChild(row);
+    if (expanded) {
+      item.appendChild(renderDevicePolicyDrawer(device));
+    }
+    container.appendChild(item);
+  }
+}
+
+// --- 3-Step Add Device & 2-Step Reconnect Dialog (with Auto Online Detection) ---
+export function updateDeviceStartCommands() {
+  const gateway = state.currentSession?.origin || location.origin;
+  const installService = Boolean(byId('device-install-service')?.checked);
+  const cmdDownload = byId('download-device-cmd');
+  if (cmdDownload) {
+    cmdDownload.setAttribute('href', gateway + '/install/remote-windows.cmd' + (installService ? '?service=1' : ''));
+  }
+  byId('device-start-ps').textContent = installService
+    ? "irm '" + gateway + "/install.ps1?service=1' | iex"
+    : 'irm ' + gateway + '/install.ps1 | iex';
+  byId('device-start-sh').textContent = installService
+    ? 'curl -fsSL ' + gateway + '/install.sh | bash -s -- --install-service'
+    : 'curl -fsSL ' + gateway + '/install.sh | bash';
+  const hint = byId('step-2-hint');
+  if (hint) {
+    hint.textContent = installService
+      ? '已复制！请在目标电脑终端（或 PowerShell）粘贴回车并完成浏览器配对，随后将自动注册并启动后台常驻服务。'
+      : '已复制！请打开目标电脑的终端（或 PowerShell），粘贴并按回车运行，保持窗口开启。';
+  }
+}
+
+export function setDialogOS(os) {
+  document.querySelectorAll('.os-tab').forEach(btn => btn.classList.toggle('active', btn.dataset.os === os));
+  byId('os-panel-windows').hidden = os !== 'windows';
+  byId('os-panel-unix').hidden = os === 'windows';
+}
+
+export function setDialogStep(stepNum) {
+  byId('step-1').classList.toggle('active', stepNum === 1);
+  byId('step-2').classList.toggle('active', stepNum === 2);
+  byId('step-3').classList.toggle('active', stepNum === 3);
+  byId('step-2-hint').hidden = stepNum < 2;
+}
+
+export function stopOnlineWatch() {
+  if (state.watchOnlineTimer) {
+    clearInterval(state.watchOnlineTimer);
+    state.watchOnlineTimer = null;
+  }
+  state.watchOnlineDeviceId = '';
+}
+
+export function startOnlineWatch(targetDeviceId) {
+  stopOnlineWatch();
+  state.watchOnlineDeviceId = targetDeviceId || '';
+  state.watchOnlineBaselineCount = state.devices.filter(d => d.online).length;
+  state.watchOnlineTimer = setInterval(async () => {
+    const dialog = byId('start-device-dialog');
+    if (!dialog.open || !state.csrf) {
+      stopOnlineWatch();
+      return;
+    }
+    try {
+      const overview = await api('overview');
+      state.devices = overview.devices;
+      renderDevices({ preserveEditing: true });
+      if (state.watchOnlineDeviceId) {
+        const target = state.devices.find(d => d.id === state.watchOnlineDeviceId);
+        if (target?.online) {
+          stopOnlineWatch();
+          dialog.close();
+          notice(`设备「${target.name}」已重新上线！`);
+        }
+      } else if (state.devices.filter(d => d.online).length > state.watchOnlineBaselineCount) {
+        stopOnlineWatch();
+        dialog.close();
+        notice('新设备已成功连接并上线！');
+      }
+    } catch { /* ignore transient poll errors */ }
+  }, 2500);
+}
+
+export function openDeviceDialog({ mode = 'add', device = null } = {}) {
+  const isReconnect = mode === 'reconnect' && device;
+  byId('start-device-title').textContent = isReconnect ? `重新连接 ${device.name}` : '连接新设备';
+  byId('start-device-sub').textContent = isReconnect
+    ? `在「${device.name}」的终端运行下方命令即可恢复在线，上线后此窗口会自动关闭。`
+    : '选择目标电脑的操作系统，复制命令在终端运行即可自动配置环境并连接。';
+  byId('step-3-sep').hidden = !!isReconnect;
+  byId('step-3').hidden = !!isReconnect;
+  byId('start-enter-code').hidden = !!isReconnect;
+  byId('other-connect-ways').hidden = !!isReconnect;
+  byId('reconnect-live-pill').hidden = !isReconnect;
+  updateDeviceStartCommands();
+  setDialogStep(1);
+
+  const preferredOs = isReconnect && device.platform === 'win32'
+    ? 'windows'
+    : isReconnect && device.platform === 'darwin'
+      ? 'macos'
+      : isReconnect && device.platform === 'linux'
+        ? 'linux'
+        : detectOS();
+  setDialogOS(preferredOs);
+
+  byId('start-device-dialog').showModal();
+  startOnlineWatch(isReconnect ? device.id : '');
+}
+
+// --- Device Code Verification ---
+export function getCodeSlots() {
+  return Array.from(document.querySelectorAll('#verify-code-slots .code-slot'));
+}
+
+export function normalizeUserCode(value) {
+  return String(value || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10);
+}
+
+export function syncCodeValue() {
+  const raw = getCodeSlots().map(slot => normalizeUserCode(slot.value)).join('');
+  const formatted = raw.length > 5 ? raw.slice(0, 5) + '-' + raw.slice(5) : raw;
+  byId('verify-code').value = formatted;
+  return { raw, formatted };
+}
+
+export function fillCodeSlots(value) {
+  const chars = normalizeUserCode(value).split('');
+  const slots = getCodeSlots();
+  slots.forEach((slot, idx) => {
+    slot.value = chars[idx] || '';
+    slot.classList.toggle('filled', !!slot.value);
+  });
+  return syncCodeValue();
+}
+
+export function resetVerificationPreview() {
+  state.verifiedCode = '';
+  byId('verify-details').hidden = true;
+  byId('verify-actions').hidden = true;
+}
+
+export function openVerification(prefill = '') {
+  resetVerificationPreview();
+  byId('verify-form').reset();
+  const { raw } = fillCodeSlots(prefill);
+  byId('verify-error').textContent = '';
+  byId('verify-dialog').showModal();
+  if (raw.length === 10) {
+    act(lookupDeviceCode);
+  } else {
+    const slots = getCodeSlots();
+    if (slots[0]) slots[0].focus();
+  }
+}
+
+export async function lookupDeviceCode() {
+  const { raw, formatted } = syncCodeValue();
+  if (!raw) return;
+  if (raw.length < 10) {
+    resetVerificationPreview();
+    byId('verify-error').textContent = '请输入完整的 10 位配对码。';
+    return;
+  }
+  byId('verify-error').textContent = '';
+  try {
+    const info = await api('device-preview', { user_code: formatted });
+    state.verifiedCode = formatted;
+    byId('verify-host').textContent = info.deviceName;
+    byId('verify-expiry').textContent = '有效期至 ' + formatTime(info.expiresAt);
+    byId('verify-details').hidden = false;
+    byId('verify-actions').hidden = false;
+  } catch (err) {
+    resetVerificationPreview();
+    byId('verify-error').textContent = err.message;
+  }
+}
+
+export async function submitDeviceDecision(approve) {
+  if (!state.verifiedCode) return;
+  const data = new FormData(byId('verify-form'));
+  const presetKey = (data.get('permissionPreset') || 'full').toString();
+  const preset = permissionPresets[presetKey] || permissionPresets.full;
+  const res = await api('device-verify', {
+    user_code: state.verifiedCode,
+    capabilities: preset.capabilities,
+    approve,
+    approvalMode: preset.approvalMode
+  });
+  byId('verify-dialog').close();
+  if (approve) {
+    state.pendingOnlineDeviceName = res.deviceName || '';
+    state.pendingOnlineBaselineIds = new Set(state.devices.filter(d => !d.revoked && d.online).map(d => d.id));
+    notice(`已授权设备「${res.deviceName}」，等待设备完成上线。`, false, { persist: true });
+  } else {
+    notice(`已拒绝设备「${res.deviceName}」的配对请求。`);
+  }
+  await refreshHandler();
+}

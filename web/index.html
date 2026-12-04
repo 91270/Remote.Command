@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <title>Remote.Command · 控制台</title>
   <link rel="stylesheet" href="/manage/assets/dashboard.css">
-  <script src="/manage/assets/dashboard.js" defer></script>
+  <script type="module" src="/manage/assets/dashboard.js"></script>
 </head>
 <body>
   <div id="auth-boot" class="auth-boot" role="status" aria-live="polite">
@@ -621,6 +621,9 @@
               <h2>全局运行策略</h2>
               <p>修改后立即生效（其中正文保留时长会同步作用于 Gateway 下一次定时维护周期）。</p>
             </div>
+            <div class="policy-head-actions">
+              <span id="admin-policy-state" class="form-state-pill idle" aria-live="polite">已同步</span>
+            </div>
           </div>
           <form id="admin-policy-form" class="admin-policy-form">
             <label for="policy-reg-mode">新用户注册模式</label>
@@ -634,7 +637,10 @@
             <label for="policy-result-ttl">终态任务正文短时保留时长（分钟，0 表示关闭提前清理）</label>
             <input id="policy-result-ttl" type="number" min="0" max="525600" required>
             <p id="admin-policy-feedback" class="subtle" role="status"></p>
-            <div class="dialog-actions"><button type="submit" class="primary">保存系统策略</button></div>
+            <div class="dialog-actions">
+              <button id="admin-policy-reset" type="button" class="secondary" hidden>放弃修改</button>
+              <button id="admin-policy-submit" type="submit" class="primary">保存系统策略</button>
+            </div>
           </form>
         </div>
       </section>
@@ -809,13 +815,14 @@
   <dialog id="task-dialog" class="wide-dialog" aria-labelledby="task-title">
     <div class="dialog-heading"><h2 id="task-title">任务详情</h2><button type="button" data-close class="icon-button" aria-label="关闭">×</button></div>
     <div class="device-main"><span id="task-detail-status"></span><p id="task-meta" class="subtle"></p></div>
+    <p id="task-detail-sync" class="subtle task-sync-note" role="status"></p>
     <div class="copy-field"><code id="task-id"></code><button id="copy-task-id" type="button" class="secondary">复制任务 ID</button></div>
     <p id="task-approval" class="notice" hidden>请在操作设备的终端查看请求并确认。</p>
     <p id="task-outcome-notice" class="notice" hidden></p>
     <p id="task-purged-notice" class="notice" hidden></p>
     <h3>输出与结果</h3>
     <pre id="task-output" class="output"></pre>
-    <div class="dialog-actions"><button id="cancel-task" type="button" class="danger">请求取消任务</button><button type="button" data-close class="secondary">关闭</button></div>
+    <div class="dialog-actions"><button id="refresh-task-detail" type="button" class="secondary">刷新详情</button><button id="cancel-task" type="button" class="danger">请求取消任务</button><button type="button" data-close class="secondary">关闭</button></div>
   </dialog>
 
   <!-- Admin User Plan Dialog -->
@@ -839,7 +846,8 @@
       </div>
       <label for="admin-plan-custom-quota">单用户月度配额覆盖（仅 Free 生效，留空使用全站默认）</label>
       <input id="admin-plan-custom-quota" type="number" min="1" max="10000000" placeholder="留空表示继承全站默认额度">
-      <div class="dialog-actions"><button type="button" data-close class="secondary">取消</button><button type="submit" class="primary">保存更改</button></div>
+      <p id="admin-plan-feedback" class="subtle" role="status" hidden></p>
+      <div class="dialog-actions"><button type="button" data-close class="secondary">取消</button><button id="admin-plan-submit" type="submit" class="primary">保存更改</button></div>
     </form>
   </dialog>
 

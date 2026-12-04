@@ -17,6 +17,12 @@ const redeemCodeInput = z.string().trim().min(4).max(64).regex(/^[A-Za-z0-9-]+$/
 const assets = new Map([
   ['/manage/assets/dashboard.css', ['dashboard.css', 'text/css; charset=utf-8']],
   ['/manage/assets/dashboard.js', ['dashboard.js', 'text/javascript; charset=utf-8']],
+  ['/manage/assets/dashboard/state.js', ['dashboard/state.js', 'text/javascript; charset=utf-8']],
+  ['/manage/assets/dashboard/core.js', ['dashboard/core.js', 'text/javascript; charset=utf-8']],
+  ['/manage/assets/dashboard/devices.js', ['dashboard/devices.js', 'text/javascript; charset=utf-8']],
+  ['/manage/assets/dashboard/usage.js', ['dashboard/usage.js', 'text/javascript; charset=utf-8']],
+  ['/manage/assets/dashboard/tasks.js', ['dashboard/tasks.js', 'text/javascript; charset=utf-8']],
+  ['/manage/assets/dashboard/admin.js', ['dashboard/admin.js', 'text/javascript; charset=utf-8']],
   ['/assets/landing.css', ['landing.css', 'text/css; charset=utf-8']],
   ['/assets/landing.js', ['landing.js', 'text/javascript; charset=utf-8']]
 ]);

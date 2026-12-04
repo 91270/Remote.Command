@@ -95,16 +95,29 @@ test('management dashboard Google session auth, CSRF, pairing, rename, tasks, au
     assert.equal(dashboardCss.includes('grid-template-columns: minmax(0, 1fr)'), true);
     assert.equal(dashboardCss.includes('overflow-wrap: anywhere'), true);
     assert.equal(dashboardCss.includes('.audit-details'), true);
-    const dashboardJsRes = await request('/assets/dashboard.js');
-    assert.equal(dashboardJsRes.status, 200);
-    const dashboardJs = await dashboardJsRes.text();
+    const jsPaths = [
+      '/assets/dashboard.js',
+      '/assets/dashboard/state.js',
+      '/assets/dashboard/core.js',
+      '/assets/dashboard/devices.js',
+      '/assets/dashboard/usage.js',
+      '/assets/dashboard/tasks.js',
+      '/assets/dashboard/admin.js'
+    ];
+    let combinedJs = '';
+    for (const jsPath of jsPaths) {
+      const modRes = await request(jsPath);
+      assert.equal(modRes.status, 200, `${jsPath} should return 200`);
+      assert.match(modRes.headers.get('content-type') || '', /javascript/);
+      combinedJs += '\n' + await modRes.text();
+    }
     for (const key of ['renderPromptLibrary', 'inspect', 'files', 'debug', 'ops', 'updateDeviceStartCommands', '--install-service', 'install.ps1?service=1', 'download-device-cmd', '/install/remote-windows.cmd', 'renderDevicePolicyDrawer', 'expandedPolicyDevices', 'allowedDirectories', 'blockedCommands', 'evaluateDeviceVersion', 'version-outdated', 'remote-command upgrade']) {
-      assert.equal(dashboardJs.includes(key), true, `dashboard.js missing ${key}`);
+      assert.equal(combinedJs.includes(key), true, `dashboard modules missing ${key}`);
     }
     assert.equal(dashboardCss.includes('.device-upgrade-bar'), true);
     assert.equal(dashboardCss.includes('.version-outdated'), true);
-    assert.equal(dashboardJs.includes('innerHTML'), false);
-    assert.equal(dashboardJs.includes('/manage/api/login'), false);
+    assert.equal(combinedJs.includes('innerHTML'), false);
+    assert.equal(combinedJs.includes('/manage/api/login'), false);
     const authConfig = await (await request('/api/auth-config')).json();
     assert.deepEqual(authConfig, {
       googleEnabled: true,
@@ -1172,16 +1185,19 @@ test('dashboard tasks API and web assets distinguish known, recovered, and uncer
     assert.equal(detailUncertain.outcome.certainty, 'uncertain');
     assert.match(detailUncertain.outcome.advisory, /Check the target file/i);
 
-    const [indexHtml, dashJs, dashCss] = await Promise.all([
+    const [indexHtml, dashJs, tasksJs, dashCss] = await Promise.all([
       readFile('web/index.html', 'utf8'),
       readFile('web/dashboard.js', 'utf8'),
+      readFile('web/dashboard/tasks.js', 'utf8'),
       readFile('web/dashboard.css', 'utf8')
     ]);
+    const combinedTaskUiJs = dashJs + '\n' + tasksJs;
     assert.match(indexHtml, /id="task-outcome-notice"/);
-    assert.match(dashJs, /renderTaskStatusCell/);
-    assert.match(dashJs, /结果未确认/);
-    assert.match(dashJs, /结果无法确认/);
-    assert.match(dashJs, /结果已恢复/);
+    assert.match(indexHtml, /id="refresh-task-detail"/);
+    assert.match(combinedTaskUiJs, /renderTaskStatusCell/);
+    assert.match(combinedTaskUiJs, /结果未确认/);
+    assert.match(combinedTaskUiJs, /结果无法确认/);
+    assert.match(combinedTaskUiJs, /结果已恢复/);
     assert.match(dashCss, /\.pill\.uncertain/);
     assert.match(dashCss, /\.pill\.recovered/);
   } finally {

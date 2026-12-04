@@ -1262,6 +1262,41 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.48); backdrop-filter: blur(6px); 
 .admin-sub-section h3 { margin: 0 0 10px; font-size: 15px; }
 .admin-policy-form { max-width: 520px; }
 .admin-policy-form .dialog-actions { justify-content: flex-start; border-top: none; padding-top: 8px; margin-top: 12px; }
+.policy-head-actions { display: flex; align-items: center; gap: 8px; }
+.form-state-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--muted, #667085);
+}
+.form-state-pill.editing {
+  background: rgba(217, 119, 6, 0.12);
+  border-color: rgba(217, 119, 6, 0.35);
+  color: #b45309;
+}
+.form-state-pill.saving {
+  background: rgba(37, 99, 235, 0.12);
+  border-color: rgba(37, 99, 235, 0.35);
+  color: #1d4ed8;
+}
+.form-state-pill.saved {
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(16, 185, 129, 0.35);
+  color: #047857;
+}
+.form-state-pill.error {
+  background: rgba(220, 38, 38, 0.12);
+  border-color: rgba(220, 38, 38, 0.35);
+  color: #b91c1c;
+}
+.feedback-error { color: var(--danger, #b91c1c); }
+.feedback-success { color: #047857; }
+.task-sync-note { margin: 4px 0 10px; }
 
 @media (max-width: 1040px) {
   .usage-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
