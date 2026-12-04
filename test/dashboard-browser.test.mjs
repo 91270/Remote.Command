@@ -124,15 +124,23 @@ async function launchChromeCdp() {
 
   async function waitFor(expression, label = 'condition', timeoutMs = 6000) {
     const start = Date.now();
+    let lastEvalError = '';
     while (Date.now() - start < timeoutMs) {
       if (pageErrors.length) {
         throw new Error(`Browser page exception: ${pageErrors.join(' | ')}`);
       }
-      const value = await evalJs(expression);
+      // Right after Page.navigate / reload the expression can run before the new document has
+      // its elements (or still in the previous document); treat that as "not ready yet".
+      let value;
+      try {
+        value = await evalJs(expression);
+      } catch (error) {
+        lastEvalError = error instanceof Error ? error.message : String(error);
+      }
       if (value) return value;
       await new Promise(r => setTimeout(r, 40));
     }
-    throw new Error(`Timed out waiting for ${label}`);
+    throw new Error(`Timed out waiting for ${label}${lastEvalError ? ` (last evaluation error: ${lastEvalError.split('\n')[0]})` : ''}`);
   }
 
   await send('Page.enable');
