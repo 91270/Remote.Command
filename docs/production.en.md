@@ -11,6 +11,15 @@ This guide covers single-instance and multi-tenant production deployment, includ
 
 ## 1. Initial Deployment
 
+Pick the deployment path matching your environment. Standard deployments pulling the GHCR image need only the single 2.6 KB `compose.yaml` file—no source archive download is required.
+
+| Deployment Mode | Files Needed | Notes |
+| --- | --- | --- |
+| **Docker Compose + Host Nginx** | `remote-command-0.7.0-compose.yaml` + Nginx site config | Run Compose and Nginx directly on a Linux host |
+| **BT Panel (aaPanel) / 1Panel** | Single `compose.yaml` (paste or import) | Manage Compose and HTTPS reverse proxy through panel UI |
+| **Offline Image / Source Build** | `remote-command-0.7.0-deploy.tar.gz` + offline image | For air-gapped hosts, local image builds, or running `verify-deploy.mjs` / `backup.mjs` (see Sections 2 & 6) |
+| **Local Dev & Tunnel** | Repository checkout + Cloudflare Tunnel | Debug locally without a public server via [Development Setup Guide](development.en.md) |
+
 ### 1.1 Architecture & Prerequisites
 
 Prepare a Linux server with **Docker Engine / Docker Compose** and **Nginx** (or an equivalent HTTPS reverse proxy):
@@ -34,89 +43,76 @@ The Gateway exclusively authenticates users via **Google OIDC** (no local passwo
    - **Personal or small invite-only team**: Keep the app in **Testing** and add allowed Gmail addresses under **Test users** (no Google review needed).
    - **Public access for any Google account**: Complete **Branding** (app info, authorized domain, privacy/terms URLs) and publish the app **In Production**. Remote.Command only requests non-sensitive scopes (`openid email profile`).
 
-### 1.3 Prepare Deployment Directory, Secrets & Start Gateway
+### 1.3 Docker Compose + Host Nginx
 
-1. Create a deployment directory on the server, download `remote-command-0.7.0-deploy.tar.gz`, and extract it (includes `compose.yaml`, `deploy/production.env.example`, `deploy/nginx/remote-command.conf`, `scripts/verify-deploy.mjs`, and docs out of the box; alternatively copy those files from the repo). If your GHCR package is private, sign in with `docker login ghcr.io` using a token with `read:packages`:
+1. Create a deployment directory, download `remote-command-0.7.0-compose.yaml`, and prepare `./data` owned by UID/GID `1000:1000` (if your GHCR package is private, sign in first with `docker login ghcr.io` using a token with `read:packages`):
 
 ```sh
 mkdir -p remote-command && cd remote-command
-curl -fL https://github.com/91270/Remote.Command/releases/download/v0.7.0/remote-command-0.7.0-deploy.tar.gz -o deploy.tar.gz
-tar -xzf deploy.tar.gz --strip-components=1
+curl -fL https://github.com/91270/Remote.Command/releases/download/v0.7.0/remote-command-0.7.0-compose.yaml -o compose.yaml
+sudo install -d -m 0700 -o 1000 -g 1000 ./data
 ```
 
-2. Copy [deploy/production.env.example](../deploy/production.env.example) to `.env` beside `compose.yaml` and restrict permissions (automatically read by Docker Compose; **never hardcode real secrets into tracked YAML files or commit `.env` to Git**):
+2. Create `.env` with the required production values (optional variables are explained in [1.6 Environment Variables & Post-Login Setup](#16-environment-variables--post-login-setup) and [deploy/production.env.example](../deploy/production.env.example)):
 
 ```sh
-cp deploy/production.env.example .env && chmod 600 .env
-```
-
-Edit `.env` with the required production values (keep `GATEWAY_BIND_IP=127.0.0.1` for same-host Nginx or BT/aaPanel):
-
-```dotenv
+cat <<'EOF' > .env && chmod 600 .env
 PUBLIC_ORIGIN=https://mcp.example.com
 GOOGLE_CLIENT_ID=your-web-client-id
 GOOGLE_CLIENT_SECRET=your-client-secret
 ADMIN_GOOGLE_EMAILS=owner@example.com
 TRUST_PROXY=1
 GATEWAY_BIND_IP=127.0.0.1
+EOF
 ```
 
-   - **`ADMIN_GOOGLE_EMAILS` (strongly recommended)**: Comma-separated list of Google emails allowed to claim the initial admin role on an empty database. When set, any other Google account signing in before initialization is rejected with `403`; if left empty, the first Google user to sign in becomes admin.
-   - **`TRUST_PROXY=1`**: Enable when running behind Nginx or another trusted reverse proxy so rate limiters inspect `X-Forwarded-For` / `X-Real-IP`.
-   - **`GATEWAY_DATA_DIR` (optional)**: Defaults to `./data` beside `compose.yaml`; set an explicit host path (e.g. `GATEWAY_DATA_DIR=/srv/remote-command/data`) if storing SQLite state elsewhere.
-   - **Port binding & network layout overrides**:
-     - Default `compose.yaml` binds `"${GATEWAY_BIND_IP:-0.0.0.0}:${GATEWAY_PORT:-8787}:8787"` (`0.0.0.0:8787`) so cross-host proxies, hosting panels, and containerized proxies work out of the box. **Ensure your host firewall or cloud security group blocks direct public internet traffic to port `8787`.**
-     - **Same-host Nginx / private IP tightening**: Uncomment `GATEWAY_BIND_IP=127.0.0.1` in `.env` (loopback only), or bind to a private/Tailscale IP such as `GATEWAY_BIND_IP=10.0.0.5`.
-     - **Containerized reverse proxy (Caddy / Traefik / Nginx Proxy Manager sharing a Docker network)**: Create a `compose.override.yaml` in the deployment directory to drop host port publishing and attach to the proxy network (point the proxy upstream to `http://gateway:8787`):
-       ```yaml
-       services:
-         gateway:
-           ports: !reset []
-           networks:
-             - proxy_net
-       networks:
-         proxy_net:
-           external: true
-       ```
-   - **OAuth DCR**: ChatGPT and Codex automatically register via `/.well-known/oauth-*` and `/oauth/register`; no static `OAUTH_CLIENT_ID` or `OAUTH_REDIRECT_URIS` are required.
-
-3. Prepare the host data directory. The Gateway container runs as UID/GID `1000:1000` and needs write access (adjust `./data` if you set `GATEWAY_DATA_DIR`):
-
-```sh
-sudo install -d -m 0700 -o 1000 -g 1000 ./data
-```
-
-4. Start the Gateway container (initializes `data/gateway.sqlite` and internal credential files such as `data/.owner_key` with mode `0600`, preserved across container recreations):
+3. Start the Gateway container and inspect logs (initializes `data/gateway.sqlite` and `data/.owner_key` with mode `0600`):
 
 ```sh
 docker compose up -d --wait
-```
-
-   Inspect startup logs to verify environment loading and readiness:
-
-```sh
 docker compose logs --tail 50 gateway
 ```
 
-### 1.4 Configure Host Nginx, BT/aaPanel, or 1Panel
-
-#### Option A: Host Nginx
-
-1. Copy [remote-command.conf](../deploy/nginx/remote-command.conf) into your enabled Nginx site directory (e.g. `/etc/nginx/conf.d/remote-command.conf`) and update `server_name`, `ssl_certificate`, and `ssl_certificate_key` for your domain.
-2. Key settings preserved in the template:
-   - `client_max_body_size 40m;`: matches the Gateway's 40 MiB sync body limit.
-   - `proxy_buffering off;`, `proxy_cache off;`, `proxy_read_timeout 65s;`: prevents buffering MCP streaming responses and keeps 25s `/device/sync` HTTP Long Polling connections from timing out prematurely.
-   - Forwards `Host`, `X-Forwarded-Proto`, `X-Forwarded-For`, and `X-Real-IP`.
-3. Test and reload Nginx:
+4. Download [remote-command.conf](../deploy/nginx/remote-command.conf) into your enabled Nginx site directory (for example `/etc/nginx/conf.d/remote-command.conf`), update `server_name`, `ssl_certificate`, and `ssl_certificate_key`, and reload Nginx:
 
 ```sh
+sudo curl -fL https://raw.githubusercontent.com/91270/Remote.Command/v0.7.0/deploy/nginx/remote-command.conf -o /etc/nginx/conf.d/remote-command.conf
+# Edit /etc/nginx/conf.d/remote-command.conf with your domain and SSL certificate paths
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
-#### Option B: BT Panel / aaPanel
+   Any custom Nginx config must preserve `client_max_body_size 40m;` (matching the 40 MiB sync limit), `proxy_buffering off;`, `proxy_cache off;`, `proxy_read_timeout 65s;` (preventing premature 60s closes on 25s `/device/sync` long polling), and `Host` / `X-Forwarded-Proto` / `X-Forwarded-For` / `X-Real-IP` headers.
 
-1. **Site & SSL**: Create a static site for `mcp.example.com` (no PHP needed) and enable HTTPS.
-2. **Reverse proxy**: Under **Reverse Proxy → Add**, point target URL to `http://127.0.0.1:8787`, then open the proxy rule config and verify these directives inside `location`:
+5. Verify `curl -fsS http://127.0.0.1:8787/readyz` and `curl -fsS https://mcp.example.com/readyz` return `200`, confirm `https://mcp.example.com/.well-known/oauth-protected-resource/mcp` returns `"resource": "https://mcp.example.com/mcp"`, then open `https://mcp.example.com/manage` and sign in with an email listed in `ADMIN_GOOGLE_EMAILS`.
+
+### 1.4 BT Panel / aaPanel
+
+1. Prepare `/www/wwwroot/remote-command`, `./data` owned by `1000:1000`, and `.env` (keep `GATEWAY_BIND_IP=127.0.0.1` for same-host Nginx):
+
+```sh
+mkdir -p /www/wwwroot/remote-command && cd /www/wwwroot/remote-command
+sudo install -d -m 0700 -o 1000 -g 1000 ./data
+cat <<'EOF' > .env && chmod 600 .env
+PUBLIC_ORIGIN=https://mcp.example.com
+GOOGLE_CLIENT_ID=your-web-client-id
+GOOGLE_CLIENT_SECRET=your-client-secret
+ADMIN_GOOGLE_EMAILS=owner@example.com
+TRUST_PROXY=1
+GATEWAY_BIND_IP=127.0.0.1
+EOF
+```
+
+2. Download `remote-command-0.7.0-compose.yaml` and start the Gateway container (or paste [compose.yaml](../compose.yaml) into BT **Docker → Compose** using the `.env` file above—no source archive required):
+
+```sh
+curl -fL https://github.com/91270/Remote.Command/releases/download/v0.7.0/remote-command-0.7.0-compose.yaml -o compose.yaml
+docker compose up -d --wait
+docker compose logs --tail 50 gateway
+```
+
+3. In BT **Websites**, create a static site for `mcp.example.com` (no PHP needed) and enable HTTPS.
+
+4. Open **Reverse Proxy → Add**, set target URL to `http://127.0.0.1:8787`, save, and make sure these four directives exist inside `location`:
 
 ```nginx
 client_max_body_size 40m;
@@ -125,7 +121,7 @@ proxy_cache off;
 proxy_read_timeout 65s;
 ```
 
-3. **Forward `/.well-known/oauth-`**: If a generic `location ~ \.well-known` static rule exists, it will intercept OAuth discovery requests with 404. Open the site **Config** and insert these priority prefix blocks above it:
+5. BT/aaPanel sites often contain a `location ~ \.well-known` static rule that intercepts OAuth discovery with 404. Open the site **Config** and insert these priority prefix blocks above it:
 
 ```nginx
 location ^~ /.well-known/acme-challenge/ { allow all; }
@@ -138,56 +134,108 @@ location ^~ /.well-known/oauth- {
 }
 ```
 
-#### Option C: 1Panel
+6. Verify `https://mcp.example.com/readyz` returns `200`, then open `https://mcp.example.com/manage` and sign in with an email listed in `ADMIN_GOOGLE_EMAILS`.
 
-1. **Compose stack**: In **Containers → Compose**, create a stack from `compose.yaml` and `.env`, keeping host `./data` owned by UID/GID `1000:1000`.
-2. **Reverse proxy site**: Under **Websites → Create → Reverse Proxy**, enter your domain and enable HTTPS:
-   - Use `http://127.0.0.1:8787` when containerized OpenResty reaches host loopback.
-   - If OpenResty communicates over the Docker network instead, add `compose.override.yaml` to join `1panel-network` (leave `GATEWAY_BIND_IP` unset in `.env`) and set upstream to `http://gateway:8787`:
-     ```yaml
-     services:
-       gateway:
-         ports: !reset []
-         networks:
-           - 1panel-network
-     networks:
-       1panel-network:
-         external: true
-     ```
-3. **Check proxy source config**: Under **Website Config → Reverse Proxy → Source**, verify `client_max_body_size 40m;`, `proxy_buffering off;`, `proxy_cache off;`, and `proxy_read_timeout 65s;` are set, and ensure no static rule intercepts `/.well-known/oauth-`.
+### 1.5 1Panel
 
-### 1.5 Initial Sign-In & Production Verification
+1. Prepare the host directory, `./data` owned by UID/GID `1000:1000`, `compose.yaml`, and `.env` (no source archive needed):
 
-1. **Run the deployment verification script (recommended)**: If Node.js 24+ is available on the host, run [scripts/verify-deploy.mjs](../scripts/verify-deploy.mjs) from the deployment directory to check configuration, port binding, public HTTPS endpoints, OAuth discovery, and Google callback routing with actionable diagnostics on failure:
-   ```sh
-   node scripts/verify-deploy.mjs
-   # If GATEWAY_BIND_IP=127.0.0.1 is set in .env, pass --require-loopback to enforce loopback binding
-   node scripts/verify-deploy.mjs --require-loopback
-   ```
-2. Manual local and public endpoint checks:
-   - Host: `curl -fsS http://127.0.0.1:8787/readyz`
-   - Public client: `curl -fsS https://mcp.example.com/readyz`
-   - Confirm `https://mcp.example.com/.well-known/oauth-protected-resource/mcp` returns `"resource": "https://mcp.example.com/mcp"`.
-3. **Claim initial admin account**: Open `https://mcp.example.com/manage` in your browser, click **Continue with Google**, and sign in with an email listed in `ADMIN_GOOGLE_EMAILS` (unlisted accounts receive `403`).
-4. **Set registration policy**: Under **Members & Invites**, confirm the new-user registration mode (`invite` by default for invite-code activation, `closed`, or `open`).
-5. **Pair Devices & Connect ChatGPT**: Install the matching Agent version on your target machine per [README Quick Start](../README.en.md#install--pair-the-agent) and connect ChatGPT to `https://mcp.example.com/mcp` using OAuth.
+```sh
+mkdir -p /opt/remote-command && cd /opt/remote-command
+sudo install -d -m 0700 -o 1000 -g 1000 ./data
+curl -fL https://github.com/91270/Remote.Command/releases/download/v0.7.0/remote-command-0.7.0-compose.yaml -o compose.yaml
+cat <<'EOF' > .env && chmod 600 .env
+PUBLIC_ORIGIN=https://mcp.example.com
+GOOGLE_CLIENT_ID=your-web-client-id
+GOOGLE_CLIENT_SECRET=your-client-secret
+ADMIN_GOOGLE_EMAILS=owner@example.com
+TRUST_PROXY=1
+GATEWAY_BIND_IP=127.0.0.1
+EOF
+```
+
+2. In 1Panel **Containers → Compose → Create**, import `compose.yaml` and `.env` from `/opt/remote-command` (or paste [compose.yaml](../compose.yaml) with the same variables). If Step 3 routes OpenResty over `1panel-network` instead of host loopback, remove `GATEWAY_BIND_IP` from `.env` and add `compose.override.yaml`:
+
+```yaml
+services:
+  gateway:
+    ports: !reset []
+    networks:
+      - 1panel-network
+networks:
+  1panel-network:
+    external: true
+```
+
+3. Under **Websites → Create → Reverse Proxy**, enter `mcp.example.com`, enable HTTPS, and configure upstream:
+   - Use `http://127.0.0.1:8787` when OpenResty reaches host loopback.
+   - Use `http://gateway:8787` when connected via `1panel-network`.
+
+4. Open **Website Config → Reverse Proxy → Source**, verify `client_max_body_size 40m;`, `proxy_buffering off;`, `proxy_cache off;`, and `proxy_read_timeout 65s;` are inside `location /`, and ensure no static rule intercepts `/.well-known/oauth-`.
+
+5. Verify `https://mcp.example.com/readyz` returns `200`, then open `https://mcp.example.com/manage` and sign in with an email listed in `ADMIN_GOOGLE_EMAILS`.
+
+### 1.6 Environment Variables & Post-Login Setup
+
+- **`ADMIN_GOOGLE_EMAILS` (strongly recommended)**: Comma-separated list of Google emails allowed to claim the initial admin role on an empty database. When set, any other Google account signing in before initialization receives `403`; if left empty, the first Google user becomes admin.
+- **`TRUST_PROXY=1`**: Enable behind Nginx, BT/aaPanel, or 1Panel so rate limiters inspect `X-Forwarded-For` / `X-Real-IP`.
+- **`GATEWAY_DATA_DIR` (optional)**: Defaults to `./data` beside `compose.yaml`; set an explicit host path (e.g. `GATEWAY_DATA_DIR=/srv/remote-command/data`) with UID/GID `1000:1000` ownership if storing SQLite state elsewhere.
+- **Port binding & containerized proxy overrides**:
+  - Default `compose.yaml` binds `0.0.0.0:8787` (block public access to `8787` with your firewall); set `GATEWAY_BIND_IP=127.0.0.1` in `.env` for same-host proxies.
+  - For Caddy, Traefik, or Nginx Proxy Manager sharing a Docker network, create `compose.override.yaml` to drop host ports and join the proxy network (point upstream to `http://gateway:8787`):
+    ```yaml
+    services:
+      gateway:
+        ports: !reset []
+        networks:
+          - proxy_net
+    networks:
+      proxy_net:
+        external: true
+    ```
+- **OAuth DCR**: ChatGPT and Codex automatically register via `/.well-known/oauth-*` and `/oauth/register`; no static `OAUTH_CLIENT_ID` or `OAUTH_REDIRECT_URIS` are needed.
+- **Registration policy & device pairing**: After signing in to `/manage`, configure new-user registration under **Members & Invites** (`invite` by default, `closed`, or `open`), then follow [Install & Pair the Agent](../README.en.md#install--pair-the-agent) and connect ChatGPT to `https://mcp.example.com/mcp`.
 
 ---
 
 ## 2. Offline Images & Building from Source
 
-### Using an Offline Image Tarball
+### Using the Full Bundle & Offline Image Tarball
 
-Load the `linux/amd64` archive and update `image:` in `compose.yaml` to match the loaded tag:
+1. On a machine with internet access, download `remote-command-0.7.0-deploy.tar.gz` and `remote-command-0.7.0-gateway-linux-amd64.tar.gz` from [GitHub Releases](https://github.com/91270/Remote.Command/releases/tag/v0.7.0), transfer them to the target server, extract the bundle, and prepare `./data`:
 
 ```sh
-docker image load -i remote-command-<version>-gateway-linux-amd64.tar.gz
+mkdir -p remote-command && cd remote-command
+tar -xzf /path/to/remote-command-0.7.0-deploy.tar.gz --strip-components=1
+sudo install -d -m 0700 -o 1000 -g 1000 ./data
+```
+
+2. Copy the environment template to `.env` and fill in the required settings:
+
+```sh
+cp deploy/production.env.example .env && chmod 600 .env
+# Edit .env with PUBLIC_ORIGIN, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, ADMIN_GOOGLE_EMAILS, TRUST_PROXY=1, GATEWAY_BIND_IP=127.0.0.1
+```
+
+3. Load the `linux/amd64` archive (ensure `image:` in `compose.yaml` matches the loaded tag) and start with `--pull never`:
+
+```sh
+docker image load -i /path/to/remote-command-0.7.0-gateway-linux-amd64.tar.gz
 docker compose up -d --pull never --wait
 ```
 
+4. Copy the bundled [Nginx template](../deploy/nginx/remote-command.conf), update domain/certificates, and reload:
+
+```sh
+sudo cp deploy/nginx/remote-command.conf /etc/nginx/conf.d/remote-command.conf
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+5. If Node.js 24+ is installed on the host, run `node scripts/verify-deploy.mjs --require-loopback` (otherwise verify `curl -fsS https://mcp.example.com/readyz`), then open `https://mcp.example.com/manage` and claim the initial admin account.
+
 ### Building Directly from Source
 
-Maintainers can build the Gateway image from the repository root and set `image: remote-command:local` in Compose:
+Maintainers can build the Gateway image from the repository root or extracted `deploy.tar.gz` directory, set `image: remote-command:local` in `compose.yaml` (or match the existing tag), and start:
 
 ```sh
 docker build -t remote-command:local .
