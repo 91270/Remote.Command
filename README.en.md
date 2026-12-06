@@ -83,10 +83,10 @@ Pass `--workspace /path/to/dir` to set the workspace (defaults to the current di
 <details>
 <summary>Manual offline install (Node.js 24–26 already installed)</summary>
 
-Download `remote-command-0.6.0.tgz` from [GitHub Releases](https://github.com/91270/Remote.Command/releases) and run:
+Download `remote-command-0.7.0.tgz` from [GitHub Releases](https://github.com/91270/Remote.Command/releases) and run:
 
 ```sh
-npx --yes --ignore-scripts --package=./remote-command-0.6.0.tgz remote-command remote
+npx --yes --ignore-scripts --package=./remote-command-0.7.0.tgz remote-command remote
 ```
 
 </details>

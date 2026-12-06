@@ -83,10 +83,10 @@ docker compose up -d --wait
 <details>
 <summary>手动离线安装方式（已安装 Node.js 24–26）</summary>
 
-从 [GitHub Releases](https://github.com/91270/Remote.Command/releases) 下载 `remote-command-0.6.0.tgz` 后运行：
+从 [GitHub Releases](https://github.com/91270/Remote.Command/releases) 下载 `remote-command-0.7.0.tgz` 后运行：
 
 ```sh
-npx --yes --ignore-scripts --package=./remote-command-0.6.0.tgz remote-command remote
+npx --yes --ignore-scripts --package=./remote-command-0.7.0.tgz remote-command remote
 ```
 
 </details>
