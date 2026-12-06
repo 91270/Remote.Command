@@ -110,7 +110,7 @@ tar --no-xattrs --no-mac-metadata --exclude='._*' -cf - \
 | 只读调用延迟 | 本机回环 HTTP，同一个 0.4.1 Gateway，分别运行 0.4.0 和 0.4.1 Agent。预热一次后，各串行读取同一份小文件 12 次。`read_file` 的 p50 从 1,609 ms 降至 810 ms，p95 从 1,816 ms 降至 1,010 ms。结果只用于比较本机回传等待。 |
 | 外部环境 | 真实 ChatGPT 网页账户、公开域名和 Windows 实机待验收。 |
 
-## Remote.Command 0.7.0
+## Remote.Command 0.7.1
 
 | 检查 | 结果 |
 | --- | --- |
