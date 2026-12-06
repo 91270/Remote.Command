@@ -1711,7 +1711,7 @@ test('Multi-tenant hardening: /mcp 413/429, Agent batch splitting, active-job lo
 });
 
 test('Remote approval modes (smart without terminal) and live tightening cancelling local awaiting approval', { timeout: 60000 }, async () => {
-  const temp = await mkdtemp(join(tmpdir(), 'rcm-e2e-approval33-'));
+  const temp = await realpath(await mkdtemp(join(tmpdir(), 'rcm-e2e-approval33-')));
   const db = join(temp, 'gateway.sqlite');
   const ws = join(temp, 'ws');
   const stateDir = join(temp, 'state');
