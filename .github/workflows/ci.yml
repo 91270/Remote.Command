@@ -38,7 +38,7 @@ jobs:
       compose: ${{ steps.filter.outputs.compose }}
     steps:
       - name: 检出提交历史以计算变更路径
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: 计算触发的测试范围
@@ -95,9 +95,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: 检出仓库源码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: 配置 Node.js 24
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '24'
           cache: npm
@@ -144,9 +144,9 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: 检出仓库源码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: 配置 Node.js 24
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '24'
           cache: npm
@@ -184,9 +184,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: 检出部署源码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: 配置 Node.js 24
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '24'
           cache: npm
@@ -196,7 +196,7 @@ jobs:
           npm ci --ignore-scripts
           npm run package:release
       - name: 配置 Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
       - name: 解析 Gateway 镜像名称与发布包版本
         id: meta
         run: |
@@ -204,7 +204,7 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "image=$(awk '$1 == "image:" {print $2}' compose.yaml)" >> "$GITHUB_OUTPUT"
       - name: 构建 Gateway 镜像
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           load: true
@@ -407,9 +407,9 @@ jobs:
       version: ${{ steps.pkg.outputs.version }}
     steps:
       - name: 检出发布源码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: 配置 Node.js 24
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '24'
           cache: npm
@@ -422,7 +422,7 @@ jobs:
           npm run package:release -- --with-image
           echo "version=$(node -p 'require("./package.json").version')" >> "$GITHUB_OUTPUT"
       - name: 上传临时发布产物
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: remote-command-release
           path: |
@@ -447,7 +447,7 @@ jobs:
       packages: write
     steps:
       - name: 下载已校验的发布产物
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: remote-command-release
           path: releases
