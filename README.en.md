@@ -60,7 +60,7 @@ Confirm three prerequisites before deploying the Gateway:
 
 ```sh
 mkdir -p remote-command && cd remote-command
-curl -fL https://github.com/91270/Remote.Command/releases/download/v0.7.0/remote-command-0.7.0-compose.yaml -o compose.yaml
+curl -fL https://github.com/91270/Remote.Command/releases/download/v0.7.1/remote-command-0.7.1-compose.yaml -o compose.yaml
 sudo install -d -m 0700 -o 1000 -g 1000 ./data
 ```
 
@@ -81,7 +81,7 @@ EOF
 
 ```sh
 docker compose up -d --wait
-sudo curl -fL https://raw.githubusercontent.com/91270/Remote.Command/v0.7.0/deploy/nginx/remote-command.conf -o /etc/nginx/conf.d/remote-command.conf
+sudo curl -fL https://raw.githubusercontent.com/91270/Remote.Command/v0.7.1/deploy/nginx/remote-command.conf -o /etc/nginx/conf.d/remote-command.conf
 ```
 
 Update `server_name` and certificate paths inside `/etc/nginx/conf.d/remote-command.conf`, then run `sudo nginx -t && sudo systemctl reload nginx`.
@@ -108,7 +108,7 @@ EOF
 2. Download `compose.yaml` and start the Gateway container (or paste [compose.yaml](compose.yaml) and the environment variables into BT **Docker → Compose**; no source archive needed):
 
 ```sh
-curl -fL https://github.com/91270/Remote.Command/releases/download/v0.7.0/remote-command-0.7.0-compose.yaml -o compose.yaml
+curl -fL https://github.com/91270/Remote.Command/releases/download/v0.7.1/remote-command-0.7.1-compose.yaml -o compose.yaml
 docker compose up -d --wait
 ```
 
@@ -123,7 +123,7 @@ proxy_cache off;
 proxy_read_timeout 65s;
 ```
 
-5. BT/aaPanel sites often contain a `location ~ \.well-known` static block that intercepts OAuth discovery with 404. Open the site **Config** and insert these priority prefix blocks above it:
+5. BT/aaPanel sites often contain `location /.well-known { allow all; }` or `location ~ \.well-known` static rules that intercept OAuth discovery with 404. Open the site **Config**, replace or precede them with the priority prefix blocks below, and preferably remove `TLSv1.1` from `ssl_protocols` plus set `ssl_early_data off;` to prevent 0-RTT replay on POST requests:
 
 ```nginx
 location ^~ /.well-known/acme-challenge/ { allow all; }
@@ -145,7 +145,7 @@ location ^~ /.well-known/oauth- {
 ```sh
 mkdir -p /opt/remote-command && cd /opt/remote-command
 sudo install -d -m 0700 -o 1000 -g 1000 ./data
-curl -fL https://github.com/91270/Remote.Command/releases/download/v0.7.0/remote-command-0.7.0-compose.yaml -o compose.yaml
+curl -fL https://github.com/91270/Remote.Command/releases/download/v0.7.1/remote-command-0.7.1-compose.yaml -o compose.yaml
 cat <<'EOF' > .env && chmod 600 .env
 PUBLIC_ORIGIN=https://mcp.example.com
 GOOGLE_CLIENT_ID=your-web-client-id
@@ -186,13 +186,13 @@ proxy_read_timeout 65s;
 
 #### Offline Bundle & Source Build
 
-When deploying on a host without GHCR/GitHub access or building the image locally, download `remote-command-0.7.0-deploy.tar.gz` (and optionally `remote-command-0.7.0-gateway-linux-amd64.tar.gz` for air-gapped loading) from [GitHub Releases](https://github.com/91270/Remote.Command/releases/tag/v0.7.0) and copy them to the server.
+When deploying on a host without GHCR/GitHub access or building the image locally, download `remote-command-0.7.1-deploy.tar.gz` (and optionally `remote-command-0.7.1-gateway-linux-amd64.tar.gz` for air-gapped loading) from [GitHub Releases](https://github.com/91270/Remote.Command/releases/tag/v0.7.1) and copy them to the server.
 
 1. Extract the bundle and create `./data` owned by `1000:1000`:
 
 ```sh
 mkdir -p remote-command && cd remote-command
-tar -xzf /path/to/remote-command-0.7.0-deploy.tar.gz --strip-components=1
+tar -xzf /path/to/remote-command-0.7.1-deploy.tar.gz --strip-components=1
 sudo install -d -m 0700 -o 1000 -g 1000 ./data
 ```
 
@@ -215,10 +215,10 @@ GATEWAY_BIND_IP=127.0.0.1
 
 ```sh
 # Option A: load prebuilt offline Gateway image
-docker image load -i /path/to/remote-command-0.7.0-gateway-linux-amd64.tar.gz
+docker image load -i /path/to/remote-command-0.7.1-gateway-linux-amd64.tar.gz
 
 # Option B: build locally from the extracted source
-# docker build -t ghcr.io/91270/remote.command:0.7.0 .
+# docker build -t ghcr.io/91270/remote.command:0.7.1 .
 
 docker compose up -d --pull never --wait
 ```
@@ -261,10 +261,10 @@ Installs stage dependencies and run a startup check before switching over; if an
 <details>
 <summary>Manual offline install (Node.js 24–26 already installed)</summary>
 
-Download `remote-command-0.7.0.tgz` from [GitHub Releases](https://github.com/91270/Remote.Command/releases) and run:
+Download `remote-command-0.7.1.tgz` from [GitHub Releases](https://github.com/91270/Remote.Command/releases) and run:
 
 ```sh
-npx --yes --ignore-scripts --package=./remote-command-0.7.0.tgz remote-command remote
+npx --yes --ignore-scripts --package=./remote-command-0.7.1.tgz remote-command remote
 ```
 
 </details>

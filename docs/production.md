@@ -15,9 +15,9 @@
 
 | 部署方式 | 所需文件 | 说明 |
 | --- | --- | --- |
-| **Docker Compose + 原生 Nginx** | `remote-command-0.7.0-compose.yaml` + Nginx 站点配置 | 宿主机直接跑 Docker Compose 和 Nginx |
+| **Docker Compose + 原生 Nginx** | `remote-command-0.7.1-compose.yaml` + Nginx 站点配置 | 宿主机直接跑 Docker Compose 和 Nginx |
 | **宝塔面板 / 1Panel** | 单个 `compose.yaml`（可直接粘贴内容） | 在面板导入 Compose 编排并配置图形化反代 |
-| **离线镜像 / 源码自建** | `remote-command-0.7.0-deploy.tar.gz` + 离线镜像包 | 无外网、自建镜像或需运行 `verify-deploy.mjs` / `backup.mjs` 时选用，见第 2 节与第 6 节 |
+| **离线镜像 / 源码自建** | `remote-command-0.7.1-deploy.tar.gz` + 离线镜像包 | 无外网、自建镜像或需运行 `verify-deploy.mjs` / `backup.mjs` 时选用，见第 2 节与第 6 节 |
 | **本地开发联调** | 仓库源码 + Cloudflare Tunnel | 无公网服务器调试见 [开发环境指南](development.md) |
 
 ### 1.1 架构与前置准备
@@ -45,11 +45,11 @@ Gateway 已统一采用 **Google OIDC** 鉴权，不再使用本地账号密码�
 
 ### 1.3 Docker Compose + 原生 Nginx 部署
 
-1. 创建部署目录、下载单个 `remote-command-0.7.0-compose.yaml` 并准备好归属容器用户 UID/GID `1000:1000` 的数据目录（如果 GHCR 镜像为私有，先用具备 `read:packages` 权限的账号执行 `docker login ghcr.io`）。
+1. 创建部署目录、下载单个 `remote-command-0.7.1-compose.yaml` 并准备好归属容器用户 UID/GID `1000:1000` 的数据目录（如果 GHCR 镜像为私有，先用具备 `read:packages` 权限的账号执行 `docker login ghcr.io`）。
 
 ```sh
 mkdir -p remote-command && cd remote-command
-curl -fL https://github.com/91270/Remote.Command/releases/download/v0.7.0/remote-command-0.7.0-compose.yaml -o compose.yaml
+curl -fL https://github.com/91270/Remote.Command/releases/download/v0.7.1/remote-command-0.7.1-compose.yaml -o compose.yaml
 sudo install -d -m 0700 -o 1000 -g 1000 ./data
 ```
 
@@ -76,7 +76,7 @@ docker compose logs --tail 50 gateway
 4. 下载 [Nginx 站点示例](../deploy/nginx/remote-command.conf) 到宿主机 Nginx 站点目录（如 `/etc/nginx/conf.d/remote-command.conf`），替换其中的 `server_name`、`ssl_certificate` 与 `ssl_certificate_key` 后重载服务。
 
 ```sh
-sudo curl -fL https://raw.githubusercontent.com/91270/Remote.Command/v0.7.0/deploy/nginx/remote-command.conf -o /etc/nginx/conf.d/remote-command.conf
+sudo curl -fL https://raw.githubusercontent.com/91270/Remote.Command/v0.7.1/deploy/nginx/remote-command.conf -o /etc/nginx/conf.d/remote-command.conf
 # 编辑 /etc/nginx/conf.d/remote-command.conf 修改域名与证书路径
 sudo nginx -t && sudo systemctl reload nginx
 ```
@@ -102,10 +102,10 @@ GATEWAY_BIND_IP=127.0.0.1
 EOF
 ```
 
-2. 下载单个 `remote-command-0.7.0-compose.yaml` 并启动 Gateway 容器（也可以在宝塔「Docker → 编排」直接粘贴 [compose.yaml](../compose.yaml) 内容并引用上面的 `.env`，不需下载源码）。
+2. 下载单个 `remote-command-0.7.1-compose.yaml` 并启动 Gateway 容器（也可以在宝塔「Docker → 编排」直接粘贴 [compose.yaml](../compose.yaml) 内容并引用上面的 `.env`，不需下载源码）。
 
 ```sh
-curl -fL https://github.com/91270/Remote.Command/releases/download/v0.7.0/remote-command-0.7.0-compose.yaml -o compose.yaml
+curl -fL https://github.com/91270/Remote.Command/releases/download/v0.7.1/remote-command-0.7.1-compose.yaml -o compose.yaml
 docker compose up -d --wait
 docker compose logs --tail 50 gateway
 ```
@@ -121,7 +121,7 @@ proxy_cache off;
 proxy_read_timeout 65s;
 ```
 
-5. 宝塔默认站点配置通常带有 `location ~ \.well-known` 静态规则，会拦截 OAuth 自动发现请求并返回 404。打开站点 **配置文件**，在该正则规则之前插入以下优先前缀转发块：
+5. 宝塔默认站点配置通常带有 `location /.well-known { allow all; }` 或 `location ~ \.well-known` 静态规则，会拦截 OAuth 自动发现请求并返回 404。打开站点 **配置文件**，将其替换为下面的前缀转发块（建议同时将 `ssl_protocols` 收紧为 `TLSv1.2 TLSv1.3;` 并关闭 `ssl_early_data off;`，避免 POST 接口遭遇 0-RTT 重放）：
 
 ```nginx
 location ^~ /.well-known/acme-challenge/ { allow all; }
@@ -143,7 +143,7 @@ location ^~ /.well-known/oauth- {
 ```sh
 mkdir -p /opt/remote-command && cd /opt/remote-command
 sudo install -d -m 0700 -o 1000 -g 1000 ./data
-curl -fL https://github.com/91270/Remote.Command/releases/download/v0.7.0/remote-command-0.7.0-compose.yaml -o compose.yaml
+curl -fL https://github.com/91270/Remote.Command/releases/download/v0.7.1/remote-command-0.7.1-compose.yaml -o compose.yaml
 cat <<'EOF' > .env && chmod 600 .env
 PUBLIC_ORIGIN=https://mcp.example.com
 GOOGLE_CLIENT_ID=你的_Web应用_Client_ID
@@ -193,6 +193,7 @@ networks:
       proxy_net:
         external: true
     ```
+- **`MCP_ICON_URL`（可选）**：Gateway 默认内置品牌图标并对外提供 `/icon.png`、`/favicon.svg`、`/favicon.ico` 与 MCP `serverInfo.icons`；如需覆盖为自定义 HTTPS 图标地址，在 `.env` 设置 `MCP_ICON_URL=https://cdn.example.com/icon.png`（实际展示效果同时取决于 ChatGPT 等客户端策略）。
 - **OAuth DCR**：ChatGPT 与 Codex 会通过 `/.well-known/oauth-*` 与 `/oauth/register` 自动完成动态客户端注册，不需手动配置静态 `OAUTH_CLIENT_ID` 或 `OAUTH_REDIRECT_URIS`。
 - **确认注册策略并接入设备**：首次登录 `/manage` 后，进入 **成员与邀请** 设置新用户注册模式（默认 `invite_only` 仅凭管理员生成的邀请码注册，也可改为 `closed` 或 `open`），再按 [README 安装并配对 Agent](../README.md#安装并配对-agent) 在目标电脑接入设备并在 ChatGPT 添加 `https://mcp.example.com/mcp`。
 
@@ -202,11 +203,11 @@ networks:
 
 ### 使用完整部署包与离线镜像包（无外网环境）
 
-1. 在有网络的电脑从 [GitHub Releases](https://github.com/91270/Remote.Command/releases/tag/v0.7.0) 下载 `remote-command-0.7.0-deploy.tar.gz` 与 `remote-command-0.7.0-gateway-linux-amd64.tar.gz`，上传到目标服务器后解压部署包并准备 `./data`：
+1. 在有网络的电脑从 [GitHub Releases](https://github.com/91270/Remote.Command/releases/tag/v0.7.1) 下载 `remote-command-0.7.1-deploy.tar.gz` 与 `remote-command-0.7.1-gateway-linux-amd64.tar.gz`，上传到目标服务器后解压部署包并准备 `./data`：
 
 ```sh
 mkdir -p remote-command && cd remote-command
-tar -xzf /path/to/remote-command-0.7.0-deploy.tar.gz --strip-components=1
+tar -xzf /path/to/remote-command-0.7.1-deploy.tar.gz --strip-components=1
 sudo install -d -m 0700 -o 1000 -g 1000 ./data
 ```
 
@@ -220,7 +221,7 @@ cp deploy/production.env.example .env && chmod 600 .env
 3. 导入离线 `linux/amd64` 镜像（导入后的本地 tag 须与 `compose.yaml` 中 `image:` 一致）并用 `--pull never` 启动：
 
 ```sh
-docker image load -i /path/to/remote-command-0.7.0-gateway-linux-amd64.tar.gz
+docker image load -i /path/to/remote-command-0.7.1-gateway-linux-amd64.tar.gz
 docker compose up -d --pull never --wait
 ```
 

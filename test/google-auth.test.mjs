@@ -338,7 +338,9 @@ test('GoogleAuth surfaces actionable diagnostics for missing cookie, redirect_ur
     // 1. Missing OIDC cookie mentions PUBLIC_ORIGIN / HTTPS
     const noCookie = await fetch(appOrigin + '/auth/google/callback?code=abc&state=st');
     assert.equal(noCookie.status, 400);
+    assert.match(noCookie.headers.get('content-security-policy'), /img-src 'self'/);
     const noCookieHtml = await noCookie.text();
+    assert.match(noCookieHtml, /<link rel="icon" href="\/favicon\.svg"/);
     assert.match(noCookieHtml, /Cookie/);
     assert.match(noCookieHtml, /PUBLIC_ORIGIN/);
 

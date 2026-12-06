@@ -53,13 +53,36 @@ test('management dashboard Google session auth, CSRF, pairing, rename, tasks, au
     assert.equal(landing.status, 200);
     const landingHtml = await landing.text();
     assert.match(landingHtml, /Remote\.Command/);
+    assert.match(landingHtml, /<link rel="icon" href="\/favicon\.svg"/);
+    assert.match(landingHtml, /<link rel="icon" href="\/icon\.png"/);
     assert.match(landing.headers.get('content-security-policy'), /frame-ancestors 'none'/);
     assert.equal((await fetch(origin + '/assets/landing.css')).status, 200);
     assert.equal((await fetch(origin + '/assets/landing.js')).status, 200);
+    for (const [iconPath, expectedType, checkBytes] of [
+      ['/favicon.ico', 'image/x-icon', buf => buf.subarray(0, 4).toString('hex') === '00000100'],
+      ['/favicon.svg', 'image/svg+xml', buf => buf.toString('utf8').includes('<svg')],
+      ['/icon.png', 'image/png', buf => buf.subarray(0, 8).toString('hex') === '89504e470d0a1a0a'],
+      ['/apple-touch-icon.png', 'image/png', buf => buf.subarray(0, 8).toString('hex') === '89504e470d0a1a0a']
+    ]) {
+      const iconRes = await fetch(origin + iconPath);
+      assert.equal(iconRes.status, 200, `${iconPath} should return 200`);
+      assert.equal(iconRes.headers.get('content-type'), expectedType);
+      const etag = iconRes.headers.get('etag');
+      assert.ok(etag, `${iconPath} should set ETag`);
+      if (expectedType === 'image/svg+xml') {
+        assert.equal(iconRes.headers.get('content-security-policy'), "default-src 'none'; sandbox");
+      }
+      const iconBuf = Buffer.from(await iconRes.arrayBuffer());
+      assert.equal(checkBytes(iconBuf), true, `${iconPath} should return valid asset bytes`);
+      const notModified = await fetch(origin + iconPath, { headers: { 'If-None-Match': etag } });
+      assert.equal(notModified.status, 304, `${iconPath} should honor If-None-Match`);
+    }
     const page = await request('');
     assert.equal(page.status, 200);
     const html = await page.text();
     assert.match(html, /<title>Remote\.Command · 控制台<\/title>/);
+    assert.match(html, /<link rel="icon" href="\/favicon\.svg"/);
+    assert.match(html, /<link rel="icon" href="\/icon\.png"/);
     assert.match(html, /id="google-login-btn"/);
     assert.doesNotMatch(html, /type="password"/);
     assert.doesNotMatch(html, /password-login-fields/);

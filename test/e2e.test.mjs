@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -7,7 +7,7 @@ import { gunzipSync } from 'node:zlib';
 import { createServer as httpsServer, request as httpsRequest } from 'node:https';
 import { createServer as httpCreateServer, request as httpRequest } from 'node:http';
 import { mkdtemp, mkdir, readdir, realpath, rm, readFile, writeFile, rename, stat, chmod } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { once } from 'node:events';
@@ -625,8 +625,15 @@ test('OAuth + Streamable HTTP + Gateway + Agent + native tools, including reconn
     assert.equal(logoutCode, 0, logout.output());
     await assert.rejects(() => readFile(join(stateDir, 'identity.json')), /ENOENT/);
   } catch (e) { t.diagnostic(stdout()); throw e; }
-  finally { await client?.close(); await stop(agent); await stop(gateway); proxy?.closeAllConnections(); proxy?.close(); globalThis.fetch = originalFetch; await rm(temp, { recursive: true, force: true }); }
+  finally { await client?.close().catch(() => {}); proxy?.closeAllConnections(); proxy?.close(); await Promise.all([stop(agent), stop(gateway)]); globalThis.fetch = originalFetch; await rm(temp, { recursive: true, force: true }); }
 });
+
+const parsedConcurrency = Number(process.env.RCM_TEST_E2E_CONCURRENCY);
+const e2eConcurrency = Number.isSafeInteger(parsedConcurrency) && parsedConcurrency >= 1
+  ? parsedConcurrency
+  : Math.min(3, Math.max(2, availableParallelism() - 1));
+
+describe('Isolated Gateway & Agent quota and TTL E2E scenarios', { concurrency: e2eConcurrency }, () => {
 
 test('RCM_MONTHLY_SOFT_QUOTA surfaces soft alert in who_am_i without blocking device calls', { timeout: 20000 }, async () => {
   const temp = await mkdtemp(join(tmpdir(), 'rcm-soft-quota-'));
@@ -895,6 +902,7 @@ test('Free plan quota enforces 80% notice, 100% device call pause while keeping 
     await rm(temp, { recursive: true, force: true });
   }
 });
+});
 
 test('HTTP Long Polling achieves low dispatch latency, >95% idle sync reduction, and pending-results recovery without write replay', { timeout: 45000 }, async () => {
   const temp = await mkdtemp(join(tmpdir(), 'rcm-longpoll-e2e-'));
@@ -1061,11 +1069,10 @@ test('HTTP Long Polling achieves low dispatch latency, >95% idle sync reduction,
     await delay(100);
     assert.equal(gateway.output().includes('Gateway request failed'), false, gateway.output());
   } finally {
-    await client?.close();
-    await stop(agent);
-    await stop(gateway);
+    await client?.close().catch(() => {});
     countingProxy.closeAllConnections();
     countingProxy.close();
+    await Promise.all([stop(agent), stop(gateway)]);
     await rm(temp, { recursive: true, force: true });
   }
 });
@@ -1190,6 +1197,8 @@ test('Gateway enforces execution lease renewal and per-user backpressure with cr
     await rm(temp, { recursive: true, force: true });
   }
 });
+
+describe('Isolated Gateway & Agent heavy E2E scenarios', { concurrency: e2eConcurrency }, () => {
 
 test('Disconnect with failed pending-result write surfaces uncertain outcome, avoids replay, and keeps payloads out of diagnostics', { timeout: 35000 }, async () => {
   if (process.platform === 'win32' || process.getuid?.() === 0) return;
@@ -1351,11 +1360,10 @@ test('Disconnect with failed pending-result write surfaces uncertain outcome, av
     assert.equal(bundledEvents.includes(secretMarker), false);
   } finally {
     await chmod(pendingDir, 0o700).catch(() => {});
-    await client?.close();
-    await stop(agent);
-    await stop(gateway);
+    await client?.close().catch(() => {});
     countingProxy.closeAllConnections();
     countingProxy.close();
+    await Promise.all([stop(agent), stop(gateway)]);
     await rm(temp, { recursive: true, force: true });
   }
 });
@@ -1499,11 +1507,10 @@ test('Agent --log-file omits command, argument, and result payloads on success, 
     assert.match(logContent, /taskId=[\da-f-]{36} tool=start_process status=succeeded/);
     assert.match(logContent, /Reconnected to Gateway/);
   } finally {
-    await client?.close();
-    await stop(agent);
-    await stop(gateway);
+    await client?.close().catch(() => {});
     proxy.closeAllConnections();
     proxy.close();
+    await Promise.all([stop(agent), stop(gateway)]);
     await rm(temp, { recursive: true, force: true });
   }
 });
@@ -1696,10 +1703,9 @@ test('Multi-tenant hardening: /mcp 413/429, Agent batch splitting, active-job lo
     await client1?.close().catch(() => {});
     await client1b?.close().catch(() => {});
     await client2?.close().catch(() => {});
-    await stop(agent);
-    await stop(gateway);
     proxy.closeAllConnections();
     proxy.close();
+    await Promise.all([stop(agent), stop(gateway)]);
     await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
@@ -1830,8 +1836,99 @@ test('Remote approval modes (smart without terminal) and live tightening cancell
     await assert.rejects(readFile(tightenedTarget, 'utf8'));
   } finally {
     await client?.close().catch(() => {});
-    await stop(agent);
-    await stop(gateway);
+    await Promise.all([stop(agent), stop(gateway)]);
     await rm(temp, { recursive: true, force: true });
   }
+});
+
+test('Gateway advertises built-in serverInfo.icons and validates optional MCP_ICON_URL override', { timeout: 30000 }, async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'rcm-e2e-icons-'));
+  let gateway, customGateway, client, customClient;
+  try {
+    const gwPort = await port();
+    const origin = `http://127.0.0.1:${gwPort}`;
+    const db = join(temp, 'default-gateway.sqlite');
+    const seed = new Store(db);
+    const created = seed.createGoogleUser({ sub: 'e2e-icon-sub', email: 'icon@example.com', displayName: 'Icon Admin', avatarUrl: null, adminEmails: new Set() });
+    assert.equal(created.status, 'ok');
+    const accessTok = secret();
+    seed.putAuth(accessTok, 'access', 3600_000, { userId: created.user.id, scope: 'remote:use' });
+    seed.db.close();
+
+    const baseEnv = {
+      ...process.env,
+      PUBLIC_ORIGIN: origin,
+      ALLOW_INSECURE_LOOPBACK: '1',
+      PORT: String(gwPort),
+      BIND_HOST: '127.0.0.1',
+      OWNER_KEY: secret(),
+      GOOGLE_CLIENT_ID: 'fixture-google-client',
+      GOOGLE_CLIENT_SECRET: 'fixture-google-secret'
+    };
+    gateway = start(['dist/gateway.js'], { env: { ...baseEnv, STATE_DB: db } });
+    await until(async () => (await fetch(origin + '/healthz')).ok);
+
+    client = new Client({ name: 'e2e-icon-client', version: '1.0.0' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(origin + '/mcp'), {
+      requestInit: { headers: jwt(accessTok) }
+    }));
+    const defaultInfo = client.getServerVersion();
+    assert.equal(defaultInfo?.name, 'remote-command');
+    assert.equal(defaultInfo?.websiteUrl, origin);
+    assert.deepEqual(defaultInfo?.icons, [
+      { src: `${origin}/icon.png`, mimeType: 'image/png', sizes: ['192x192'] },
+      { src: `${origin}/favicon.svg`, mimeType: 'image/svg+xml', sizes: ['any'] }
+    ]);
+
+    const iconPngRes = await fetch(origin + '/icon.png');
+    assert.equal(iconPngRes.status, 200);
+    assert.equal(iconPngRes.headers.get('content-type'), 'image/png');
+    assert.equal((await fetch(origin + '/favicon.svg')).status, 200);
+    assert.equal((await fetch(origin + '/favicon.ico')).status, 200);
+
+    const customPort = await port();
+    const customOrigin = `http://127.0.0.1:${customPort}`;
+    const customDb = join(temp, 'custom-gateway.sqlite');
+    const customSeed = new Store(customDb);
+    const customUser = customSeed.createGoogleUser({ sub: 'e2e-icon-sub2', email: 'icon2@example.com', displayName: 'Icon Admin 2', avatarUrl: null, adminEmails: new Set() });
+    assert.equal(customUser.status, 'ok');
+    const customTok = secret();
+    customSeed.putAuth(customTok, 'access', 3600_000, { userId: customUser.user.id, scope: 'remote:use' });
+    customSeed.db.close();
+
+    customGateway = start(['dist/gateway.js'], {
+      env: {
+        ...baseEnv,
+        STATE_DB: customDb,
+        PUBLIC_ORIGIN: customOrigin,
+        PORT: String(customPort),
+        MCP_ICON_URL: 'https://cdn.example.com/custom.png'
+      }
+    });
+    await until(async () => (await fetch(customOrigin + '/healthz')).ok);
+    customClient = new Client({ name: 'e2e-custom-icon-client', version: '1.0.0' });
+    await customClient.connect(new StreamableHTTPClientTransport(new URL(customOrigin + '/mcp'), {
+      requestInit: { headers: jwt(customTok) }
+    }));
+    const customInfo = customClient.getServerVersion();
+    assert.equal(customInfo?.websiteUrl, customOrigin);
+    assert.deepEqual(customInfo?.icons, [
+      { src: 'https://cdn.example.com/custom.png', mimeType: 'image/png' }
+    ]);
+
+    for (const badUrl of ['javascript:alert(1)', 'http://evil.example/icon.png', 'https://user:pass@cdn.example.com/icon.png']) {
+      const badProc = start(['dist/gateway.js'], {
+        env: { ...baseEnv, STATE_DB: join(temp, 'bad.sqlite'), MCP_ICON_URL: badUrl }
+      });
+      const [exitCode] = await once(badProc, 'exit');
+      assert.notEqual(exitCode, 0, `Expected non-zero exit for bad MCP_ICON_URL=${badUrl}`);
+      assert.match(badProc.output(), /invalid MCP_ICON_URL/);
+    }
+  } finally {
+    await customClient?.close().catch(() => {});
+    await client?.close().catch(() => {});
+    await Promise.all([stop(customGateway), stop(gateway)]);
+    await rm(temp, { recursive: true, force: true });
+  }
+});
 });

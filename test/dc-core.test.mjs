@@ -23,6 +23,19 @@ const nativeTools = [
 const output = result => result.content.filter(entry => entry.type === 'text').map(entry => entry.text).join('\n');
 const quote = value => '"' + value.replaceAll('"', '\\"') + '"';
 
+async function resolveRipgrepPath() {
+  if (process.env.RIPGREP_PATH) return process.env.RIPGREP_PATH;
+  try {
+    const { rgPath } = await import('@vscode/ripgrep');
+    await access(rgPath);
+    return rgPath;
+  } catch {
+    return process.platform === 'win32'
+      ? execFileSync('where.exe', ['rg.exe'], { encoding: 'utf8' }).trim().split(/\r?\n/)[0]
+      : execFileSync('sh', ['-c', 'command -v rg'], { encoding: 'utf8' }).trim();
+  }
+}
+
 test('full MIT core exposes native tools, resources, sessions, configuration and document formats', { timeout: 90000 }, async t => {
   const folder = await realpath(await mkdtemp(join(tmpdir(), 'rcm-dc-core-')));
   const workspace = join(folder, 'workspace'), privateState = join(folder, 'core');
@@ -33,9 +46,7 @@ test('full MIT core exposes native tools, resources, sessions, configuration and
     const candidate = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
     try { await access(candidate); chromePath = candidate; } catch {}
   }
-  const ripgrep = process.env.RIPGREP_PATH ?? (process.platform === 'win32'
-    ? execFileSync('where.exe', ['rg.exe'], { encoding: 'utf8' }).trim().split(/\r?\n/)[0]
-    : execFileSync('sh', ['-c', 'command -v rg'], { encoding: 'utf8' }).trim());
+  const ripgrep = await resolveRipgrepPath();
   const transport = new StdioClientTransport({
     command: process.execPath, args: [resolve('dist/dc-core.js')], cwd: workspace,
     env: { PATH: process.env.PATH, ...(process.platform === 'win32' && { SystemRoot: process.env.SystemRoot }),

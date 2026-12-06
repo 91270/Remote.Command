@@ -2,7 +2,7 @@ name: remote-command
 
 services:
   gateway:
-    image: ghcr.io/91270/remote.command:0.7.0
+    image: ghcr.io/91270/remote.command:0.7.1
     init: true
     restart: unless-stopped
     stop_grace_period: 25s
@@ -30,6 +30,8 @@ services:
       RCM_TASK_LEASE_MS: ${RCM_TASK_LEASE_MS:-}
       # 可选：安装包外链分流与单用户接口限流 / Optional external tgz offload & per-user rate limits
       INSTALL_TGZ_URL: ${INSTALL_TGZ_URL:-}
+      # 可选：自定义 MCP 连接器图标 HTTPS URL / Optional custom HTTPS icon URL for MCP serverInfo.icons
+      MCP_ICON_URL: ${MCP_ICON_URL:-}
       RCM_MCP_RATE_LIMIT_PER_MIN: ${RCM_MCP_RATE_LIMIT_PER_MIN:-}
       RCM_DASHBOARD_RATE_LIMIT_PER_MIN: ${RCM_DASHBOARD_RATE_LIMIT_PER_MIN:-}
       # OAuth 客户端与回调地址已通过 DCR (/oauth/register) 自动发现并注册，无需手动配置
