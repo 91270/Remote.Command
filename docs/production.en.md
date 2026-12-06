@@ -36,18 +36,29 @@ The Gateway exclusively authenticates users via **Google OIDC** (no local passwo
 
 ### 1.3 Prepare Deployment Directory, Secrets & Start Gateway
 
-1. Create a deployment directory on the server and extract the release bundle `remote-command-<version>-deploy.tar.gz` into it (it includes `compose.yaml`, `deploy/production.env.example`, `deploy/nginx/remote-command.conf`, `scripts/verify-deploy.mjs`, and docs out of the box; alternatively copy those files from the repo). If your GHCR package is private, authenticate with `docker login ghcr.io` using a token with `read:packages`:
+1. Create a deployment directory on the server, download `remote-command-0.7.0-deploy.tar.gz`, and extract it (includes `compose.yaml`, `deploy/production.env.example`, `deploy/nginx/remote-command.conf`, `scripts/verify-deploy.mjs`, and docs out of the box; alternatively copy those files from the repo). If your GHCR package is private, sign in with `docker login ghcr.io` using a token with `read:packages`:
 
 ```sh
 mkdir -p remote-command && cd remote-command
-tar -xzf /path/to/remote-command-<version>-deploy.tar.gz --strip-components=1
+curl -fL https://github.com/91270/Remote.Command/releases/download/v0.7.0/remote-command-0.7.0-deploy.tar.gz -o deploy.tar.gz
+tar -xzf deploy.tar.gz --strip-components=1
 ```
 
 2. Copy [deploy/production.env.example](../deploy/production.env.example) to `.env` beside `compose.yaml` and restrict permissions (automatically read by Docker Compose; **never hardcode real secrets into tracked YAML files or commit `.env` to Git**):
 
 ```sh
 cp deploy/production.env.example .env && chmod 600 .env
-# Edit .env with your production PUBLIC_ORIGIN, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, ADMIN_GOOGLE_EMAILS, and TRUST_PROXY=1
+```
+
+Edit `.env` with the required production values (keep `GATEWAY_BIND_IP=127.0.0.1` for same-host Nginx or BT/aaPanel):
+
+```dotenv
+PUBLIC_ORIGIN=https://mcp.example.com
+GOOGLE_CLIENT_ID=your-web-client-id
+GOOGLE_CLIENT_SECRET=your-client-secret
+ADMIN_GOOGLE_EMAILS=owner@example.com
+TRUST_PROXY=1
+GATEWAY_BIND_IP=127.0.0.1
 ```
 
    - **`ADMIN_GOOGLE_EMAILS` (strongly recommended)**: Comma-separated list of Google emails allowed to claim the initial admin role on an empty database. When set, any other Google account signing in before initialization is rejected with `403`; if left empty, the first Google user to sign in becomes admin.
@@ -87,14 +98,34 @@ docker compose up -d --wait
 docker compose logs --tail 50 gateway
 ```
 
-### 1.4 Configure Host Nginx & HTTPS
+### 1.4 Configure Host Nginx, BT/aaPanel, or 1Panel
+
+#### Option A: Host Nginx
 
 1. Copy [remote-command.conf](../deploy/nginx/remote-command.conf) into your enabled Nginx site directory (e.g. `/etc/nginx/conf.d/remote-command.conf`) and update `server_name`, `ssl_certificate`, and `ssl_certificate_key` for your domain.
 2. Key settings preserved in the template:
    - `client_max_body_size 40m;`: matches the Gateway's 40 MiB sync body limit.
    - `proxy_buffering off;`, `proxy_cache off;`, `proxy_read_timeout 65s;`: prevents buffering MCP streaming responses and keeps 25s `/device/sync` HTTP Long Polling connections from timing out prematurely.
    - Forwards `Host`, `X-Forwarded-Proto`, `X-Forwarded-For`, and `X-Real-IP`.
-3. **Control panels (e.g. aaPanel / BT Panel)**: If a generic `location ~ \.well-known` static rule exists, it will intercept OAuth discovery requests with 404. Add a priority prefix block before it:
+3. Test and reload Nginx:
+
+```sh
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+#### Option B: BT Panel / aaPanel
+
+1. **Site & SSL**: Create a static site for `mcp.example.com` (no PHP needed) and enable HTTPS.
+2. **Reverse proxy**: Under **Reverse Proxy → Add**, point target URL to `http://127.0.0.1:8787`, then open the proxy rule config and verify these directives inside `location`:
+
+```nginx
+client_max_body_size 40m;
+proxy_buffering off;
+proxy_cache off;
+proxy_read_timeout 65s;
+```
+
+3. **Forward `/.well-known/oauth-`**: If a generic `location ~ \.well-known` static rule exists, it will intercept OAuth discovery requests with 404. Open the site **Config** and insert these priority prefix blocks above it:
 
 ```nginx
 location ^~ /.well-known/acme-challenge/ { allow all; }
@@ -107,11 +138,23 @@ location ^~ /.well-known/oauth- {
 }
 ```
 
-4. Test and reload Nginx:
+#### Option C: 1Panel
 
-```sh
-sudo nginx -t && sudo systemctl reload nginx
-```
+1. **Compose stack**: In **Containers → Compose**, create a stack from `compose.yaml` and `.env`, keeping host `./data` owned by UID/GID `1000:1000`.
+2. **Reverse proxy site**: Under **Websites → Create → Reverse Proxy**, enter your domain and enable HTTPS:
+   - Use `http://127.0.0.1:8787` when containerized OpenResty reaches host loopback.
+   - If OpenResty communicates over the Docker network instead, add `compose.override.yaml` to join `1panel-network` (leave `GATEWAY_BIND_IP` unset in `.env`) and set upstream to `http://gateway:8787`:
+     ```yaml
+     services:
+       gateway:
+         ports: !reset []
+         networks:
+           - 1panel-network
+     networks:
+       1panel-network:
+         external: true
+     ```
+3. **Check proxy source config**: Under **Website Config → Reverse Proxy → Source**, verify `client_max_body_size 40m;`, `proxy_buffering off;`, `proxy_cache off;`, and `proxy_read_timeout 65s;` are set, and ensure no static rule intercepts `/.well-known/oauth-`.
 
 ### 1.5 Initial Sign-In & Production Verification
 
@@ -127,7 +170,7 @@ sudo nginx -t && sudo systemctl reload nginx
    - Confirm `https://mcp.example.com/.well-known/oauth-protected-resource/mcp` returns `"resource": "https://mcp.example.com/mcp"`.
 3. **Claim initial admin account**: Open `https://mcp.example.com/manage` in your browser, click **Continue with Google**, and sign in with an email listed in `ADMIN_GOOGLE_EMAILS` (unlisted accounts receive `403`).
 4. **Set registration policy**: Under **Members & Invites**, confirm the new-user registration mode (`invite` by default for invite-code activation, `closed`, or `open`).
-5. **Pair Devices & Connect ChatGPT**: Install the matching Agent version on your target machine per [README Quick Start](../README.md) and connect ChatGPT to `https://mcp.example.com/mcp` using OAuth.
+5. **Pair Devices & Connect ChatGPT**: Install the matching Agent version on your target machine per [README Quick Start](../README.en.md#install--pair-the-agent) and connect ChatGPT to `https://mcp.example.com/mcp` using OAuth.
 
 ---
 

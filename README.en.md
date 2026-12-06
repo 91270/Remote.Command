@@ -36,49 +36,138 @@ flowchart LR
 
 ## Quick Start
 
-### Step 1: Deploy the Gateway
+Confirm four prerequisites before starting (for local-only debugging without a public server, go straight to the [Development Guide](docs/development.en.md) · [中文](docs/development.md)):
 
-Deploy on a Linux host with Docker Compose and Nginx, point your domain to the server, and configure TLS (for local testing with Cloudflare Tunnel, see [Development Guide](docs/development.en.md) · [中文](docs/development.md)).
+- A Linux server running Docker Compose and Nginx (or BT/aaPanel or 1Panel)
+- A domain pointing to the server (shown below as `mcp.example.com`) with an HTTPS certificate
+- A Google account and a **Web application** OAuth client in [Google Cloud Console](https://console.cloud.google.com/auth) with redirect URI `https://mcp.example.com/auth/google/callback` (details in [Production Guide](docs/production.en.md#1-initial-deployment) · [中文](docs/production.md#1-首次部署))
+- Host firewall allowing `80`/`443` while blocking direct public access to port `8787`
 
-1. Create a **Web application** OAuth client in Google Cloud Console with redirect URI `https://mcp.example.com/auth/google/callback` (details in [Production Guide](docs/production.en.md#1-initial-deployment) · [中文](docs/production.md)).
-2. Unpack `remote-command-<version>-deploy.tar.gz` from Releases (or download [compose.yaml](compose.yaml) and [deploy/production.env.example](deploy/production.env.example)), run `cp deploy/production.env.example .env && chmod 600 .env`, and fill in `PUBLIC_ORIGIN`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `ADMIN_GOOGLE_EMAILS`, and `TRUST_PROXY=1`. Uncomment `GATEWAY_BIND_IP=127.0.0.1` for same-host Nginx and create `./data` owned by UID/GID `1000:1000`.
-3. Start the Gateway:
+### Deploy the Gateway
+
+#### 1. Download and extract the release bundle
+
+```sh
+mkdir -p remote-command && cd remote-command
+curl -fL https://github.com/91270/Remote.Command/releases/download/v0.7.0/remote-command-0.7.0-deploy.tar.gz -o deploy.tar.gz
+tar -xzf deploy.tar.gz --strip-components=1
+```
+
+#### 2. Configure `.env` and prepare the data directory
+
+Copy the environment template and create `./data` owned by the container user (UID/GID `1000:1000`):
+
+```sh
+cp deploy/production.env.example .env && chmod 600 .env
+sudo install -d -m 0700 -o 1000 -g 1000 ./data
+```
+
+Edit `.env` with the required settings (keep `GATEWAY_BIND_IP=127.0.0.1` for same-host Nginx):
+
+```dotenv
+PUBLIC_ORIGIN=https://mcp.example.com
+GOOGLE_CLIENT_ID=your-web-client-id
+GOOGLE_CLIENT_SECRET=your-client-secret
+ADMIN_GOOGLE_EMAILS=owner@example.com
+TRUST_PROXY=1
+GATEWAY_BIND_IP=127.0.0.1
+```
+
+#### 3. Start the container and configure HTTPS reverse proxy
 
 ```sh
 docker compose up -d --wait
 ```
 
-4. Configure TLS in host Nginx and proxy to `127.0.0.1:8787` using [remote-command.conf](deploy/nginx/remote-command.conf). Rotating logs are written to `data/logs/YYYYMMDD-HHmm.log`. Run `node scripts/verify-deploy.mjs` to check ports, HTTPS, and callback routing, then open `https://mcp.example.com/manage` and sign in with your admin Google account.
+For host Nginx, copy [remote-command.conf](deploy/nginx/remote-command.conf) into your enabled Nginx directory (for example `/etc/nginx/conf.d/remote-command.conf`), update the domain and certificate paths, and run `sudo nginx -t && sudo systemctl reload nginx`. If you manage the server with **BT / aaPanel** or **1Panel**, follow the matching section below.
 
-> [!IMPORTANT]
-> Hosting panels (such as aaPanel/BT) with `location ~ \.well-known` static rules can intercept OAuth discovery and return 404. Add a prefix match to forward `/.well-known/oauth-` to the Gateway:
-> ```nginx
-> location ^~ /.well-known/acme-challenge/ { allow all; }
-> location ^~ /.well-known/oauth- {
->     proxy_pass http://127.0.0.1:8787;
->     proxy_http_version 1.1;
->     proxy_set_header Host $host;
->     proxy_set_header X-Forwarded-Proto $scheme;
->     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-> }
-> ```
+<details>
+<summary>BT Panel / aaPanel reverse proxy setup</summary>
+
+1. **Compose deployment**: Run `docker compose up -d --wait` inside the `remote-command` directory (or import `compose.yaml` and `.env` in BT Docker Compose). Keep `GATEWAY_BIND_IP=127.0.0.1` when Nginx runs on the same host.
+2. **Site & SSL**: Add a static/reverse-proxy website for `mcp.example.com` (no PHP needed) and enable HTTPS.
+3. **Reverse proxy**: Under **Reverse Proxy → Add**, point the target URL to `http://127.0.0.1:8787`. Open the generated proxy config and verify these directives are present so 40 MiB uploads and 25s long polling work reliably:
+
+```nginx
+client_max_body_size 40m;
+proxy_buffering off;
+proxy_cache off;
+proxy_read_timeout 65s;
+```
+
+4. **Forward OAuth discovery paths**: BT/aaPanel sites often include a `location ~ \.well-known` static block that intercepts OAuth discovery with 404. Open the site **Config** and insert these priority prefix blocks above it:
+
+```nginx
+location ^~ /.well-known/acme-challenge/ { allow all; }
+location ^~ /.well-known/oauth- {
+    proxy_pass http://127.0.0.1:8787;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+}
+```
+
+</details>
+
+<details>
+<summary>1Panel reverse proxy & Compose setup</summary>
+
+1. **Compose & data directory**: In **Containers → Compose**, create a stack from `compose.yaml` and `.env`, ensuring host `./data` stays owned by UID/GID `1000:1000`.
+2. **Reverse proxy target**: Under **Websites → Create → Reverse Proxy**, enter your domain, enable HTTPS, and set upstream:
+   - Use `http://127.0.0.1:8787` when containerized OpenResty can reach host loopback.
+   - If OpenResty cannot reach host `127.0.0.1`, add a `compose.override.yaml` to join `1panel-network`, point upstream to `http://gateway:8787`, and leave `GATEWAY_BIND_IP` unset in `.env`:
+
+```yaml
+services:
+  gateway:
+    ports: !reset []
+    networks:
+      - 1panel-network
+networks:
+  1panel-network:
+    external: true
+```
+
+3. **Verify proxy directives**: Open **Website Config → Reverse Proxy → Source**, confirm these directives are inside `location /`, and ensure no static rule blocks `/.well-known/oauth-`:
+
+```nginx
+client_max_body_size 40m;
+proxy_buffering off;
+proxy_cache off;
+proxy_read_timeout 65s;
+```
+
+</details>
+
+#### 4. Verify readiness and sign in as admin
+
+Run `curl -fsS https://mcp.example.com/readyz` and confirm `200` (if Node.js 24+ is installed on the host, you can also run `node scripts/verify-deploy.mjs` in the deployment directory). Open `https://mcp.example.com/manage` in your browser and sign in with an email listed in `ADMIN_GOOGLE_EMAILS`.
 
 ---
 
-### Step 2: Start the Agent on a Target Machine
+### Install & Pair the Agent
 
-Run the Gateway-hosted installer on the target machine (downloads portable Node.js 24 if missing, installs the matching Agent version, and presets the Gateway URL):
+The easiest path is signing in to `https://mcp.example.com/manage` and clicking **Add Device**, which generates a ready-to-copy install command prefilled with your Gateway URL (and offers `remote-windows.cmd` for Windows).
 
-- **Windows (PowerShell)** (or download `remote-windows.cmd` from `/manage` → **Add Device**):
+Alternatively, run the matching one-liner directly on the target machine (downloads portable Node.js 24 if missing and installs the matching Agent):
+
+- **Windows (PowerShell)**
   ```powershell
   irm https://mcp.example.com/install.ps1 | iex
   ```
-- **macOS / Linux (Bash)**:
+- **macOS / Linux (Bash)**
   ```sh
   curl -fsSL https://mcp.example.com/install.sh | bash
   ```
 
-Pass `--workspace /path/to/dir` to set the workspace (defaults to the current directory, or `~/RemoteCommand-Workspace` if run in `$HOME` or `/`). Pass `--install-service` to register a user-level background service after pairing, or `--no-browser` on headless machines. Installs stage files and dependencies before atomically activating the version; if dependency installation is interrupted, rerun the exact same install command to clean up partial files and recover while preserving existing pairing credentials, workspace, and local policy. A fixed launcher (`~/.remote-command/bin/remote-command` on macOS/Linux, `%USERPROFILE%\.remote-command\bin\remote-command.cmd` on Windows) is created so you can run `~/.remote-command/bin/remote-command status` anytime to inspect the active version, pairing, and service health. Device capabilities (`read` / `write` / `exec`) and approval mode are chosen in the browser pairing page.
+On first run, the CLI opens a browser pairing page (use `--no-browser` on headless machines). Pick device capabilities and the approval mode to authorize, and the terminal switches to Online. Three flags are most common:
+
+- `--workspace /path/to/dir`: choose the workspace directory (defaults to current working directory, falling back to `~/RemoteCommand-Workspace` when run in `$HOME` or `/`)
+- `--install-service`: register and start a user-level background service after pairing
+- `--no-browser`: print the pairing URL without launching a browser
+
+Installs stage dependencies and run a startup check before switching over; if an install is interrupted, rerun the exact same command to clean up partial files while preserving existing credentials and local policy. Afterward, run `~/.remote-command/bin/remote-command status` (Windows: `%USERPROFILE%\.remote-command\bin\remote-command.cmd status`) anytime to inspect the active version, pairing, and service health.
 
 <details>
 <summary>Manual offline install (Node.js 24–26 already installed)</summary>
@@ -97,12 +186,12 @@ npx --yes --ignore-scripts --package=./remote-command-0.7.0.tgz remote-command r
 
 ---
 
-### Step 3: Connect ChatGPT / Codex
+### Connect ChatGPT / Codex
 
 1. Add MCP Server URL `https://mcp.example.com/mcp` in ChatGPT Web or Codex.
-2. Select **OAuth** authentication. The client discovers `/.well-known/oauth-protected-resource/mcp` and `/.well-known/oauth-authorization-server`, then registers via `/oauth/register` (DCR) without manual client credentials.
-3. Sign in with your Google account on the Gateway consent page and approve access.
-4. Call `list_devices` in chat and select a target via `select_device` or `device_id` (a single online device is selected automatically).
+2. Select **OAuth** authentication; the client discovers `/.well-known/oauth-*` and registers via `/oauth/register` (DCR) with no manual client credentials.
+3. Approve access on the Gateway consent page with your Google account.
+4. Ask AI to call `list_devices` (a single online device is selected automatically, or switch with `select_device`).
 
 ---
 

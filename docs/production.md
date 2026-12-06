@@ -20,7 +20,7 @@
 
 ### 1.2 配置生产环境 Google OAuth 2.0
 
-Gateway 已统一采用 **Google OIDC** 鉴权，不再使用本地账号密码，因此启动前必须先准备好 Google OAuth 凭证：
+Gateway 已统一采用 **Google OIDC** 鉴权，不再使用本地账号密码，启动前需要准备好 Google OAuth 凭证。
 
 1. 在 [Google Cloud Console](https://console.cloud.google.com/) 进入 **Google Auth Platform**（`https://console.cloud.google.com/auth`）。
    - **建议为生产环境单独新建 Web 应用 OAuth Client**（与本地开发客户端隔离）。
@@ -36,18 +36,29 @@ Gateway 已统一采用 **Google OIDC** 鉴权，不再使用本地账号密码�
 
 ### 1.3 准备部署目录、环境变量与启动 Gateway
 
-1. 在服务器创建部署目录，解压官方发布包 `remote-command-<版本>-deploy.tar.gz`（内含 `compose.yaml`、`deploy/production.env.example`、`deploy/nginx/remote-command.conf`、`scripts/verify-deploy.mjs`；也可直接从仓库保存这些文件）。若 GHCR 镜像为私有，先用具备 `read:packages` 权限的账号执行 `docker login ghcr.io`：
+1. 在服务器创建部署目录并下载、解压官方发布包 `remote-command-0.7.0-deploy.tar.gz`（内含 `compose.yaml`、`deploy/production.env.example`、`deploy/nginx/remote-command.conf`、`scripts/verify-deploy.mjs`；也可直接从仓库保存这些文件）。如果 GHCR 镜像为私有，先用具备 `read:packages` 权限的账号执行 `docker login ghcr.io`。
 
 ```sh
 mkdir -p remote-command && cd remote-command
-tar -xzf /path/to/remote-command-<version>-deploy.tar.gz --strip-components=1
+curl -fL https://github.com/91270/Remote.Command/releases/download/v0.7.0/remote-command-0.7.0-deploy.tar.gz -o deploy.tar.gz
+tar -xzf deploy.tar.gz --strip-components=1
 ```
 
-2. 复制模板 [deploy/production.env.example](../deploy/production.env.example) 为同目录下的受保护 `.env` 文件（Docker Compose 会自动读取，**切勿将真实密钥直接硬编码进版本控制中的 YAML 或提交到 Git**）：
+2. 复制模板 [deploy/production.env.example](../deploy/production.env.example) 为同目录下的受保护 `.env` 文件（Docker Compose 会自动读取；切勿将真实密钥硬编码进版本控制的 YAML 或提交到 Git）。
 
 ```sh
 cp deploy/production.env.example .env && chmod 600 .env
-# 编辑 .env，填入生产 PUBLIC_ORIGIN、GOOGLE_CLIENT_ID、GOOGLE_CLIENT_SECRET、ADMIN_GOOGLE_EMAILS 与 TRUST_PROXY=1
+```
+
+编辑 `.env` 至少填写以下必填项（同机 Nginx 或宝塔反代建议取消注释 `GATEWAY_BIND_IP=127.0.0.1`）：
+
+```dotenv
+PUBLIC_ORIGIN=https://mcp.example.com
+GOOGLE_CLIENT_ID=你的_Web应用_Client_ID
+GOOGLE_CLIENT_SECRET=你的_Client_Secret
+ADMIN_GOOGLE_EMAILS=owner@example.com
+TRUST_PROXY=1
+GATEWAY_BIND_IP=127.0.0.1
 ```
 
    - **`ADMIN_GOOGLE_EMAILS`（强烈建议填写）**：指定允许初始化注册首个管理员的 Google 邮箱（多个用英文逗号分隔）。配置后，空库状态下其他 Google 账号登录将被 `403` 拦截，无法抢注成为管理员；若留空，则首个完成 Google 登录的人成为管理员。
@@ -87,14 +98,34 @@ docker compose up -d --wait
 docker compose logs --tail 50 gateway
 ```
 
-### 1.4 配置宿主机 Nginx 与 HTTPS
+### 1.4 配置宿主机 Nginx、宝塔面板或 1Panel 反代
 
-1. 将 [Nginx 站点示例](../deploy/nginx/remote-command.conf) 复制到宿主机 Nginx 已启用站点目录（如 `/etc/nginx/conf.d/remote-command.conf`），将 `server_name`、`ssl_certificate`、`ssl_certificate_key` 替换为你的生产域名与证书路径。
-2. 示例已包含以下关键配置：
+#### 方式 A：原生宿主机 Nginx
+
+1. 复制 [Nginx 站点示例](../deploy/nginx/remote-command.conf) 到宿主机 Nginx 站点目录（如 `/etc/nginx/conf.d/remote-command.conf`），替换 `server_name`、`ssl_certificate` 与 `ssl_certificate_key`。
+2. 示例中保留了三类关键参数，手动配置时同样需要确认：
    - `client_max_body_size 40m;`：与 Gateway 的 40 MiB 同步体积上限一致。
-   - `proxy_buffering off;`、`proxy_cache off;`、`proxy_read_timeout 65s;`：保障 MCP 流式响应与 25s `/device/sync` HTTP Long Polling 长连接稳定透传不超时。
+   - `proxy_buffering off;`、`proxy_cache off;`、`proxy_read_timeout 65s;`：避免缓冲 MCP 流式响应，并防止 25 秒 `/device/sync` 长轮询在 60 秒默认超时断开。
    - 完整保留 `Host`、`X-Forwarded-Proto`、`X-Forwarded-For`、`X-Real-IP` 请求头。
-3. **宝塔等面板用户必看**：若已有通用静态规则（如 `location ~ \.well-known`），会截获 OAuth 自动发现请求并返回 404，务必添加优先前缀规则将 `/.well-known/oauth-` 转发给 Gateway：
+3. 校验并重载 Nginx。
+
+```sh
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+#### 方式 B：宝塔面板（BT / aaPanel）
+
+1. **创建站点与 HTTPS**：在宝塔「网站」新建站填入 `mcp.example.com`（纯静态即可），并申请或配置好 SSL 证书。
+2. **添加反向代理**：在站点设置进入「反向代理 → 添加反向代理」，目标 URL 填 `http://127.0.0.1:8787`，保存后打开该反代规则的 **配置文件**，在 `location` 内补全或核对以下四项：
+
+```nginx
+client_max_body_size 40m;
+proxy_buffering off;
+proxy_cache off;
+proxy_read_timeout 65s;
+```
+
+3. **放行 `/.well-known/oauth-`**：宝塔默认站点配置通常含 `location ~ \.well-known` 静态规则，会把 OAuth 自动发现请求拦成 404。打开站点 **配置文件**，在该正则规则之前插入优先前缀匹配：
 
 ```nginx
 location ^~ /.well-known/acme-challenge/ { allow all; }
@@ -107,11 +138,23 @@ location ^~ /.well-known/oauth- {
 }
 ```
 
-4. 校验并重载 Nginx：
+#### 方式 C：1Panel 面板
 
-```sh
-sudo nginx -t && sudo systemctl reload nginx
-```
+1. **编排部署 Gateway**：在 1Panel「容器 → 编排」导入 `compose.yaml` 与 `.env` 创建编排，确认宿主机 `./data` 权限归属 UID/GID `1000:1000`。
+2. **创建反向代理网站**：在「网站 → 创建网站 → 反向代理」填写域名并启用 HTTPS：
+   - 若 1Panel 内置 OpenResty 容器可直接访问宿主机 `127.0.0.1`，反代上游填 `http://127.0.0.1:8787`；
+   - 若 OpenResty 与 Gateway 走 Docker 内网互通，在部署目录新建 `compose.override.yaml` 接入 `1panel-network` 网络（`.env` 留空 `GATEWAY_BIND_IP`），反代上游改填 `http://gateway:8787`：
+     ```yaml
+     services:
+       gateway:
+         ports: !reset []
+         networks:
+           - 1panel-network
+     networks:
+       1panel-network:
+         external: true
+     ```
+3. **核对反代源文**：打开「配置 → 反向代理 → 源文」，确认已设置 `client_max_body_size 40m;`、`proxy_buffering off;`、`proxy_cache off;`、`proxy_read_timeout 65s;`，并确认没有其它伪静态规则截获 `/.well-known/oauth-`。
 
 ### 1.5 首次初始化与生产验收
 
@@ -127,7 +170,7 @@ sudo nginx -t && sudo systemctl reload nginx
    - 确认 `https://mcp.example.com/.well-known/oauth-protected-resource/mcp` 返回的 `resource` 为 `https://mcp.example.com/mcp`。
 3. **完成首个管理员登录**：浏览器打开 `https://mcp.example.com/manage`，点击 **使用 Google 账号继续**，使用 `ADMIN_GOOGLE_EMAILS` 指定的 Google 账号完成注册与登录（未在白名单中的账号会被 `403` 拒绝）。
 4. **确认注册策略**：进入控制台 **成员与邀请**，按需设置新用户注册模式（默认 `invite_only` 仅凭管理员生成的邀请码注册，也可改为 `closed` 关闭或 `open` 开放）。
-5. **接入设备与 ChatGPT**：按 [README 快速开始](../README.md#第二步在目标电脑启动-agent) 在目标电脑安装同版本 Agent 并配对，然后在 ChatGPT 添加 `https://mcp.example.com/mcp`（OAuth 自动发现接入）。
+5. **接入设备与 ChatGPT**：按 [README 快速开始](../README.md#安装并配对-agent) 在目标电脑安装同版本 Agent 并配对，然后在 ChatGPT 添加 `https://mcp.example.com/mcp`（OAuth 自动发现接入）。
 
 ---
 
@@ -301,4 +344,4 @@ docker compose up -d --wait gateway
 | **管理员后台治理** | `role = admin` 账号登录 `/manage` 后可使用专属「管理后台」分组（全站概览、用户与套餐、邀请码与兑换码、全站设备与审计、系统策略），支持用户启停、强制踢下线、一键调整套餐/单用户配额、批量生成与作废邀请码/Pro 兑换码、跨租户紧急撤销设备以及在线调整注册策略、Free 默认配额与正文保留时长（所有 `/manage/api/admin/*` 接口对非管理员返回 `403`）。 |
 | **紧急撤销与诊断** | 控制台 `/manage` 可按用户撤销单台设备、全部设备或 OAuth 授权，管理员还可停用异常成员账号；离线设备卡片内置排查指引（含 `remote-command status` 与 `remote-command remote --report` 复制命令），客户端执行 `remote --report` 会输出 `[PASS]` / `[WARN]` / `[FAIL]` 终端自检摘要与修复建议，并同步导出脱敏诊断包。 |
 
-真实域名生产验收建议覆盖：外网 TLS 证书、真实 Google OIDC 管理员与邀请用户登录、真实 ChatGPT 账号接入、一次读操作、一次本机审批操作、一次后台任务查询及一次备份恢复演练。当前已验证环境与待测项见 [验收记录](verification.md)。
+真实域名生产验收应验证外网 TLS 证书与真实 Google OIDC 登录流程，并用真实 ChatGPT 账号分别完成读取、本机审批及后台任务查询，同时完成一次备份恢复演练。当前已验证环境与待测项见 [验收记录](verification.md)。
