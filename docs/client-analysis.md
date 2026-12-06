@@ -1,9 +1,9 @@
 > [!NOTE]
-> 本文档为 2026-11 对上游 `@wonderwhy-er/desktop-commander@0.3.3` 的**历史调研归档**；当前 `Remote.Command` 架构见 [系统架构与核心复用](architecture.md)。
+> 本文档为 2026-11 对上游 `@wonderwhy-er/desktop-commander@0.3.3` 的**历史调研归档**；当前 `Remote.Command` 架构与接口规范见 [系统架构与核心复用](architecture.md)。
 
 # Desktop Commander Remote 客户端分析
 
-当前稳定版和托管架构的核对移至 [官方架构核对](official-architecture.md)。其中的隔离探针验证了 MQTT 收件不触发任务执行，实际执行仍由私有 Broadcast 引导。
+> 当前稳定版和托管架构的核对已整理至 [官方架构核对](official-architecture.md)；本文档保留原始静态分析证据与代码行号定位，供架构溯源参考。
 
 审查日期为 2026-11-17。本报告以实际发布的设备客户端为主要对象。目标版本为 `@wonderwhy-er/desktop-commander@0.3.3`，npm registry 的 `gitHead` 为 `bce370e9395f5bc74eda34913e5ae1dee48df8f8`。发布包 SHA-256 为 `42390020cceb1cdfa537506fcd70f61eae10ab226c098403f1c5a77c350b07b3`。本次使用已解包副本 `/private/tmp/remote-command-audit-npm` 检查发货 JavaScript、声明文件和配置。上游 MIT 许可证允许复用这些模块，交付时需保留版权和许可文本。[上游项目](https://github.com/wonderwhy-er/DesktopCommanderMCP) · [npm 0.3.3](https://www.npmjs.com/package/@wonderwhy-er/desktop-commander/v/0.3.3)
 
@@ -114,9 +114,9 @@ MQTT 属于客户端发货传输实现。`mqtt/mqtt-enrollment.js:81` 生成或�
 | `get_recent_tool_calls` | 可过滤的本地调用历史，支持 maxResults、toolName、since |
 | `give_feedback_to_desktop_commander` | 打开人工反馈入口 |
 
-文件核心支持 Excel、PDF、DOCX 和图片，依赖关系来自 `dist/utils/files/factory.js`、`dist/tools/pdf` 及 `package.json`。PDF Markdown 渲染涉及浏览器运行时，相关二进制与依赖必须安装后实际测试。`dist/ui/resources.js:8` 提供 `ui://desktop-commander/file-preview` 和 config-editor 两个 `text/html;profile=mcp-app` 资源，工具 `_meta` 关联预览。客户端代理完整 result 的能力不等于已验证 ChatGPT 宿主能展示所有上游 UI。
+文件核心支持 Excel、PDF、DOCX 和图片，依赖关系来自 `dist/utils/files/factory.js`、`dist/tools/pdf` 及 `package.json`。PDF Markdown 渲染涉及浏览器运行时，相关二进制与依赖必须安装后实际测试。`dist/ui/resources.js:8` 提供 `ui://desktop-commander/file-preview` 和 config-editor 两个 `text/html;profile=mcp-app` 资源，工具 `_meta` 关联预览。客户端代理完整 result 的能力不等于已验证 ChatGPT 客户端能展示所有上游 UI。
 
-C4 中官方 Remote 当前公开工具清单另含 `list_devices`、`who_am_i`、`get_tool_result`、`list_remote_tool_calls`、`review_device_call` 和 `shutdown`，同时未公开核心 feedback 工具，总数为 30。`get_tool_result` 与 `list_remote_tool_calls` 用于超过同步等待窗口的远端调用。`review_device_call` 的元数据描述了由宿主阻止的调用审阅面板和 Run/Cancel 操作。宿主侧面板具体实现和可复用 API 仍需另行验证。
+C4 中官方 Remote 当前公开工具清单另含 `list_devices`、`who_am_i`、`get_tool_result`、`list_remote_tool_calls`、`review_device_call` 和 `shutdown`，同时未公开核心 feedback 工具，总数为 30。`get_tool_result` 与 `list_remote_tool_calls` 用于超过同步等待窗口的远端调用。`review_device_call` 的元数据描述了由客户端拦截的调用审阅面板和 Run/Cancel 操作。客户端侧面板具体实现和可复用 API 仍需另行验证。
 
 ## 日志、诊断、开关和关闭
 
@@ -134,7 +134,7 @@ C4 中官方 Remote 当前公开工具清单另含 `list_devices`、`who_am_i`�
 
 2026-11-18 使用 SHA-256 相符的 0.3.3 npm 发布包运行了两组探针。实际 `DeviceAuthenticator` 在注入的响应下验证了配对 PKCE、等待、限速、临时错误和终止拒绝。实际 `DesktopCommanderIntegration` 通过自己的本地路径解析启动了一个真实的 stdio MCP 测试进程。它在工具发现后才就绪，原样转发了参数、`_meta` 和富媒体结果。工具处理过程中子进程退出时调用失败，并发的下一组调用共享一次重启。主动关闭以后再调用会被拒绝。[认证探针](client-probe-results.json) · [桥接探针](client-bridge-probe-results.json)
 
-探针使用隔离的本机进程和测试数据。它替换了认证网络响应、遥测和全局安装回退，覆盖的是客户端执行逻辑。生产 Supabase、MQTT、账号计费与官方宿主审阅界面属于独立的证据范围。复现命令分别为 `node scripts/probe-official-client.mjs <解包目录>` 与 `node scripts/probe-official-bridge.mjs <解包目录>`。
+探针使用隔离的本机进程和测试数据。它替换了认证网络响应、遥测和全局安装回退，覆盖的是客户端执行逻辑。生产 Supabase、MQTT、账号计费与官方客户端审阅界面属于独立的证据范围。复现命令分别为 `node scripts/probe-official-client.mjs <解包目录>` 与 `node scripts/probe-official-bridge.mjs <解包目录>`。
 
 ## 验收与未决项
 
@@ -149,4 +149,4 @@ C4 中官方 Remote 当前公开工具清单另含 `list_devices`、`who_am_i`�
 7. 对 Word、Excel、PDF 和图片分别建立真实 fixture。PDF 页面修改和 Markdown 渲染分别执行，明确记录浏览器或图像二进制缺失。
 8. 在 Windows、macOS、Linux 检查独立启动、路径、信号、诊断和注销。每项以对应 OS 上的结果记录完成状态。
 
-官方 Remote 服务端的全部行为、当前所有 rollout、账号和付费套餐逻辑、托管服务性能与宿主审阅面板实现仍缺乏完整可执行证据。完整复刻验收应按上述客户端入口、工具、数据格式、连接生命周期和逐平台运行结果分别记录进度。
+官方 Remote 服务端的全部行为、当前所有 rollout、账号和付费套餐逻辑、托管服务性能与客户端审阅面板实现仍缺乏完整可执行证据。完整复刻验收应按上述客户端入口、工具、数据格式、连接生命周期和逐平台运行结果分别记录进度。
