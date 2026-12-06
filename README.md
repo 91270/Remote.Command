@@ -36,57 +36,85 @@ flowchart LR
 
 ## 快速开始
 
-开始部署之前先确认四项条件（只在本地联调、不部署公网服务器，直接看 [开发环境指南](docs/development.md) · [English](docs/development.en.md)）。
+开始前先按服务器环境挑一种部署方式。前三种方式直接拉取 GHCR 镜像，只需单个 `compose.yaml`（2.6 KB），不需要下载源码；只有离线环境或本地构建镜像时才使用 `deploy.tar.gz`。下方四种方式各自给出完整步骤，选定一种按顺序执行即可。
 
-- 一台装有 Docker Compose 和 Nginx（或宝塔面板 / 1Panel）的 Linux 服务器
-- 解析到该服务器的独立域名（下文用 `mcp.example.com` 示例）及对应 HTTPS 证书
-- 一个 Google 账号，并在 [Google Cloud Console](https://console.cloud.google.com/auth) 建好 **Web 应用** OAuth 客户端，将回调地址填为 `https://mcp.example.com/auth/google/callback`（具体步骤见 [生产部署与运维指南](docs/production.md#1-首次部署) · [English](docs/production.en.md#1-initial-deployment)）
-- 确认服务器防火墙放行 `80` / `443` 端口，并拦截外网直接访问 `8787` 端口
+| 部署方式 | 所需文件 | 适用场景 |
+| --- | --- | --- |
+| [Docker Compose + 原生 Nginx](#docker-compose--原生-nginx)（推荐） | 单个 `compose.yaml` + Nginx 站点配置 | 在 Linux 宿主机直接用命令行管理 Docker 与 Nginx |
+| [宝塔面板（BT / aaPanel）](#宝塔面板bt--aapanel) | 单个 `compose.yaml`（可直接在面板粘贴） | 服务器装有宝塔面板 |
+| [1Panel](#1panel) | 单个 `compose.yaml`（可直接在面板粘贴） | 服务器装有 1Panel 面板 |
+| [离线部署与源码自建](#离线部署与源码自建) | `deploy.tar.gz` 与离线镜像包 | 服务器无外网，或需要本地构建镜像与运行离线脚本 |
+| [本地开发联调](docs/development.md)（[English](docs/development.en.md)） | 仓库源码 | 本机无公网服务器，搭配 Cloudflare Tunnel 联调 |
+
+部署 Gateway 之前先确认三项条件。
+
+- 一台装有 Docker Compose 和对应 Web 服务（原生 Nginx、宝塔面板或 1Panel）的 Linux 服务器，域名 `mcp.example.com` 已解析到该机并配好 HTTPS 证书
+- 一个 Google 账号，并在 [Google Cloud Console](https://console.cloud.google.com/auth) 建好 **Web 应用** OAuth 客户端，把回调地址填为 `https://mcp.example.com/auth/google/callback`（创建步骤见 [生产部署与运维指南](docs/production.md#1-首次部署) · [English](docs/production.en.md#1-initial-deployment)）
+- 服务器防火墙放行 `80` 与 `443` 端口，并拦截外网直接访问 `8787` 端口
 
 ### 部署 Gateway
 
-#### 1. 下载并解压部署包
+#### Docker Compose + 原生 Nginx
+
+1. 创建部署目录并下载单个 `compose.yaml`（容器以 UID/GID `1000:1000` 运行，`./data` 须提前设好权限）。
 
 ```sh
 mkdir -p remote-command && cd remote-command
-curl -fL https://github.com/91270/Remote.Command/releases/download/v0.7.0/remote-command-0.7.0-deploy.tar.gz -o deploy.tar.gz
-tar -xzf deploy.tar.gz --strip-components=1
-```
-
-#### 2. 配置 `.env` 并创建数据目录
-
-复制环境变量模板并创建归属容器用户（UID/GID `1000:1000`）的持久化目录：
-
-```sh
-cp deploy/production.env.example .env && chmod 600 .env
+curl -fL https://github.com/91270/Remote.Command/releases/download/v0.7.0/remote-command-0.7.0-compose.yaml -o compose.yaml
 sudo install -d -m 0700 -o 1000 -g 1000 ./data
 ```
 
-编辑 `.env`，填入下面几项必填配置（同机 Nginx 反代建议同时启用 `GATEWAY_BIND_IP=127.0.0.1` 收紧监听）：
+2. 新建受保护的 `.env` 文件并填入必填配置（完整可选变量说明见 [production.env.example](deploy/production.env.example)）。
 
-```dotenv
+```sh
+cat <<'EOF' > .env && chmod 600 .env
 PUBLIC_ORIGIN=https://mcp.example.com
 GOOGLE_CLIENT_ID=你的_Web应用_Client_ID
 GOOGLE_CLIENT_SECRET=你的_Client_Secret
 ADMIN_GOOGLE_EMAILS=owner@example.com
 TRUST_PROXY=1
 GATEWAY_BIND_IP=127.0.0.1
+EOF
 ```
 
-#### 3. 启动容器并配置 HTTPS 反代
+3. 启动 Gateway 容器并下载宿主机 Nginx 配置模板。
 
 ```sh
 docker compose up -d --wait
+sudo curl -fL https://raw.githubusercontent.com/91270/Remote.Command/v0.7.0/deploy/nginx/remote-command.conf -o /etc/nginx/conf.d/remote-command.conf
 ```
 
-宿主机直接跑 Nginx 时，复制 [remote-command.conf](deploy/nginx/remote-command.conf) 到 Nginx 站点目录（如 `/etc/nginx/conf.d/remote-command.conf`），替换里面的域名和证书路径，执行 `sudo nginx -t && sudo systemctl reload nginx`。使用宝塔面板或 1Panel 时按下方对应说明设置即可。
+把 `/etc/nginx/conf.d/remote-command.conf` 中的 `mcp.example.com` 与证书路径替换为你自己的域名和证书，然后执行 `sudo nginx -t && sudo systemctl reload nginx`。
 
-<details>
-<summary>宝塔面板（BT / aaPanel）反代设置</summary>
+4. 运行 `curl -fsS https://mcp.example.com/readyz` 确认返回 `200`，再打开 `https://mcp.example.com/manage` 用 `ADMIN_GOOGLE_EMAILS` 中的管理员 Google 账号完成首次登录。
 
-1. **Docker 模块直接编排**：在刚才的 `remote-command` 目录执行 `docker compose up -d --wait`（或把 `compose.yaml` 和 `.env` 导入宝塔 Docker 编排）。同机使用宝塔 Nginx，`.env` 保持 `GATEWAY_BIND_IP=127.0.0.1`。
-2. **添加站点与 HTTPS**：在「网站」新建站点填入 `mcp.example.com`（纯静态/反代即可，无需 PHP），申请并开启 SSL。
-3. **设置反向代理**：在站点「反向代理 → 添加反向代理」，目标 URL 填 `http://127.0.0.1:8787`，保存后打开该反代的配置文件，确认包含以下四项（避免 40 MiB 同步请求报错或长轮询被 60 秒截断）：
+#### 宝塔面板（BT / aaPanel）
+
+1. 在服务器创建部署目录并准备好持久化目录权限和 `.env` 文件（同机使用宝塔 Nginx，保留 `GATEWAY_BIND_IP=127.0.0.1`）。
+
+```sh
+mkdir -p /www/wwwroot/remote-command && cd /www/wwwroot/remote-command
+sudo install -d -m 0700 -o 1000 -g 1000 ./data
+cat <<'EOF' > .env && chmod 600 .env
+PUBLIC_ORIGIN=https://mcp.example.com
+GOOGLE_CLIENT_ID=你的_Web应用_Client_ID
+GOOGLE_CLIENT_SECRET=你的_Client_Secret
+ADMIN_GOOGLE_EMAILS=owner@example.com
+TRUST_PROXY=1
+GATEWAY_BIND_IP=127.0.0.1
+EOF
+```
+
+2. 下载单个 `compose.yaml` 并启动 Gateway 容器（也可以在宝塔「Docker → 编排」直接粘贴 [compose.yaml](compose.yaml) 内容并加载该目录的 `.env`，不需下载源码）。
+
+```sh
+curl -fL https://github.com/91270/Remote.Command/releases/download/v0.7.0/remote-command-0.7.0-compose.yaml -o compose.yaml
+docker compose up -d --wait
+```
+
+3. 在宝塔「网站」新建纯静态站点填入 `mcp.example.com`（不需 PHP），申请并开启 SSL 证书。
+
+4. 打开该站点的「反向代理 → 添加反向代理」，目标 URL 填 `http://127.0.0.1:8787`。保存后点开该反代规则的 **配置文件**，在 `location` 内补全以下四项参数（防止 40 MiB 同步请求报错或长轮询被 60 秒截断）。
 
 ```nginx
 client_max_body_size 40m;
@@ -95,7 +123,7 @@ proxy_cache off;
 proxy_read_timeout 65s;
 ```
 
-4. **放行 OAuth 自动发现路径**：宝塔默认站点配置常带有 `location ~ \.well-known` 静态规则，会把 ChatGPT 的 OAuth 发现请求截成 404。打开站点 **配置文件**，在该规则之前加入优先前缀转发：
+5. 宝塔默认站点配置通常自带 `location ~ \.well-known` 静态规则，会把 OAuth 自动发现请求拦截成 404。打开站点 **配置文件**，在该正则规则之前插入优先前缀匹配块。
 
 ```nginx
 location ^~ /.well-known/acme-challenge/ { allow all; }
@@ -108,15 +136,27 @@ location ^~ /.well-known/oauth- {
 }
 ```
 
-</details>
+6. 访问 `https://mcp.example.com/readyz` 确认返回 `200`，再打开 `https://mcp.example.com/manage` 用 `ADMIN_GOOGLE_EMAILS` 中的管理员 Google 账号登录初始化。
 
-<details>
-<summary>1Panel 反代与编排设置</summary>
+#### 1Panel
 
-1. **导入编排与数据目录**：进入「容器 → 编排」创建编排，使用解压目录中的 [compose.yaml](compose.yaml) 与 `.env` 内容启动，宿主机 `./data` 需保持 `1000:1000` 权限。
-2. **配置反代地址**：在「网站 → 创建网站 → 反向代理」填写域名并开启 HTTPS：
-   - OpenResty 与宿主机互通时，代理地址填 `http://127.0.0.1:8787`。
-   - OpenResty 无法访问宿主机 `127.0.0.1` 时，在部署目录新建 `compose.override.yaml` 让 Gateway 接入 `1panel-network` 网络，同时代理地址改填 `http://gateway:8787`（`.env` 中的 `GATEWAY_BIND_IP` 留空即可）：
+1. 在宿主机准备部署目录并设置归属 UID/GID `1000:1000` 的数据目录与 `.env` 文件（不需下载源码）。
+
+```sh
+mkdir -p /opt/remote-command && cd /opt/remote-command
+sudo install -d -m 0700 -o 1000 -g 1000 ./data
+curl -fL https://github.com/91270/Remote.Command/releases/download/v0.7.0/remote-command-0.7.0-compose.yaml -o compose.yaml
+cat <<'EOF' > .env && chmod 600 .env
+PUBLIC_ORIGIN=https://mcp.example.com
+GOOGLE_CLIENT_ID=你的_Web应用_Client_ID
+GOOGLE_CLIENT_SECRET=你的_Client_Secret
+ADMIN_GOOGLE_EMAILS=owner@example.com
+TRUST_PROXY=1
+GATEWAY_BIND_IP=127.0.0.1
+EOF
+```
+
+2. 进入 1Panel「容器 → 编排 → 创建编排」，选用上面目录的 `compose.yaml` 与 `.env` 启动容器（也可直接在 1Panel 面板表单粘贴 [compose.yaml](compose.yaml) 内容并填入相同的环境变量）。如果后续第 3 步让 OpenResty 与 Gateway 走 Docker 内网通信，把 `.env` 中的 `GATEWAY_BIND_IP` 删掉并同目录追加下面这份 `compose.override.yaml`。
 
 ```yaml
 services:
@@ -129,7 +169,11 @@ networks:
     external: true
 ```
 
-3. **确认反代配置**：进入站点「配置 → 反向代理 → 源文」，确认以下四项存在（缺哪项补在 `location /` 内），并确认没有静态规则拦截 `/.well-known/oauth-`：
+3. 进入 1Panel「网站 → 创建网站 → 反向代理」，填入 `mcp.example.com` 并启用 HTTPS：
+   - OpenResty 可访问宿主机 `127.0.0.1` 时，代理地址填 `http://127.0.0.1:8787`。
+   - 上一步接入了 `1panel-network` 网络时，代理地址填 `http://gateway:8787`。
+
+4. 打开该站点的「配置 → 反向代理 → 源文」，确认 `location /` 内包含下面四项配置（缺哪项补在里面），并确认没有静态规则拦截 `/.well-known/oauth-`。
 
 ```nginx
 client_max_body_size 40m;
@@ -138,11 +182,58 @@ proxy_cache off;
 proxy_read_timeout 65s;
 ```
 
-</details>
+5. 访问 `https://mcp.example.com/readyz` 确认返回 `200`，再打开 `https://mcp.example.com/manage` 用 `ADMIN_GOOGLE_EMAILS` 中的管理员 Google 账号登录初始化。
 
-#### 4. 验证上线并初始化管理员
+#### 离线部署与源码自建
 
-宿主机或本机可访问 `curl -fsS https://mcp.example.com/readyz` 确认返回 `200`（如果服务器装有 Node.js 24+，也可在部署目录执行 `node scripts/verify-deploy.mjs` 一键核查配置、端口和回调）。之后打开浏览器访问 `https://mcp.example.com/manage`，用 `ADMIN_GOOGLE_EMAILS` 中指定的管理员 Google 账号完成首次登录。
+服务器无法连接 GHCR 或 GitHub 时，先在有网络的电脑从 [GitHub Releases](https://github.com/91270/Remote.Command/releases/tag/v0.7.0) 下载 `remote-command-0.7.0-deploy.tar.gz`；使用离线镜像而非本机编译时，顺带下载 `remote-command-0.7.0-gateway-linux-amd64.tar.gz` 并传到服务器。
+
+1. 在服务器解压完整部署包并准备权限为 `1000:1000` 的 `./data` 目录。
+
+```sh
+mkdir -p remote-command && cd remote-command
+tar -xzf /path/to/remote-command-0.7.0-deploy.tar.gz --strip-components=1
+sudo install -d -m 0700 -o 1000 -g 1000 ./data
+```
+
+2. 从包内模板生成 `.env` 并写入必填环境变量。
+
+```sh
+cp deploy/production.env.example .env && chmod 600 .env
+```
+
+编辑 `.env` 确认至少填好以下六项：
+
+```dotenv
+PUBLIC_ORIGIN=https://mcp.example.com
+GOOGLE_CLIENT_ID=你的_Web应用_Client_ID
+GOOGLE_CLIENT_SECRET=你的_Client_Secret
+ADMIN_GOOGLE_EMAILS=owner@example.com
+TRUST_PROXY=1
+GATEWAY_BIND_IP=127.0.0.1
+```
+
+3. 导入离线镜像（或直接从当前源码目录构建镜像）并用 `--pull never` 启动容器。
+
+```sh
+# 选项 A：导入已下载的离线 Gateway 镜像
+docker image load -i /path/to/remote-command-0.7.0-gateway-linux-amd64.tar.gz
+
+# 选项 B：无离线镜像包时从当前源码构建（tag 保持与 compose.yaml 一致）
+# docker build -t ghcr.io/91270/remote.command:0.7.0 .
+
+docker compose up -d --pull never --wait
+```
+
+4. 把包内自带的 Nginx 配置复制到系统目录，替换域名和证书路径后重载服务。
+
+```sh
+sudo cp deploy/nginx/remote-command.conf /etc/nginx/conf.d/remote-command.conf
+# 编辑 /etc/nginx/conf.d/remote-command.conf 修改 server_name 与证书路径
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+5. 检查服务可用性。装有 Node.js 24+ 时可以直接跑包内自检脚本 `node scripts/verify-deploy.mjs --require-loopback`，没有 Node.js 可运行 `curl -fsS https://mcp.example.com/readyz` 确认返回 `200`。随后打开 `https://mcp.example.com/manage` 用管理员 Google 账号登录初始化。
 
 ---
 
