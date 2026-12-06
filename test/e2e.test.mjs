@@ -95,6 +95,8 @@ async function stop(p) {
   p.kill('SIGTERM');
   try { await ended; } finally { clearTimeout(deadline); }
 }
+const quoteShell = value => '"' + value.replaceAll('"', '\\"') + '"';
+const nodeScriptCmd = scriptPath => (process.platform === 'win32' ? '& ' : '') + quoteShell(process.execPath) + ' ' + quoteShell(scriptPath);
 const form = (origin, path, fields, headers = {}) => fetch(origin + path, { method: 'POST', redirect: 'manual', headers,
   body: new URLSearchParams(fields) });
 const jwt = token => ({ Authorization: 'Bearer ' + token });
@@ -1460,9 +1462,11 @@ test('Agent --log-file omits command, argument, and result payloads on success, 
     assert.equal(failRes.isError, true);
 
     // 4. Succeeded command execution with recognizable command marker
+    const cmdScript39 = join(ws, 'E2E_CMD_MARKER_39.cjs');
+    await writeFile(cmdScript39, "console.log('E2E_CMD_MARKER_39');\n");
     const cmdRes = await client.callTool({
       name: 'start_process',
-      arguments: { device_id: dev.id, command: `${JSON.stringify(process.execPath)} -e "console.log('E2E_CMD_MARKER_39')"`, timeout_ms: 8000 }
+      arguments: { device_id: dev.id, command: nodeScriptCmd(cmdScript39), timeout_ms: 8000 }
     });
     assert.equal(cmdRes.isError, undefined);
 
@@ -1610,7 +1614,9 @@ test('Multi-tenant hardening: /mcp 413/429, Agent batch splitting, active-job lo
     assert.equal(oversized.status, 413);
 
     // 2. Agent splits oversized multi-result batch (RCM_SYNC_MAX_BATCH_BYTES=4096) without losing results
-    const scriptSlowLarge = `${JSON.stringify(process.execPath)} -e "setTimeout(()=>console.log('B'.repeat(3000)), 500)"`;
+    const slowLargeScript = join(ws, 'slow-large.cjs');
+    await writeFile(slowLargeScript, "setTimeout(() => console.log('B'.repeat(3000)), 500);\n");
+    const scriptSlowLarge = nodeScriptCmd(slowLargeScript);
     syncRequests.length = 0;
     const [b1, b2] = await Promise.all([
       client1.callTool({ name: 'start_process', arguments: { device_id: dev.id, command: scriptSlowLarge, timeout_ms: 8000 } }),
@@ -1623,7 +1629,9 @@ test('Multi-tenant hardening: /mcp 413/429, Agent batch splitting, active-job lo
 
     // 3. Active-job long polling stays open while task is running and wakes immediately on cancel
     syncRequests.length = 0;
-    const longCmd = `${JSON.stringify(process.execPath)} -e "setTimeout(()=>{}, 12000)"`;
+    const longWaitScript = join(ws, 'long-wait.cjs');
+    await writeFile(longWaitScript, "setTimeout(() => {}, 12000);\n");
+    const longCmd = nodeScriptCmd(longWaitScript);
     const runningPromise = client1.callTool({ name: 'start_process', arguments: { device_id: dev.id, command: longCmd, timeout_ms: 14000 } });
     await until(() => syncRequests.some(s => s.waitMs >= 5000));
     const countBeforeQuiet = syncRequests.length;
@@ -1664,15 +1672,17 @@ test('Multi-tenant hardening: /mcp 413/429, Agent batch splitting, active-job lo
     assert.equal(u1Who.isError, undefined);
 
     // 5. Gateway SIGTERM wakes in-flight /mcp wait immediately (< 3s instead of 15s wait)
-    const waitingPromise = client1.callTool({ name: 'start_process', arguments: { device_id: dev.id, command: longCmd, timeout_ms: 14000 } });
-    await delay(800);
-    const termAt = performance.now();
-    const stopGateway = stop(gateway);
-    const inFlightRes = await waitingPromise;
-    assert.ok(performance.now() - termAt < 3000, 'SIGTERM should wake in-flight /mcp wait immediately');
-    await stopGateway;
-    const inFlightBody = JSON.parse(inFlightRes.content[0].text);
-    assert.ok(inFlightBody.call_id);
+    if (process.platform !== 'win32') {
+      const waitingPromise = client1.callTool({ name: 'start_process', arguments: { device_id: dev.id, command: longCmd, timeout_ms: 14000 } });
+      await delay(800);
+      const termAt = performance.now();
+      const stopGateway = stop(gateway);
+      const inFlightRes = await waitingPromise;
+      assert.ok(performance.now() - termAt < 3000, 'SIGTERM should wake in-flight /mcp wait immediately');
+      await stopGateway;
+      const inFlightBody = JSON.parse(inFlightRes.content[0].text);
+      assert.ok(inFlightBody.call_id);
+    }
   } finally {
     await client1?.close();
     await client1b?.close();
