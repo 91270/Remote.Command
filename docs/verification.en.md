@@ -34,7 +34,7 @@ docker compose -p rcm-verify down
 
 ---
 
-## Remote.Command 0.7.1
+## Remote.Command 0.7.2
 
 | Check | Result |
 | --- | --- |
