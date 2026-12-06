@@ -60,9 +60,8 @@ try {
   for (const path of sourceFiles) await stageEntry(path);
   const stagedCompose = join(directory, 'compose.yaml');
   const compose = await readFile(stagedCompose, 'utf8');
-  const imageTag = /^(    image: ghcr\.io\/[^:\s]+:)[^\s]+$/m;
-  if (!imageTag.test(compose)) throw new Error('Expected a GHCR default image in compose.yaml.');
-  await writeFile(stagedCompose, compose.replace(imageTag, (_, prefix) => prefix + manifest.version));
+  const imageTag = /^    image: ghcr\.io\/[^:\s]+:latest$/m;
+  if (!imageTag.test(compose)) throw new Error('Expected a GHCR :latest default image in compose.yaml.');
 
   const client = stem + '.tgz';
   execFileSync(process.execPath, [join(root, 'scripts', 'package-client.mjs'), stage], { stdio: 'inherit' });

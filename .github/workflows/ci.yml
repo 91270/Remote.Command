@@ -451,6 +451,7 @@ jobs:
           stem="remote-command-$version"
           repository=$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
           image="ghcr.io/$repository:$version"
+          latest_image="ghcr.io/$repository:latest"
           cd releases
           sha256sum -c "$stem-SHA256SUMS"
           files=("$stem.tgz" "$stem-compose.yaml" "$stem-deploy.tar.gz" "$stem-gateway-linux-amd64.tar.gz" "$stem-SHA256SUMS")
@@ -467,4 +468,8 @@ jobs:
           docker image load -i "$stem-gateway-linux-amd64.tar.gz"
           docker tag "remote-command:$version" "$image"
           docker push "$image"
+          if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            docker tag "remote-command:$version" "$latest_image"
+            docker push "$latest_image"
+          fi
           gh release edit "$tag" --draft=false --repo "$GITHUB_REPOSITORY"

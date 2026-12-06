@@ -2,7 +2,7 @@ name: remote-command
 
 services:
   gateway:
-    image: ghcr.io/91270/remote.command:0.7.1
+    image: ghcr.io/91270/remote.command:latest
     init: true
     restart: unless-stopped
     stop_grace_period: 25s

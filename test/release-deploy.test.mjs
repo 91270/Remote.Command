@@ -170,6 +170,7 @@ test('release bundle includes env template, bilingual production guides, verify 
     assert.equal(verifyEn.startsWith('[中文](verification.md) · [English](verification.en.md)\n'), true);
 
     assert.doesNotMatch(compose, /remote\.mcp\.592\.la/);
+    assert.match(compose, /^    image: ghcr\.io\/91270\/remote\.command:latest$/m);
     assert.match(compose, /ADMIN_GOOGLE_EMAILS:\s*\$\{ADMIN_GOOGLE_EMAILS:-\}/);
     assert.match(compose, /source:\s*\$\{GATEWAY_DATA_DIR:-\.\/data\}/);
     assert.match(compose, /"\$\{GATEWAY_BIND_IP:-0\.0\.0\.0\}:\$\{GATEWAY_PORT:-8787\}:8787"/);
@@ -212,6 +213,7 @@ test('release bundle includes env template, bilingual production guides, verify 
       });
       const defaultJson = JSON.parse(defaultRendered);
       const gw = defaultJson.services.gateway;
+      assert.equal(gw.image, 'ghcr.io/91270/remote.command:latest');
       assert.equal(gw.environment.PUBLIC_ORIGIN, 'https://mcp.example.com');
       assert.equal(gw.environment.ADMIN_GOOGLE_EMAILS, 'boss@example.com');
       assert.equal(gw.environment.RCM_MONTHLY_SOFT_QUOTA, '5000');
@@ -553,4 +555,12 @@ test('verifyReleaseBundle extracts packaged .tgz, pairs packaged Agent over TLS,
     await mockOidc.close();
     await rm(temp, { recursive: true, force: true });
   }
+});
+
+test('CI publish workflow pushes :latest alongside stable version tag', async () => {
+  const workflow = await readFile(join(root, '.github/workflows/ci.yml'), 'utf8');
+  assert.match(workflow, /latest_image="ghcr\.io\/\$repository:latest"/);
+  assert.match(workflow, /\[\[ "\$version" =~ \^\[0-9\]\+\\\.\[0-9\]\+\\\.\[0-9\]\+\$ \]\]/);
+  assert.match(workflow, /docker tag "remote-command:\$version" "\$latest_image"/);
+  assert.match(workflow, /docker push "\$latest_image"/);
 });

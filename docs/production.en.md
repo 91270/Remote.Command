@@ -248,7 +248,7 @@ docker compose up -d --pull never --wait
 ## 3. Upgrades & Rollbacks
 
 1. **Back up first**: Take and verify an online SQLite backup (Section 6), and keep the previous image tag, `compose.yaml`, `.env`, and key files.
-2. **Update image**: Bump `image:` in `compose.yaml` while preserving the same `./data` mount and `.env`, then run:
+2. **Update image**: The default `compose.yaml` tracks `:latest` for the latest stable release; preserve the same `./data` mount and `.env`, then run (or set `image:` in `compose.yaml` to a specific version tag such as `:0.7.1` to pin or roll back):
 
 ```sh
 docker compose pull && docker compose up -d --wait
@@ -269,7 +269,7 @@ cd releases
 shasum -a 256 -c remote-command-<version>-SHA256SUMS
 ```
 
-You can also trigger the **CI & Release** GitHub Actions workflow manually with release publishing enabled to push the Gateway image to GHCR and upload Compose files, Agent packages, offline images, and SHA-256 checksums.
+You can also trigger the **CI & Release** GitHub Actions workflow manually with release publishing enabled to push the Gateway image to GHCR (stable `X.Y.Z` releases push both `:<version>` and `:latest`, while pre-releases push only `:<version>`) and upload Compose files, Agent packages, offline images, and SHA-256 checksums.
 
 ---
 

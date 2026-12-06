@@ -249,7 +249,7 @@ docker compose up -d --pull never --wait
 ## 3. 升级与回退
 
 1. **备份先行**：升级前执行在线备份并校验备份文件（见第 6 节），同时保留现用镜像标签、Compose 配置、`.env` 和密钥文件。
-2. **更新镜像**：更新 `compose.yaml` 中的 `image` 版本号，保持同一个宿主机 `./data` 目录与 `.env`，执行：
+2. **更新镜像**：默认 `compose.yaml` 已使用 `:latest` 跟踪最新稳定版；保持同一个宿主机 `./data` 目录与 `.env`，直接执行拉取并重建即可（如需锁定或回退到指定版本，可将 `compose.yaml` 中的 `image:` 改为具体版本号如 `:0.7.1`）：
 
 ```sh
 docker compose pull && docker compose up -d --wait
@@ -270,7 +270,7 @@ cd releases
 shasum -a 256 -c remote-command-<version>-SHA256SUMS
 ```
 
-也可在 GitHub Actions 中手动触发 **CI & Release** 工作流并勾选发布选项。测试全部通过后，工作流将 Gateway 镜像推送至 GHCR，并在 GitHub Release 上传独立 Compose 文件、Agent 安装包、部署包、离线镜像与 SHA-256 清单。
+也可在 GitHub Actions 中手动触发 **CI & Release** 工作流并勾选发布选项。测试全部通过后，工作流将 Gateway 镜像推送至 GHCR（纯三段式稳定版 `X.Y.Z` 会同时推送 `:<version>` 与 `:latest` 标签，预发布版仅推送 `:<version>`），并在 GitHub Release 上传独立 Compose 文件、Agent 安装包、部署包、离线镜像与 SHA-256 清单。
 
 ---
 

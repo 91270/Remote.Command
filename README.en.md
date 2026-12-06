@@ -218,7 +218,7 @@ GATEWAY_BIND_IP=127.0.0.1
 docker image load -i /path/to/remote-command-0.7.1-gateway-linux-amd64.tar.gz
 
 # Option B: build locally from the extracted source
-# docker build -t ghcr.io/91270/remote.command:0.7.1 .
+# docker build -t ghcr.io/91270/remote.command:latest .
 
 docker compose up -d --pull never --wait
 ```
