@@ -44,6 +44,12 @@ docker compose -p rcm-verify down
 
 GitHub Actions 的 `compose` 作业覆盖非 root 运行、密钥首次初始化、容器重建后的持久化，以及 Nginx HTTPS、OAuth 资源发现和同步请求体检查。
 
+### GitHub Actions 如何选择测试
+
+- 推送到 `dev` 时，如果同一提交已有对应的发版 PR 检查，快速回归由 PR 运行完成。没有匹配的检查或 GitHub API 查询失败时，推送仍运行快速回归。
+- 发往 `dev` 的 PR 按文件变更运行安装和部署验证。`deploy/` 下任意文件的变更都会触发 Compose 验证。发往 `main` 的 PR 在 Linux 上跑完整 E2E，在 macOS 和 Windows 上验证安装、升级、服务、配对、原生工具、审批和工作区路径。macOS 还验证 HTTPS 和终端确认。
+- 手动运行 **CI & Release** 可在三个平台上跑完整 E2E。合入 `main` 自动发版或手动勾选补发时的验证复用选项，均需确认实际检出的源码树一致，且 Linux、macOS、Windows 和 Compose 检查已通过。无法确认时重新测试。
+
 Windows、生产域名和 ChatGPT 账号的验收步骤见[部署与启动说明](../README.md)。官方生产账户、计费、遥测及宿主审核流程与独立客户端的范围对照见[架构说明](architecture.md)。
 
 ## npm 客户端 0.2.1

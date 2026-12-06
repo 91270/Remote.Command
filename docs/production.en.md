@@ -276,7 +276,7 @@ cd releases
 shasum -a 256 -c remote-command-<version>-SHA256SUMS
 ```
 
-Merging a new version to `main` automatically runs full verification and—when `refs/tags/v<version>` does not yet exist—pushes the Gateway image to GHCR (stable `X.Y.Z` releases push both `:<version>` and `:latest`, while pre-releases push only `:<version>`) and publishes the GitHub Release with Compose files, Agent packages, offline images, and SHA-256 checksums. Manual **CI & Release** `workflow_dispatch` runs remain available for dry-run packaging or retries.
+When a new version is merged into `main` and `refs/tags/v<version>` does not exist, **CI & Release** packages and publishes it. The workflow checks whether successful PR runs covered the merged source tree and reruns tests and deployment verification when it cannot confirm a match. It pushes the Gateway image to GHCR (stable `X.Y.Z` releases push both `:<version>` and `:latest`, while pre-releases push only `:<version>`) and publishes the GitHub Release with Compose files, Agent packages, offline images, and SHA-256 checksums. Run **CI & Release** manually for dry-run packaging or release retries.
 
 ---
 

@@ -277,7 +277,7 @@ cd releases
 shasum -a 256 -c remote-command-<version>-SHA256SUMS
 ```
 
-将新版本合入 `main` 分支后，**CI & Release** 工作流在全部测试与部署全链路校验通过后会自动打包发布（当 `refs/tags/v<version>` 尚不存在时）：将 Gateway 镜像推送至 GHCR（纯三段式稳定版 `X.Y.Z` 会同时推送 `:<version>` 与 `:latest` 标签，预发布版仅推送 `:<version>`），并在 GitHub Release 上传独立 Compose 文件、Agent 安装包、部署包、离线镜像与 SHA-256 清单；也可手动触发 **CI & Release** 进行试运行打包或补发。
+将新版本合入 `main` 后，如果 `refs/tags/v<version>` 尚不存在，**CI & Release** 会打包发布。工作流会核对已通过的 PR 验证是否覆盖实际合入的源码树，无法确认时重新执行测试和部署验证。发布会将 Gateway 镜像推送至 GHCR（稳定版 `X.Y.Z` 同时推送 `:<version>` 和 `:latest`，预发布版仅推送 `:<version>`），并上传 Compose 文件、Agent 安装包、部署包、离线镜像和 SHA-256 清单。也可手动运行 **CI & Release** 试打包或补发。
 
 ---
 

@@ -32,6 +32,12 @@ curl --fail http://127.0.0.1:8787/readyz
 docker compose -p rcm-verify down
 ```
 
+### How GitHub Actions selects tests
+
+- A push to `dev` skips its fast regression run when there is a release PR check for the same commit. The push still runs the fast suite if no matching check exists or the GitHub API is unavailable.
+- PRs targeting `dev` select installation and deployment checks based on the changed files. Changes anywhere under `deploy/` trigger Compose verification. PRs targeting `main` run the full E2E suite on Linux. macOS and Windows cover installation, upgrades, services, pairing, native tools, approvals, and workspace paths. macOS also covers HTTPS and interactive terminal confirmation.
+- Run **CI & Release** manually to exercise the full E2E suite on all three platforms. An automatic release from `main` or a manual retry with verification reuse enabled requires the same checked-out source tree and successful Linux, macOS, Windows, and Compose checks. If the workflow cannot verify those conditions, it runs the tests again.
+
 ---
 
 ## Remote.Command 0.8.0
