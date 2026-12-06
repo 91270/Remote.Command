@@ -39,9 +39,9 @@ flowchart LR
 | **设备配对与同步** | 支持 S256 浏览器短码配对与 10 分钟一次性邀请码；设备凭证由 Agent 本地生成，服务端只保存哈希。Agent 通过 `/device/sync` 发起 25 秒 HTTP Long Polling（由 `SyncHub` 唤醒，兼容旧版短轮询），同步下发任务、取消信号与设备权限/策略。 |
 | **本地执行器** | Agent 在 stdio `listTools` 检查通过后上报在线。子进程异常退出时先撤下在线状态再退避重启，恢复期间 Gateway 暂停向该设备派发任务。 |
 | **状态恢复与结果确定性** | SQLite 持久化任务状态与租约（默认 6 分钟，Agent 执行期间续期）。Agent 完成工具调用后先将结果写入 `<stateDir>/pending-results`，收到 Gateway 确认后再删除；断线重连或重启时自动补传并去重。无法确认执行结果的断线/超期任务返回结构化 `outcome` 原因。 |
-| **安全边界与审批** | 控制台按设备下发权限（`read` / `write` / `exec`）与 `approvalMode`（默认 `client` 信任客户端确认；可选 `exec-only` 或 `strict` 挂起待本地 `y/n` 或 CLI 确认）。文件工具在路径解析后校验 `workspace` 与 `allowedDirectories` 上限；已执行命令继承运行 Agent 的 OS 用户权限，生产隔离建议配合 [Agent Docker 强隔离模板](agent-isolation.md)。 |
+| **安全边界与审批** | 控制台按设备独立下发能力范围（`read` / `write` / `exec`）与三档远端审批模式（`full` 完全访问 / `smart` 帮我审批 / `ask` 请求批准，支持 `/manage?approve=<taskId>` 一键审批与记住放行规则），并在高级设置中支持正交的本机终端 `y/n` 确认（`approvalMode`：`client` / `exec-only` / `strict`）。文件工具在路径解析后校验 `workspace` 与 `allowedDirectories` 上限；已执行命令继承运行 Agent 的 OS 用户权限，生产隔离建议配合 [Agent Docker 强隔离模板](agent-isolation.md)。 |
 | **数据保留与配额** | 单设备上限为 **4 个并发任务**、**64 个排队任务**（单用户 8 并发、128 排队；排队 15 分钟过期）。终态任务正文默认保留 **30 分钟**（`RCM_RESULT_TTL_MINUTES`），元数据保留 **7 天**，脱敏用量统计保留 **210 天**，审计日志保留 **90 天**。 |
-| **部署与诊断** | Gateway 容器默认绑定 `0.0.0.0:8787`（支持 `GATEWAY_BIND_IP=127.0.0.1` 收紧到本机回环），由宿主机 Nginx 终止 TLS。Agent 支持三平台系统服务托管（`service` 子命令）、自检升级（`upgrade` 子命令）与本地脱敏诊断包导出（`--report`）；持久文件日志默认不记录任务正文。 |
+| **部署与诊断** | Gateway 容器默认绑定 `0.0.0.0:8787`（支持 `GATEWAY_BIND_IP=127.0.0.1` 收紧到本机回环），由宿主机 Nginx 终止 TLS。Agent 支持三平台系统服务托管（`service` 子命令）、自检升级（`upgrade` 子命令）与 `--report` 结构化 `[PASS]`/`[WARN]`/`[FAIL]` 终端自检和脱敏诊断包导出；`/manage` 提供离线设备排查指引及管理员系统健康快照（`GET /manage/api/admin/health`），持久文件日志默认不记录任务正文。 |
 
 ---
 
@@ -52,5 +52,5 @@ flowchart LR
 | **接入与认证** | 官方 OAuth + DCR，托管账号体系 | Google OIDC 多租户 + 自建 OAuth S256 / DCR |
 | **任务通道** | Supabase Realtime Broadcast + PostgREST 认领 + 可选 MQTT 通知 | 单一 HTTPS 出站长轮询（`/device/sync`）+ SQLite 事务租约 |
 | **工具与资源** | 25 个本地工具 + 2 个 MCP App 资源 | 复用同一套 25 个本地工具与 2 个 MCP App 资源 |
-| **任务查询与审批** | `get_tool_result`、`list_remote_tool_calls`、`review_device_call` | 兼容上述工具并补充 `cancel_tool_call`，支持 `client` / `exec-only` / `strict` 审批模式 |
+| **任务查询与审批** | `get_tool_result`、`list_remote_tool_calls`、`review_device_call` | 兼容上述工具并补充 `cancel_tool_call`，支持三档远端审批（`full` / `smart` / `ask`）与正交的本机 `client` / `exec-only` / `strict` 确认模式 |
 | **运维与隐私** | 官方控制台与托管数据清理 | 自建 `/manage` 控制台、在线 SQLite 备份恢复、30 分钟正文自动清空、本地脱敏诊断包 |

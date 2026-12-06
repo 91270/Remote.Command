@@ -290,7 +290,7 @@ docker compose up -d --wait gateway
 
 | 检查项 | 验证方式与说明 |
 | --- | --- |
-| **服务健康** | `/healthz`（存活）与 `/readyz`（数据库可访问）均返回 `200`。 |
+| **服务健康** | `/healthz`（存活）与 `/readyz`（数据库可访问）均返回 `200`。`/manage` 设备页顶部展示公开的 Gateway 健康状态胶囊；管理员可在「管理后台 → 系统健康」卡片或 `GET /manage/api/admin/health`（非管理员返回 `403`）查看事件循环延迟（p50/p99）、在线设备与长轮询等待连接数、进程内存、SQLite 主库/WAL 体积及限流拦截命中计数。 |
 | **HTTPS 与 OAuth** | 确认 TLS 证书有效，`/.well-known/oauth-protected-resource/mcp` 指向你的 HTTPS Gateway，且 `/auth/google/start` 能正常重定向到 Google 授权页。 |
 | **日志与磁盘** | 执行 `docker compose logs --tail 100 gateway`，查看限流或上游 OIDC 错误；检查宿主机 Nginx 日志与备份磁盘空间。 |
 | **数据保留策略** | 终态任务正文（`args` / `output` / `mcp_result`）默认保留 **30 分钟**（`RCM_RESULT_TTL_MINUTES`，设为 `0` 可关闭提前清理），到期后仅保留任务元数据（默认 **7 天**，`RCM_TASK_RETENTION_DAYS`）；脱敏用量元数据（`usage_events`，不含参数与输出正文）默认保留 **210 天**以支撑近 6 个月趋势统计，审计日志默认保留 **90 天**（`RCM_AUDIT_RETENTION_DAYS`），DCR 注册客户端默认保留 **30 天**（`RCM_DCR_CLIENT_TTL_DAYS`），均可在环境配置中调整。 |
@@ -299,6 +299,6 @@ docker compose up -d --wait gateway
 | **月度软配额告警** | 可选配置 `RCM_MONTHLY_SOFT_QUOTA`（正整数；未配置或 `0` 表示关闭）。当月调用量达到 **80%** 阈值时，`/manage` 控制台与 `who_am_i` 工具将返回非阻断软告警（默认不阻断任何自建工具调用）。 |
 | **Free / Pro 套餐与兑换码** | 普通用户默认为 **Free（10,000 次有效设备调用/月，每月 1 日 00:00 UTC 重置）**；到达设备并完成执行的工具/资源调用计 1 次，控制工具与失败超时不计次。达 80% 返回提醒，达 100% 暂停新设备调用（保持设备配对不断开，`who_am_i` / `list_devices` 仍可用）。用户可在 `/manage`「套餐与计费」输入 **Pro 兑换码**（月卡/季卡/年卡/永久卡）自助升级，限时 Pro 到期自动降级回 Free。 |
 | **管理员后台治理** | `role = admin` 账号登录 `/manage` 后可使用专属「管理后台」分组（全站概览、用户与套餐、邀请码与兑换码、全站设备与审计、系统策略），支持用户启停、强制踢下线、一键调整套餐/单用户配额、批量生成与作废邀请码/Pro 兑换码、跨租户紧急撤销设备以及在线调整注册策略、Free 默认配额与正文保留时长（所有 `/manage/api/admin/*` 接口对非管理员返回 `403`）。 |
-| **紧急撤销与诊断** | 控制台 `/manage` 可按用户撤销单台设备、全部设备或 OAuth 授权，管理员还可停用异常成员账号；客户端可使用 `remote --report` 导出脱敏诊断包。 |
+| **紧急撤销与诊断** | 控制台 `/manage` 可按用户撤销单台设备、全部设备或 OAuth 授权，管理员还可停用异常成员账号；离线设备卡片内置排查指引（含 `remote-command status` 与 `remote-command remote --report` 复制命令），客户端执行 `remote --report` 会输出 `[PASS]` / `[WARN]` / `[FAIL]` 终端自检摘要与修复建议，并同步导出脱敏诊断包。 |
 
 真实域名生产验收建议覆盖：外网 TLS 证书、真实 Google OIDC 管理员与邀请用户登录、真实 ChatGPT 账号接入、一次读操作、一次本机审批操作、一次后台任务查询及一次备份恢复演练。当前已验证环境与待测项见 [验收记录](verification.md)。

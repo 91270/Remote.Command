@@ -13,7 +13,7 @@ Remote.Command provides built-in application-level safeguards, but each layer ha
 | Safeguard | Enforced For | Boundary & Limitation |
 | :--- | :--- | :--- |
 | **`workspace` & `allowedDirectories`** | File read/write, directory listing, search | Enforced locally by `dc-core.ts` and filesystem tools so file tools stay inside the workspace; **does not sandbox `exec` shell processes**. |
-| **`blockedCommands` & `approvalMode`** | Command blocklist & local `y/n` approval | Prevents accidental dangerous commands; however, any approved script still executes with the host OS user's permissions. |
+| **`blockedCommands` & approval modes** | Command blocklist & dashboard/local confirmation | Prevents accidental dangerous commands; however, once permitted under **Full Access** (`full`) and local `client` mode, any script executes with the host OS user's permissions. |
 | **Docker Hard Isolation (this template)** | **All file tools & shell processes** | Uses Linux mount namespaces, a non-root user, dropped capabilities, and a read-only rootfs so unmounted host directories are unreachable even to arbitrary shell commands. |
 
 > [!TIP]
@@ -83,7 +83,7 @@ Look for output similar to:
 ```
 
 1. Open the verification URL (or click **Enter Pairing Code** in `/manage` and enter `ABCDE-12345`).
-2. Choose the permission preset (**Full Access** / **Safe Mode** / **Read-only**) and authorize the device.
+2. Choose the capability scope (**Read-only** / **Read & Write** / **Full Access**) and approval mode (**Full Access** / **Smart** / **Ask Every Time**), then authorize the device.
 3. Within seconds the logs report `Device marked as online`. The device identity persists in the `agent-state` volume across container restarts.
 
 ---
@@ -93,7 +93,7 @@ Look for output similar to:
 1. **Strict Read-Only Review**:
    - Set `AGENT_WORKSPACE_MODE=ro` in `deploy/agent/.env` and recreate the container, and select **Read-only** in `/manage`.
 2. **Interactive Approval Inside the Container**:
-   - Set the device to **Safe Mode** (`exec-only`) in `/manage`.
+   - Set the device to **Smart** or **Ask Every Time** for dashboard confirmation, or enable `exec-only` / `strict` local terminal confirmation under advanced device settings in `/manage`:
    - When a command pauses in `awaiting_approval`, inspect and decide from the host via `docker compose exec`:
      ```sh
      # List pending approvals

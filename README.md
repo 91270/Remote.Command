@@ -28,7 +28,7 @@ flowchart LR
 ```
 
 - **出站长轮询**：本地 Agent 主动通过 HTTPS（`/device/sync`，25 秒长轮询）连接 Gateway，目标电脑不需要公网 IP 或开放入站端口。
-- **权限与审批**：控制台 `/manage` 按设备统一配置 `read` / `write` / `exec` 权限与审批模式（默认 `client` 信任客户端确认；可选 `exec-only` 或 `strict` 挂起待本地终端确认）。文件工具在路径解析后校验 `workspace` 边界。
+- **权限与审批**：控制台 `/manage` 按设备独立配置能力范围（`read` / `write` / `exec`）与三档远端审批模式（**完全访问** `full` / **帮我审批** `smart` / **请求批准** `ask`，支持控制台一键审批与按工具/简单命令前缀记住放行），并可在设备高级设置中正交开启本机终端 `y/n` 确认（`approvalMode`：`client` / `exec-only` / `strict`）。文件工具在路径解析后校验 `workspace` 边界。
 - **多租户与配额**：Gateway 使用 Google OIDC 登录，支持管理员、邀请注册、Free（每月 10,000 次有效设备调用）与 Pro 兑换码，以及管理员后台治理。
 - **工具复用与结果恢复**：复用 Desktop Commander 0.3.3 MIT 核心，提供 25 个本地工具与 2 个 MCP App 资源。Agent 重启或断线后，已完成的本地结果会从 `<stateDir>/pending-results` 补传到 Gateway；任务正文（参数与输出）默认在终态后 30 分钟清空。
 
@@ -110,11 +110,17 @@ npx --yes --ignore-scripts --package=./remote-command-0.6.0.tgz remote-command r
 
 ### 审批模式与本地确认
 
-每台设备在 `/manage` 可设置三种 `approvalMode`：
+每台设备在 `/manage` 可正交配置两层审批策略：
 
-- **`client`（默认）**：信任 MCP 客户端自身的确认提示，Agent 收到请求后直接执行，不在本地终端挂起。
-- **`exec-only`**：仅对 `exec` 类操作（如 `start_process`、`kill_process`、`disconnect`、带 `isUrl` 的读取）挂起，等待本地确认。
-- **`strict`**：对 `write` 与 `exec` 类操作均挂起，等待本地确认。
+1. **控制台远端审批模式（`remoteApprovalMode`）**：
+   - **`full`（完全访问）**：在设备已授权能力范围内直接执行，不在网页端挂起。
+   - **`smart`（帮我审批）**：自动放行只读操作；写入与命令挂起并在 `/manage` 一键审批（支持按工具名或简单命令前缀记住放行规则）。
+   - **`ask`（请求批准）**：每次读写与命令均在 `/manage` 一键确认（可通过返回链接 `/manage?approve=<taskId>` 直达审批）。
+
+2. **本机终端确认（`approvalMode`，设备高级设置，与远端审批正交）**：
+   - **`client`（默认）**：信任 MCP 客户端与控制台远端审批结果，Agent 收到放行请求后直接执行，不在本地终端挂起。
+   - **`exec-only`**：仅对 `exec` 类操作（如 `start_process`、`kill_process`、`disconnect`、带 `isUrl` 的读取）在本地终端额外挂起确认。
+   - **`strict`**：对 `write` 与 `exec` 类操作均在本地终端额外挂起确认。
 
 挂起的调用会返回 `call_id`（5 分钟内有效）。交互式前台运行可直接输入 `y/n` 确认；后台服务或无交互终端可通过 CLI 审批：
 
@@ -163,7 +169,7 @@ remote-command agent decide ~/.remote-command/agent.json PASTE_CALL_ID_HERE appr
 | `--log-task-previews` / `--no-log-task-previews` | 控制是否在持久日志中记录脱敏任务预览（默认关闭） |
 | `--debug` | 输出本地执行器恢复等调试日志 |
 | `--logout` | 向 Gateway 撤销当前设备配对并清除本机凭证 |
-| `--report` | 生成本地脱敏诊断 ZIP |
+| `--report` | 输出 `[PASS]`/`[WARN]`/`[FAIL]` 终端自检摘要与修复建议，并生成本地脱敏诊断 ZIP |
 | `-h, --help` | 显示完整命令行帮助 |
 
 ### 从源码运行与手动配置

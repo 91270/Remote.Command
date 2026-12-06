@@ -28,7 +28,7 @@ flowchart LR
 ```
 
 - **Outbound long polling**: The local Agent connects outbound over HTTPS (`/device/sync`, 25s long polling). Target machines need no public IP or open inbound ports.
-- **Permissions & approval modes**: Device capabilities (`read` / `write` / `exec`) and `approvalMode` (`client` by default; optional `exec-only` or `strict` for local confirmation) are configured per device in `/manage`. File tools enforce `workspace` boundaries after path resolution.
+- **Permissions & approval modes**: Each device in `/manage` configures capabilities (`read` / `write` / `exec`) independently alongside three remote approval modes (**Full Access** `full` / **Smart** `smart` / **Ask Every Time** `ask`, supporting one-click console approval and remembered rules by tool or safe command prefix), plus an orthogonal local terminal `y/n` confirmation mode (`approvalMode`: `client` / `exec-only` / `strict`) under advanced device settings. File tools enforce `workspace` boundaries after path resolution.
 - **Multi-tenant & quotas**: Gateway authenticates users via Google OIDC and supports admin roles, invite-only/open/closed registration, Free (10,000 billable device calls/month) and Pro redeem codes, plus an admin console.
 - **Tool reuse & result recovery**: Wraps the Desktop Commander 0.3.3 MIT core (25 tools and 2 MCP App resources). Completed local results are saved under `<stateDir>/pending-results` and re-sent after disconnects or restarts; task payloads (arguments and outputs) are purged 30 minutes after completion by default.
 
@@ -110,11 +110,17 @@ npx --yes --ignore-scripts --package=./remote-command-0.6.0.tgz remote-command r
 
 ### Approval Modes & Local Confirmation
 
-Each device in `/manage` uses one of three `approvalMode` settings:
+Each device in `/manage` supports two orthogonal approval layers:
 
-- **`client` (default)**: Trusts confirmation prompts in the MCP client; the Agent executes requests directly without pausing in the local terminal.
-- **`exec-only`**: Pauses `exec` operations (`start_process`, `kill_process`, `disconnect`, URL reads) for local approval.
-- **`strict`**: Pauses both `write` and `exec` operations for local approval.
+1. **Dashboard Remote Approval Mode (`remoteApprovalMode`)**:
+   - **`full` (Full Access)**: Executes requests directly within the device's authorized capabilities without pausing in the dashboard.
+   - **`smart` (Smart)**: Auto-approves read-only operations while pausing writes and commands for one-click approval in `/manage` (with optional remembered rules by tool name or safe command prefix).
+   - **`ask` (Ask Every Time)**: Pauses every read, write, and command for one-click confirmation in `/manage` (jump directly via `/manage?approve=<taskId>`).
+
+2. **Local Terminal Confirmation (`approvalMode`, advanced device settings)**:
+   - **`client` (default)**: Trusts MCP client prompts and dashboard remote approvals without pausing in the local terminal.
+   - **`exec-only`**: Also pauses `exec` operations (`start_process`, `kill_process`, `disconnect`, URL reads) for local terminal approval.
+   - **`strict`**: Also pauses both `write` and `exec` operations for local terminal approval.
 
 Pending calls return a `call_id` (valid for 5 minutes). In an interactive foreground terminal you can answer `y/n` directly; for background services or non-interactive terminals, use the CLI:
 
@@ -162,7 +168,7 @@ Common `remote-command remote` flags:
 | `--log-task-previews` / `--no-log-task-previews` | Opt in/out of redacted task previews in persistent logs (off by default) |
 | `--debug` | Print executor recovery logs |
 | `--logout` | Revoke device on Gateway and delete local credentials |
-| `--report` | Export a redacted diagnostics ZIP |
+| `--report` | Print `[PASS]`/`[WARN]`/`[FAIL]` terminal self-check summary with remediation hints and export a redacted diagnostics ZIP |
 | `-h, --help` | Show CLI help |
 
 ### Running from Source & Manual Config

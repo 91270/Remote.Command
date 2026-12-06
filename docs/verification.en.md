@@ -46,6 +46,9 @@ docker compose -p rcm-verify down
 | **Install retry & upgrade rollback (#35)** | Staged installation, `.install-complete`, fixed launchers (`~/.remote-command/bin/remote-command` and `remote-command.cmd`), `remote-command status`, and automatic rollback verified in `install-recovery` and `agent-upgrade` tests. |
 | **Exact device tracking & first-call guide (#36)** | Pre-assigned `deviceId`, Device A/B isolation, skippable live onboarding verification card, and browser-reload persistence verified by `store`, `dashboard`, and headless Chrome CDP tests. |
 | **`dev` / Release CI & bundle E2E (#40)** | `.github/workflows/ci.yml` runs fast regression checks on `dev`, path-triggered `RCM_TEST_TLS=1 RCM_TEST_TTY=1` and 3-OS installer checks (Ubuntu / macOS / Windows), plus `scripts/verify-release-bundle.mjs` inside `compose` to extract `.tgz`, pair a packaged Agent over TLS, authorize via OAuth DCR/PKCE, and complete a read-only `read_file` call. |
+| **Terminal self-check & system health panel (#17)** | Structured `[PASS]` / `[WARN]` / `[FAIL]` `remote --report` checks and sanitized ZIP export, `SyncHub` / `RateLimiter` / `Store` runtime stats, event-loop delay telemetry, `GET /manage/api/admin/health` (`403` for non-admins), dashboard health pill, offline troubleshoot hints, and admin health card verified across `service`, `sync-hub`, `rate-limit`, `store`, `dashboard`, and headless Chrome CDP suites. |
+| **macOS regression suite** | On macOS (Node.js 24+) with `RCM_TEST_TLS=1 RCM_TEST_TTY=1`, all 95 tests across the test suites excluding `dc-core.test.mjs` (which depends on system `rg`) passed with 0 failures and 0 skipped. |
+| **Pending live checks** | Real ChatGPT Web account setup, public production domain TLS, and full native Windows end-to-end validation are tracked separately per target environment. |
 
 ### Independent Real ChatGPT Login & Read-Only Call Acceptance Record
 

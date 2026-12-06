@@ -122,6 +122,9 @@ tar --no-xattrs --no-mac-metadata --exclude='._*' -cf - \
 | **安装断点重试与升级回滚（#35）** | POSIX `install.sh` 与 Windows `install.ps1` 分阶段校验、`.install-complete`、固定入口 `~/.remote-command/bin/remote-command`、`remote-command status` 与升级失败自动回滚通过 `install-recovery` 与 `agent-upgrade` 测试。 |
 | **新设备精确跟踪与首次调用引导（#36）** | 预分配固定 `deviceId`、多设备 A/B 隔离、可跳过实时验证卡片与刷新持久化通过 `store`、`dashboard` 与无头 Chrome CDP 测试。 |
 | **`dev` / 发版 CI 与发布包全链路（#40）** | `.github/workflows/ci.yml` 已接入 `dev` 分支快速回归、按变更路径自动触发 `RCM_TEST_TLS=1 RCM_TEST_TTY=1` 与三平台安装验证（Ubuntu / macOS / Windows），并在 `compose` 作业通过 `scripts/verify-release-bundle.mjs` 从解压发布包启动客户端完成 HTTPS 配对、OAuth DCR/PKCE 与只读 `read_file` 调用。 |
+| **终端自检与系统健康面板（#17）** | `remote --report` 结构化 `[PASS]` / `[WARN]` / `[FAIL]` 终端自检与脱敏诊断包、`SyncHub` / `RateLimiter` / `Store` 运行时指标、事件循环延迟、`GET /manage/api/admin/health`（非管理员 `403`）以及控制台健康胶囊、离线排查与管理员系统健康卡片均通过 `service`、`sync-hub`、`rate-limit`、`store`、`dashboard` 与无头 Chrome CDP 测试。 |
+| **macOS 回归套件** | 在 macOS（Node.js 24+）开启 `RCM_TEST_TLS=1 RCM_TEST_TTY=1` 运行除 `dc-core.test.mjs`（依赖系统 `rg`）外的全量测试套件（95 项用例）全部通过，0 失败、0 跳过。 |
+| **外部环境待验收项** | 真实 ChatGPT 网页账户安装、生产公网域名 TLS 与 Windows 实机完整端到端回归仍按各自环境单独验收。 |
 
 ### 真实 ChatGPT 登录与只读调用独立验收记录
 
@@ -133,5 +136,3 @@ tar --no-xattrs --no-mac-metadata --exclude='._*' -cf - \
 | 真实 ChatGPT OAuth DCR 登录 | 在 ChatGPT 设置中添加 Remote MCP URL 并完成动态客户端注册与 Google 授权回调 | 待生产实测 | — | 确认设置页「已授权 OAuth 客户端」展示活跃会话 |
 | 新增设备 B 精确配对与上线（#36） | 在设备 A 已在线情况下新增设备 B，验证向导与卡片仅推进 B 的配对与在线状态 | 待生产实测 | — | 验证 B 上线前不误报，刷新页面进度保留 |
 | ChatGPT 首次只读调用与审批（#33 / #36） | ChatGPT 调用 `list_devices` 与 `read_file` 成功读取工作区只读文件，且未授权写/命令保持拦截 | 待生产实测 | — | 确认验证卡片第三步变为「已成功」且记录对应工具名 |
-| **macOS 回归套件** | 在 macOS（Node.js 24+）运行 `test/*.test.mjs` 中除 `dc-core.test.mjs`（依赖系统 `rg`）外的 18 个测试套件（79 项用例）全部通过。 |
-| **外部环境待验收项** | 真实 ChatGPT 网页账户安装、生产公网域名 TLS 与 Windows 实机完整端到端回归仍按各自环境单独验收。 |
