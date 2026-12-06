@@ -9,8 +9,25 @@ import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { createGzip } from 'node:zlib';
 
+const usage = 'Usage: npm run package:release -- [--with-image [--prebuilt-image <tag>]]';
 const args = process.argv.slice(2);
-if (args.some(arg => arg !== '--with-image') || args.length > 1) throw new Error('Usage: npm run package:release -- [--with-image]');
+let withImage = false;
+let prebuiltImage = '';
+for (let i = 0; i < args.length; i++) {
+  const arg = args[i];
+  if (arg === '--with-image') {
+    withImage = true;
+  } else if (arg === '--prebuilt-image') {
+    prebuiltImage = args[++i] ?? '';
+    if (!prebuiltImage || prebuiltImage.startsWith('-')) throw new Error(usage);
+  } else if (arg.startsWith('--prebuilt-image=')) {
+    prebuiltImage = arg.slice('--prebuilt-image='.length);
+    if (!prebuiltImage) throw new Error(usage);
+  } else {
+    throw new Error(usage);
+  }
+}
+if (prebuiltImage && !withImage) throw new Error(usage);
 const root = fileURLToPath(new URL('..', import.meta.url));
 const manifest = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
 const tag = `${manifest.name}:${manifest.version}`;
@@ -72,8 +89,13 @@ try {
   await copyFile(stagedCompose, join(stage, composeFile));
   execFileSync('tar', ['-czf', join(stage, deployment), '-C', stage, stem], { stdio: 'inherit' });
 
-  if (args.includes('--with-image')) {
-    execFileSync('docker', ['build', '--tag', tag, directory], { stdio: 'inherit' });
+  if (withImage) {
+    if (prebuiltImage) {
+      execFileSync('docker', ['image', 'inspect', prebuiltImage], { stdio: 'ignore' });
+      if (prebuiltImage !== tag) execFileSync('docker', ['tag', prebuiltImage, tag], { stdio: 'inherit' });
+    } else {
+      execFileSync('docker', ['build', '--tag', tag, directory], { stdio: 'inherit' });
+    }
     const images = JSON.parse(execFileSync('docker', ['image', 'inspect', tag], { encoding: 'utf8' }));
     const platform = images[0].Os + '-' + images[0].Architecture;
     if (!/^linux-(?:amd64|arm64)$/.test(platform)) throw new Error('Unsupported Gateway image platform: ' + platform);

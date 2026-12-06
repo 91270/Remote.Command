@@ -61,8 +61,8 @@ test('management dashboard Google session auth, CSRF, pairing, rename, tasks, au
     for (const [iconPath, expectedType, checkBytes] of [
       ['/favicon.ico', 'image/x-icon', buf => buf.subarray(0, 4).toString('hex') === '00000100'],
       ['/favicon.svg', 'image/svg+xml', buf => buf.toString('utf8').includes('<svg')],
-      ['/icon.png', 'image/png', buf => buf.subarray(0, 8).toString('hex') === '89504e470d0a1a0a'],
-      ['/apple-touch-icon.png', 'image/png', buf => buf.subarray(0, 8).toString('hex') === '89504e470d0a1a0a']
+      ['/icon.png', 'image/png', buf => buf.subarray(0, 8).toString('hex') === '89504e470d0a1a0a' && buf.readUInt32BE(16) === 256 && buf.readUInt32BE(20) === 256],
+      ['/apple-touch-icon.png', 'image/png', buf => buf.subarray(0, 8).toString('hex') === '89504e470d0a1a0a' && buf.readUInt32BE(16) === 256 && buf.readUInt32BE(20) === 256]
     ]) {
       const iconRes = await fetch(origin + iconPath);
       assert.equal(iconRes.status, 200, `${iconPath} should return 200`);

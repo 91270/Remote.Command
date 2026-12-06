@@ -36,10 +36,7 @@ function findChromeBinary() {
   return '';
 }
 
-async function launchChromeCdp() {
-  const chromePath = findChromeBinary();
-  if (!chromePath) return null;
-
+async function launchChromeCdpOnce(chromePath, startTimeoutMs = 25000) {
   const userDataDir = await mkdtemp(join(tmpdir(), 'rcm-chrome-'));
   const proc = spawn(chromePath, [
     '--headless=new',
@@ -53,117 +50,184 @@ async function launchChromeCdp() {
     'about:blank'
   ], { stdio: ['ignore', 'ignore', 'pipe'] });
 
-  let port = '';
-  let stderrLog = '';
-  await new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error(`Timed out waiting for Chrome DevTools port.\n${stderrLog}`)), 10000);
-    proc.on('exit', code => {
-      clearTimeout(timeout);
-      reject(new Error(`Chrome exited early (${code}).\n${stderrLog}`));
-    });
-    proc.stderr.on('data', chunk => {
-      stderrLog += chunk.toString();
-      const match = /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//.exec(stderrLog);
-      if (match) {
-        port = match[1];
-        proc.stderr.destroy();
-        clearTimeout(timeout);
-        resolve();
-      }
-    });
-  });
-
-  const baseUrl = `http://127.0.0.1:${port}`;
-  let targets = await (await fetch(`${baseUrl}/json/list`)).json();
-  let pageTarget = targets.find(t => t.type === 'page');
-  if (!pageTarget) {
-    const newTargetRes = await fetch(`${baseUrl}/json/new?about:blank`, { method: 'PUT' });
-    pageTarget = await newTargetRes.json();
-  }
-  const ws = new WebSocket(pageTarget.webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => {
-    ws.addEventListener('open', resolve, { once: true });
-    ws.addEventListener('error', reject, { once: true });
-  });
-
-  let nextId = 1;
+  let ws;
+  let closed = false;
   const pending = new Map();
   const pageErrors = [];
-  ws.addEventListener('message', event => {
-    const msg = JSON.parse(String(event.data));
-    if (msg.id && pending.has(msg.id)) {
-      const { resolve, reject } = pending.get(msg.id);
-      pending.delete(msg.id);
-      if (msg.error) reject(new Error(`${msg.error.message} (${msg.error.code})`));
-      else resolve(msg.result);
-    } else if (msg.method === 'Runtime.exceptionThrown') {
-      const desc = msg.params?.exceptionDetails?.exception?.description || msg.params?.exceptionDetails?.text || 'Uncaught runtime exception';
-      pageErrors.push(desc);
+  function rejectPending(error) {
+    for (const entry of pending.values()) {
+      clearTimeout(entry.timer);
+      entry.reject(error);
     }
-  });
-
-  function send(method, params = {}) {
-    const id = nextId++;
-    return new Promise((resolve, reject) => {
-      pending.set(id, { resolve, reject });
-      ws.send(JSON.stringify({ id, method, params }));
-    });
+    pending.clear();
   }
 
-  async function evalJs(expression) {
-    const res = await send('Runtime.evaluate', {
-      expression: `(async () => { return (${expression}); })()`,
-      awaitPromise: true,
-      returnByValue: true
-    });
-    if (res.exceptionDetails) {
-      throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'Runtime.evaluate error');
-    }
-    return res.result?.value;
+  async function cleanup() {
+    closed = true;
+    rejectPending(new Error('Chrome DevTools closed.'));
+    try { ws?.close(); } catch {}
+    try { proc.stderr?.destroy(); } catch {}
+    try { proc.kill('SIGKILL'); } catch {}
+    try { proc.unref(); } catch {}
+    await rm(userDataDir, { recursive: true, force: true }).catch(() => {});
   }
 
-  async function waitFor(expression, label = 'condition', timeoutMs = 6000) {
-    const start = Date.now();
-    let lastEvalError = '';
-    while (Date.now() - start < timeoutMs) {
-      if (pageErrors.length) {
-        throw new Error(`Browser page exception: ${pageErrors.join(' | ')}`);
+  try {
+    let port = '';
+    let stderrLog = '';
+    await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error(`Timed out waiting for Chrome DevTools port.\n${stderrLog}`)), startTimeoutMs);
+      timeout.unref?.();
+      function onExit(code) {
+        clearTimeout(timeout);
+        reject(new Error(`Chrome exited early (${code}).\n${stderrLog}`));
       }
-      // Right after Page.navigate / reload the expression can run before the new document has
-      // its elements (or still in the previous document); treat that as "not ready yet".
-      let value;
-      try {
-        value = await evalJs(expression);
-      } catch (error) {
-        lastEvalError = error instanceof Error ? error.message : String(error);
+      proc.once('exit', onExit);
+      proc.stderr.on('data', chunk => {
+        stderrLog += chunk.toString();
+        const match = /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//.exec(stderrLog);
+        if (match) {
+          port = match[1];
+          proc.off('exit', onExit);
+          proc.stderr.destroy();
+          clearTimeout(timeout);
+          resolve();
+        }
+      });
+    });
+
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const targets = await (await fetch(`${baseUrl}/json/list`)).json();
+    let pageTarget = targets.find(t => t.type === 'page');
+    if (!pageTarget) {
+      const newTargetRes = await fetch(`${baseUrl}/json/new?about:blank`, { method: 'PUT' });
+      pageTarget = await newTargetRes.json();
+    }
+    ws = new WebSocket(pageTarget.webSocketDebuggerUrl);
+    await new Promise((resolve, reject) => {
+      const wsTimeout = setTimeout(() => reject(new Error('Timed out opening Chrome DevTools WebSocket.')), 10000);
+      wsTimeout.unref?.();
+      function onOpen() {
+        clearTimeout(wsTimeout);
+        ws.removeEventListener('error', onError);
+        resolve();
       }
-      if (value) return value;
-      await new Promise(r => setTimeout(r, 40));
+      function onError() {
+        clearTimeout(wsTimeout);
+        ws.removeEventListener('open', onOpen);
+        reject(new Error('Chrome DevTools WebSocket failed to open.'));
+      }
+      ws.addEventListener('open', onOpen, { once: true });
+      ws.addEventListener('error', onError, { once: true });
+    });
+
+    let nextId = 1;
+    ws.addEventListener('close', () => {
+      closed = true;
+      rejectPending(new Error('Chrome DevTools WebSocket closed.'));
+    });
+    ws.addEventListener('error', () => {
+      closed = true;
+      rejectPending(new Error('Chrome DevTools WebSocket error.'));
+    });
+    ws.addEventListener('message', event => {
+      const msg = JSON.parse(String(event.data));
+      if (msg.id && pending.has(msg.id)) {
+        const { resolve, reject, timer } = pending.get(msg.id);
+        pending.delete(msg.id);
+        clearTimeout(timer);
+        if (msg.error) reject(new Error(`${msg.error.message} (${msg.error.code})`));
+        else resolve(msg.result);
+      } else if (msg.method === 'Runtime.exceptionThrown') {
+        const desc = msg.params?.exceptionDetails?.exception?.description || msg.params?.exceptionDetails?.text || 'Uncaught runtime exception';
+        pageErrors.push(desc);
+      }
+    });
+
+    function send(method, params = {}, timeoutMs = 8000) {
+      if (closed) return Promise.reject(new Error('Chrome DevTools WebSocket closed.'));
+      const id = nextId++;
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          pending.delete(id);
+          reject(new Error(`CDP ${method} timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
+        timer.unref?.();
+        pending.set(id, { resolve, reject, timer });
+        try {
+          ws.send(JSON.stringify({ id, method, params }));
+        } catch (err) {
+          pending.delete(id);
+          clearTimeout(timer);
+          reject(err);
+        }
+      });
     }
-    throw new Error(`Timed out waiting for ${label}${lastEvalError ? ` (last evaluation error: ${lastEvalError.split('\n')[0]})` : ''}`);
+
+    async function evalJs(expression) {
+      const res = await send('Runtime.evaluate', {
+        expression: `(async () => { return (${expression}); })()`,
+        awaitPromise: true,
+        returnByValue: true
+      });
+      if (res.exceptionDetails) {
+        throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'Runtime.evaluate error');
+      }
+      return res.result?.value;
+    }
+
+    async function waitFor(expression, label = 'condition', timeoutMs = 6000) {
+      const start = Date.now();
+      let lastEvalError = '';
+      while (Date.now() - start < timeoutMs) {
+        if (pageErrors.length) {
+          throw new Error(`Browser page exception: ${pageErrors.join(' | ')}`);
+        }
+        // Right after Page.navigate / reload the expression can run before the new document has
+        // its elements (or still in the previous document); treat that as "not ready yet".
+        let value;
+        try {
+          value = await evalJs(expression);
+        } catch (error) {
+          lastEvalError = error instanceof Error ? error.message : String(error);
+        }
+        if (value) return value;
+        await new Promise(r => setTimeout(r, 40));
+      }
+      throw new Error(`Timed out waiting for ${label}${lastEvalError ? ` (last evaluation error: ${lastEvalError.split('\n')[0]})` : ''}`);
+    }
+
+    await send('Page.enable');
+    await send('Runtime.enable');
+    await send('Network.enable');
+
+    return {
+      send,
+      evalJs,
+      waitFor,
+      getPageErrors: () => [...pageErrors],
+      async close() {
+        await send('Browser.close', {}, 1500).catch(() => {});
+        await cleanup();
+      }
+    };
+  } catch (err) {
+    await cleanup();
+    throw err;
   }
-
-  await send('Page.enable');
-  await send('Runtime.enable');
-  await send('Network.enable');
-
-  return {
-    send,
-    evalJs,
-    waitFor,
-    getPageErrors: () => [...pageErrors],
-    async close() {
-      await send('Browser.close').catch(() => {});
-      try { ws.close(); } catch {}
-      try { proc.stderr?.destroy(); } catch {}
-      try { proc.kill('SIGKILL'); } catch {}
-      try { proc.unref(); } catch {}
-      await rm(userDataDir, { recursive: true, force: true }).catch(() => {});
-    }
-  };
 }
 
-test('dashboard browser behavior: preserve edits across polls, recover failed saves, and update open task detail live', async t => {
+async function launchChromeCdp() {
+  const chromePath = findChromeBinary();
+  if (!chromePath) return null;
+  try {
+    return await launchChromeCdpOnce(chromePath, 25000);
+  } catch {
+    return await launchChromeCdpOnce(chromePath, 25000);
+  }
+}
+
+test('dashboard browser behavior: preserve edits across polls, recover failed saves, and update open task detail live', { timeout: 75_000 }, async t => {
   const cdp = await launchChromeCdp();
   if (!cdp) {
     t.skip('Chrome/Chromium binary not installed in this environment.');
@@ -513,7 +577,7 @@ test('dashboard browser behavior: preserve edits across polls, recover failed sa
   }
 });
 
-test('dashboard browser behavior (#36): isolate new device B from online device A, show diagnostics, persist across reload, and support skipping', async t => {
+test('dashboard browser behavior (#36): isolate new device B from online device A, show diagnostics, persist across reload, and support skipping', { timeout: 75_000 }, async t => {
   const cdp = await launchChromeCdp();
   if (!cdp) {
     t.skip('Chrome/Chromium binary not installed in this environment.');

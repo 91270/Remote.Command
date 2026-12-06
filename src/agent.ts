@@ -847,7 +847,7 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
     await Promise.allSettled([...jobs.values()].map(j => j.finished));
     await executorRecovery;
     await dcClient?.close().catch(() => {});
-    await fetchJson(cfg, '/device/offline', { boot }, auth.credential).catch(() => {});
+    await fetchJson(cfg, '/device/offline', { boot }, auth.credential, { timeoutMs: 2500 }).catch(() => {});
     events.record({ event: 'stopped' });
     await events.flush();
     if (!autoRepairing) ui.disconnected();

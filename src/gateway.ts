@@ -148,7 +148,7 @@ const mcpIconMimeType = mcpIconUrl ? inferIconMimeType(mcpIconUrl) : undefined;
 const serverIcons: Icon[] = mcpIconUrl
   ? [{ src: mcpIconUrl, ...(mcpIconMimeType ? { mimeType: mcpIconMimeType } : {}) }]
   : [
-      { src: `${origin}/icon.png`, mimeType: 'image/png', sizes: ['192x192'] },
+      { src: `${origin}/icon.png`, mimeType: 'image/png', sizes: ['256x256'] },
       { src: `${origin}/favicon.svg`, mimeType: 'image/svg+xml', sizes: ['any'] }
     ];
 const bindHost = env.BIND_HOST ?? '127.0.0.1';
@@ -654,6 +654,7 @@ function shutdown() {
   const force = setTimeout(() => server.closeAllConnections(), 20000);
   force.unref();
   server.close(() => { clearTimeout(force); store.db.close(); });
+  server.closeIdleConnections();
 }
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
