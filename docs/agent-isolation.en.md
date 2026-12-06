@@ -1,67 +1,67 @@
 [中文](agent-isolation.md) · [English](agent-isolation.en.md)
 
-# Agent Docker Hard-Isolation Deployment Guide
+# Agent Docker Hard Isolation Guide
 
-This guide describes how to run the **Remote.Command Agent** inside a hardened, non-root Docker container with explicit workspace-only bind mounts and verifiable OS-level isolation.
+This guide shows how to run the **Remote.Command Agent** inside a hardened, non-root Docker container so file tools and shell processes can access only one explicitly mounted workspace directory.
 
 ---
 
 ## 1. Why Container Isolation Matters
 
-Remote.Command provides built-in application-level safeguards, but each layer has a distinct boundary:
+Built-in workspace checks and approval modes govern normal file tools and console confirmations, while Docker adds kernel-level filesystem isolation whenever you allow shell execution:
 
-| Safeguard | Enforced For | Boundary & Limitation |
-| :--- | :--- | :--- |
-| **`workspace` & `allowedDirectories`** | File read/write, directory listing, search | Enforced locally by `dc-core.ts` and filesystem tools so file tools stay inside the workspace; **does not sandbox `exec` shell processes**. |
-| **`blockedCommands` & approval modes** | Command blocklist & dashboard/local confirmation | Prevents accidental dangerous commands; however, once permitted under **Full Access** (`full`) and local `client` mode, any script executes with the host OS user's permissions. |
-| **Docker Hard Isolation (this template)** | **All file tools & shell processes** | Uses Linux mount namespaces, a non-root user, dropped capabilities, and a read-only rootfs so unmounted host directories are unreachable even to arbitrary shell commands. |
+| Layer | Scope | Protection & Limits |
+| --- | --- | --- |
+| **Workspace & Trusted Dirs** | File reads, writes, searches | Resolves real paths (including symlinks) to keep file tools scoped, but cannot sandbox an approved shell subprocess. |
+| **Blocked Commands & Approvals** | All file tools & commands | Enforces blocked command patterns and **Smart** / **Ask Every Time** confirmations; once allowed, commands run with the OS user's permissions. |
+| **Docker Hard Isolation (This Template)** | **All file tools & shell commands** | Uses Linux mount namespaces, a non-root user, dropped capabilities, and a read-only rootfs so unmounted host directories do not exist inside the container. |
 
 > [!TIP]
-> If you only need read-only code inspection, switching the device to **Read-only** in `/manage` is sufficient. When granting `exec` so the AI can run tests, builds, or scripts, running the Agent inside this Docker template provides true OS-level isolation.
+> For strict read-only inspection, mount the workspace with `AGENT_WORKSPACE_MODE=ro`. Pair **Smart** or **Ask Every Time** with the container whenever running tests or build scripts.
 
 ---
 
-## 2. Image & Compose Security Baseline
+## 2. Container Security Baseline
 
-[deploy/agent/Dockerfile](../deploy/agent/Dockerfile) and [deploy/agent/compose.yaml](../deploy/agent/compose.yaml) apply the following hardening defaults:
+[deploy/agent/Dockerfile](../deploy/agent/Dockerfile) and [deploy/agent/compose.yaml](../deploy/agent/compose.yaml) enable the following hardening defaults:
 
-- **Non-root execution (`USER node`)**: Runs as the unprivileged `node` user (UID/GID `1000`).
+- **Non-root execution (`USER node`)**: Runs as UID/GID `1000` with no root privileges.
 - **Minimal mounts**:
-  - `/workspace`: Binds ONLY the single host project directory you explicitly configure (**never mount `/` or `$HOME`**). Setting `AGENT_WORKSPACE_MODE=ro` enforces read-only access at the container runtime level.
-  - `/state`: Dedicated Docker named volume (`agent-state`) storing `agent.json`, `identity.json`, `core/config.json`, and pending results, completely separated from `/workspace`.
-- **Immutable root filesystem (`read_only: true`)**: Prevents modifying `/app` or system binaries (`/tmp` uses an in-memory `tmpfs` with `nosuid,nodev`).
-- **Least privilege & resource bounds**: `cap_drop: [ALL]`, `security_opt: [no-new-privileges:true]`, `init: true` (reaps child processes), `pids_limit: 256`, `mem_limit: 1g`, and **no Docker socket mount**.
+  - `/workspace`: Mounts only the single target project directory (never mount `/` or `$HOME`); supports kernel-enforced read-only mode via `AGENT_WORKSPACE_MODE=ro`.
+  - `/state`: Separate named Docker volume (`agent-state`) storing Agent credentials, config, and pending results outside `/workspace`.
+- **Read-only root filesystem (`read_only: true`)**: Rootfs is immutable (`nosuid,nodev` `tmpfs` for `/tmp`).
+- **Capability & resource limits**: `cap_drop: [ALL]`, `no-new-privileges:true`, `init: true`, `pids_limit: 256`, `mem_limit: 1g`, and no Docker socket mount.
 
 ---
 
-## 3. Quick Start & `--no-browser` Pairing
+## 3. Quick Setup & `--no-browser` Pairing
 
-### 3.1 Prepare Environment Configuration
+### 3.1 Prepare Environment Config
 
-From the repository root:
+Copy the example environment file from the repository root:
 
 ```sh
 cp deploy/agent/agent.env.example deploy/agent/.env
 chmod 600 deploy/agent/.env
 ```
 
-Edit `deploy/agent/.env` and set the required values:
+Edit `deploy/agent/.env` with your Gateway URL and target project path:
 
 ```dotenv
-# Your self-hosted Gateway HTTPS origin (no trailing slash)
+# HTTPS origin of your Gateway (no trailing slash)
 RCM_GATEWAY=https://mcp.example.com
 
-# Absolute host path of the single workspace folder to mount (never / or $HOME)
+# Absolute path of the single host project directory to mount (never / or $HOME)
 AGENT_WORKSPACE_DIR=/path/to/your/isolated-workspace
 
-# Optional: rw (default read-write) or ro (container-enforced read-only)
+# Optional: rw (read-write, default) or ro (read-only mount)
 AGENT_WORKSPACE_MODE=rw
 
-# Optional: Device hostname displayed in /manage
+# Optional display name shown in the dashboard
 AGENT_DEVICE_NAME=rcm-docker-agent
 ```
 
-### 3.2 Build and Start the Isolated Container
+### 3.2 Build & Start
 
 ```sh
 docker compose -f deploy/agent/compose.yaml --env-file deploy/agent/.env up -d --build
@@ -69,86 +69,65 @@ docker compose -f deploy/agent/compose.yaml --env-file deploy/agent/.env up -d -
 
 ### 3.3 Pair Using `--no-browser`
 
-The container [entrypoint.sh](../deploy/agent/entrypoint.sh) starts the Agent with `--no-browser --disable-no-sleep --config /state/agent.json --workspace /workspace`. Follow the logs to retrieve the pairing code:
+The container entrypoint [entrypoint.sh](../deploy/agent/entrypoint.sh) launches the Agent with `--no-browser --disable-no-sleep --config /state/agent.json --workspace /workspace`. Follow the container logs to copy the pairing URL and 10-character code:
 
 ```sh
 docker compose -f deploy/agent/compose.yaml logs -f agent
 ```
 
-Look for output similar to:
+Expected output:
 
 ```text
-🔗 Pair this device in your browser: https://mcp.example.com/manage?user_code=ABCDE12345
-🔑 Verify the device code: ABCDE-12345
+Pair this device in your browser: https://mcp.example.com/manage?user_code=ABCDE12345
+Verify the device code: ABCDE-12345
 ```
 
-1. Open the verification URL (or click **Enter Pairing Code** in `/manage` and enter `ABCDE-12345`).
-2. Choose the capability scope (**Read-only** / **Read & Write** / **Full Access**) and approval mode (**Full Access** / **Smart** / **Ask Every Time**), then authorize the device.
-3. Within seconds the logs report `Device marked as online`. The device identity persists in the `agent-state` volume across container restarts.
+1. Open the URL (or click **"Enter Pairing Code"** in `/manage`).
+2. Select the device's **Approval Mode** (**Full Access**, **Smart**, or **Ask Every Time**) and click **"Authorize Device"**.
+3. The device comes online within seconds; credentials persist inside `agent-state` across container restarts.
 
 ---
 
-## 4. Permission Layering & Local Approvals
+## 4. Usage Recommendations
 
-1. **Strict Read-Only Review**:
-   - Set `AGENT_WORKSPACE_MODE=ro` in `deploy/agent/.env` and recreate the container, and select **Read-only** in `/manage`.
-2. **Interactive Approval Inside the Container**:
-   - Set the device to **Smart** or **Ask Every Time** for dashboard confirmation, or enable `exec-only` / `strict` local terminal confirmation under advanced device settings in `/manage`:
-   - When a command pauses in `awaiting_approval`, inspect and decide from the host via `docker compose exec`:
-     ```sh
-     # List pending approvals
-     docker compose -f deploy/agent/compose.yaml exec agent \
-       node /app/dist/agent.js approvals /state/agent.json
-
-     # Approve or deny a specific call_id
-     docker compose -f deploy/agent/compose.yaml exec -it agent \
-       node /app/dist/agent.js decide /state/agent.json <CALL_ID> approve
-     ```
-3. **Verify Active Policy in `/manage`**:
-   - Click **Security Policy** on the device row in `/manage` to inspect the read-only summary (`workspace: "/workspace"`, `allowedDirectories: ["/workspace"]`, `blockedCommands`, and effective `capabilities`).
+- **Read-only code audits**: Set `AGENT_WORKSPACE_MODE=ro` in `deploy/agent/.env` and recreate the container so neither file tools nor shell commands can modify the host directory.
+- **Controlled edits & builds**: Set the device to **Smart** or **Ask Every Time** in `/manage`. Operations requiring approval return a direct `/manage?approve=<taskId>` link for one-click confirmation.
+- **Inspect active boundaries**: Open **Settings → Advanced** on the device card in `/manage` to inspect the read-only `/workspace` path, local trusted directories, blocked commands, and client version.
 
 ---
 
-## 5. Verifying Isolation
+## 5. Verification Steps
 
-After startup, verify that the container cannot escape its mounted workspace:
+1. Confirm non-root user and read-only rootfs:
 
-1. **Confirm non-root UID and read-only rootfs**:
-   ```sh
-   docker compose -f deploy/agent/compose.yaml exec agent id
-   # Expected: uid=1000(node) gid=1000(node) groups=1000(node)
+```sh
+docker compose -f deploy/agent/compose.yaml exec agent id
+# Expected: uid=1000(node) gid=1000(node) groups=1000(node)
 
-   docker compose -f deploy/agent/compose.yaml exec agent touch /app/should-fail 2>&1 || true
-   # Expected: Read-only file system
-   ```
-2. **Confirm unmounted host paths are invisible**:
-   - Verify unmounted host folders do not exist inside the container:
-     ```sh
-     docker compose -f deploy/agent/compose.yaml exec agent ls -la /home/node
-     ```
-   - Test via ChatGPT / MCP (`read_file` or `start_process`) that files under `/workspace` work as expected while host paths outside the mount are inaccessible.
+docker compose -f deploy/agent/compose.yaml exec agent touch /app/should-fail 2>&1 || true
+# Expected: Read-only file system
+```
+
+2. Confirm unmounted host directories are unreachable: run `ls -la /home/node` inside the container and verify attempts from ChatGPT (`read_file` or `start_process`) to read host paths outside `/workspace` fail while `/workspace` works normally.
 
 ---
 
 ## 6. Operations & Troubleshooting
 
-- **Check device status or generate a redacted diagnostics ZIP**:
+- **Check device status & export diagnostics**:
   ```sh
   docker compose -f deploy/agent/compose.yaml exec agent node /app/dist/agent.js status /state/agent.json
   docker compose -f deploy/agent/compose.yaml exec agent node /app/dist/remote-cli.js remote --config /state/agent.json --report
   ```
-- **Revoke pairing and stop container**:
+- **Unpair and tear down**:
   ```sh
   docker compose -f deploy/agent/compose.yaml exec agent node /app/dist/remote-cli.js remote --config /state/agent.json --logout
   docker compose -f deploy/agent/compose.yaml down
-  # Add -v to also delete the agent-state volume: docker compose -f deploy/agent/compose.yaml down -v
+  # Add -v only if you want to wipe agent-state
   ```
-- **Rebuild after pulling updates**:
+- **Rebuild after updates**:
   ```sh
-  git pull
-  docker compose -f deploy/agent/compose.yaml --env-file deploy/agent/.env up -d --build
+  git pull && docker compose -f deploy/agent/compose.yaml --env-file deploy/agent/.env up -d --build
   ```
-- **Linux host write permissions (`EACCES`)**:
-  - The container runs as UID/GID `1000` (`node`). If your Linux host workspace directory is owned by a different UID in `rw` mode, align ownership on a dedicated workspace directory (e.g. `chown 1000:1000 /path/to/workspace`) rather than switching the container to `root`.
-- **Optional Markdown-to-PDF (`write_pdf`) support**:
-  - Chromium is omitted by default to keep the image small. Extend `deploy/agent/Dockerfile` to install `chromium` and set `RCM_CHROME_PATH=/usr/bin/chromium` if needed.
+- **Linux `EACCES` on `/workspace`**: Ensure the mounted host folder is writable by UID/GID `1000:1000` rather than running the container as root.
+- **Using `write_pdf` Markdown rendering**: The minimal image omits Chromium; extend the Dockerfile with `chromium` and set `RCM_CHROME_PATH=/usr/bin/chromium` if needed.

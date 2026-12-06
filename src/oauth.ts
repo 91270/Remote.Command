@@ -335,13 +335,17 @@ export class OAuth {
         <input type="hidden" name="session_auth" value="1">
         <h2>授权连接</h2>
         <p><strong>${clientLabel}</strong> 请求通过账号 <strong>${accountLabel}</strong> 访问你已连接的设备，授权后将跳转至 <code>${redirectOrigin}</code>。</p>
-        <button type="submit" class="primary">确认授权</button>
+        <div class="oauth-card-actions">
+          <button type="submit" name="decision" value="approve" class="primary">确认授权</button>
+          <button type="submit" name="decision" value="deny" class="secondary">拒绝授权</button>
+        </div>
       </form>`;
       } else {
         cardBody = `<div class="login-card">
         <h2>授权连接</h2>
         <p><strong>${clientLabel}</strong> 请求访问权限，授权后将跳转至 <code>${redirectOrigin}</code>。</p>
         <a href="${escapeHtml(googleHref)}" class="primary button-link">使用 Google 账号继续</a>
+        <p class="login-footer-link"><a href="/manage">← 返回控制台</a></p>
       </div>`;
       }
 
@@ -356,6 +360,7 @@ export class OAuth {
   <link rel="icon" href="/icon.png" type="image/png" sizes="256x256">
   <link rel="icon" href="/favicon.ico" sizes="any">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <script src="/manage/assets/theme-init.js"></script>
   <link rel="stylesheet" href="/manage/assets/dashboard.css">
 </head>
 <body>
@@ -379,7 +384,7 @@ export class OAuth {
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'no-store',
         'Referrer-Policy': 'strict-origin',
-        'Content-Security-Policy': `default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self'; form-action 'self' ${rawRedirectOrigin}; frame-ancestors 'none'; base-uri 'none'`
+        'Content-Security-Policy': `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; form-action 'self' ${rawRedirectOrigin}; frame-ancestors 'none'; base-uri 'none'`
       }).end(html);
       return;
     }
@@ -407,6 +412,19 @@ export class OAuth {
     }
     if (limiter) limiter.reset('login_failure', ip);
     const authorizedUser = activeUser;
+
+    if (p.get('decision') === 'deny') {
+      this.store.audit('oauth_denied', {
+        clientId: client.clientId,
+        username: authorizedUser.email ?? authorizedUser.username
+      }, authorizedUser.id);
+      const denyRedirect = new URL(redirectUri);
+      denyRedirect.searchParams.set('error', 'access_denied');
+      denyRedirect.searchParams.set('state', p.get('state')!);
+      denyRedirect.searchParams.set('iss', this.cfg.origin);
+      res.writeHead(303, { Location: denyRedirect.href, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' }).end();
+      return;
+    }
 
     const redirect = new URL(redirectUri);
     const code = this.store.tx(() => {

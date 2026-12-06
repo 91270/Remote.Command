@@ -1,5 +1,5 @@
 import { FREE_QUOTA, platformNames, tierLabels, state } from './state.js';
-import { byId, node, button, notice, api, formatTime, relativeTime, formatAuditDetails, formatBytes, formatUptime, confirmAction } from './core.js';
+import { byId, node, button, notice, api, formatTime, relativeTime, formatAuditEvent, formatAuditDetails, formatBytes, formatUptime, confirmAction } from './core.js';
 import { evaluateDeviceVersion } from './devices.js';
 
 let refreshHandler = async () => {};
@@ -518,10 +518,12 @@ export async function refreshAdminFleet() {
   for (const r of records) {
     const tr = document.createElement('tr');
     const eventTd = node('td', 'audit-event');
-    eventTd.appendChild(node('code', '', r.event));
+    const eventBadge = node('span', 'audit-event-badge', formatAuditEvent(r.event));
+    eventBadge.title = r.event;
+    eventTd.appendChild(eventBadge);
     const detailsObj = r.userEmail ? { actor: r.userEmail, ...r.details } : r.details;
     const detailsTd = node('td', 'audit-details-cell');
-    detailsTd.appendChild(node('code', 'audit-details', formatAuditDetails(detailsObj)));
+    detailsTd.appendChild(node('span', 'audit-details', formatAuditDetails(detailsObj)));
     tr.append(node('td', 'tabular audit-time', formatTime(r.at)), eventTd, detailsTd);
     tbody.appendChild(tr);
   }

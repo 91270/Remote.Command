@@ -1,10 +1,7 @@
 import {
   ONBOARDING_STORAGE_KEY,
-  capabilityNames,
-  approvalModeLabels,
   remoteApprovalModeOptions,
   remoteApprovalModeLabels,
-  capabilityProfiles,
   platformNames,
   labels,
   state
@@ -45,7 +42,7 @@ function createSvgIcon(kind) {
 function closeActiveApprovalDropdown({ restoreFocus = false } = {}) {
   if (!activeApprovalDropdown) return;
   const { wrap, trigger, menu } = activeApprovalDropdown;
-  wrap.classList.remove('is-open');
+  wrap.classList.remove('is-open', 'drop-up');
   menu.hidden = true;
   trigger.setAttribute('aria-expanded', 'false');
   activeApprovalDropdown = null;
@@ -109,6 +106,10 @@ function buildApprovalDropdown(device) {
     }
     wrap.classList.add('is-open');
     menu.hidden = false;
+    const rect = trigger.getBoundingClientRect();
+    const menuH = menu.offsetHeight || 190;
+    const spaceBelow = window.innerHeight - rect.bottom;
+    wrap.classList.toggle('drop-up', spaceBelow < menuH + 16 && rect.top > menuH + 16);
     trigger.setAttribute('aria-expanded', 'true');
     activeApprovalDropdown = { wrap, trigger, menu };
     const selectedBtn = optionButtons.find(b => b.dataset.mode === wrap.dataset.mode) || optionButtons[0];
@@ -237,18 +238,6 @@ export function setDevicesTaskHandlers(handlers = {}) {
   };
 }
 
-export function resolveCapabilityProfile(device) {
-  const caps = Array.isArray(device.capabilities) ? device.capabilities : [];
-  if (caps.includes('exec')) return 'full';
-  if (caps.includes('write')) return 'readwrite';
-  return 'readonly';
-}
-
-export function formatCapabilities(caps) {
-  if (!Array.isArray(caps) || !caps.length) return '读取';
-  return caps.map(cap => capabilityNames[cap] || cap).join(' / ');
-}
-
 export function parseSemverParts(version) {
   if (typeof version !== 'string') return null;
   const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.exec(version.trim());
@@ -347,85 +336,6 @@ export function renderDevicePolicyDrawer(device) {
   const advDetails = node('details', 'advanced-settings-box');
   advDetails.appendChild(node('summary', '', '高级设置'));
 
-  if (!device.revoked) {
-    const grid = node('div', 'policy-controls-grid');
-
-    const capField = node('div', 'policy-control-field');
-    capField.appendChild(node('label', '', '设备能力限制'));
-    const capSelect = document.createElement('select');
-    capSelect.className = 'approval-select';
-    capSelect.setAttribute('aria-label', `${device.name} 设备能力限制`);
-    for (const [key, item] of Object.entries(capabilityProfiles)) {
-      const opt = document.createElement('option');
-      opt.value = key;
-      opt.textContent = item.label;
-      capSelect.appendChild(opt);
-    }
-    const currentCapKey = resolveCapabilityProfile(device);
-    capSelect.value = currentCapKey;
-    capSelect.addEventListener('change', async () => {
-      const nextKey = capSelect.value;
-      const profile = capabilityProfiles[nextKey] || capabilityProfiles.full;
-      capSelect.disabled = true;
-      try {
-        await api(`devices/${device.id}/policy`, {
-          capabilities: profile.capabilities,
-          approvalMode: device.approvalMode || 'client',
-          remoteApprovalMode: device.remoteApprovalMode || 'full'
-        });
-        notice(
-          device.online
-            ? `已将「${device.name}」的设备能力调整为「${profile.label}」。`
-            : `已保存「${device.name}」的设备能力设置，设备上线后会自动同步。`
-        );
-        await refreshHandler();
-      } catch (err) {
-        capSelect.value = currentCapKey;
-        notice(err.message, true);
-      } finally {
-        capSelect.disabled = false;
-      }
-    });
-    capField.appendChild(capSelect);
-    grid.appendChild(capField);
-
-    const localField = node('div', 'policy-control-field');
-    localField.appendChild(node('label', '', '本机终端确认'));
-    const localSelect = document.createElement('select');
-    localSelect.className = 'approval-select';
-    localSelect.setAttribute('aria-label', `${device.name} 本机终端确认`);
-    for (const [val, labelText] of Object.entries(approvalModeLabels)) {
-      const opt = document.createElement('option');
-      opt.value = val;
-      opt.textContent = labelText;
-      localSelect.appendChild(opt);
-    }
-    const currentLocalMode = device.approvalMode || 'client';
-    localSelect.value = currentLocalMode;
-    localSelect.addEventListener('change', async () => {
-      const nextMode = localSelect.value;
-      localSelect.disabled = true;
-      try {
-        await api(`devices/${device.id}/policy`, {
-          capabilities: Array.isArray(device.capabilities) && device.capabilities.length ? device.capabilities : ['read', 'write', 'exec'],
-          approvalMode: nextMode,
-          remoteApprovalMode: device.remoteApprovalMode || 'full'
-        });
-        notice(`已更新「${device.name}」的本机终端确认设置：${approvalModeLabels[nextMode] || nextMode}。`);
-        await refreshHandler();
-      } catch (err) {
-        localSelect.value = currentLocalMode;
-        notice(err.message, true);
-      } finally {
-        localSelect.disabled = false;
-      }
-    });
-    localField.appendChild(localSelect);
-    grid.appendChild(localField);
-
-    advDetails.appendChild(grid);
-  }
-
   if (policy) {
     const trustedDirs = Array.isArray(policy.allowedDirectories) ? policy.allowedDirectories : [];
     const dirSec = node('div', 'policy-section');
@@ -494,12 +404,33 @@ export function renderDevicePolicyDrawer(device) {
   advDetails.appendChild(runtimeSec);
 
   drawer.appendChild(advDetails);
+
+  if (!device.revoked) {
+    const footer = node('div', 'policy-drawer-footer');
+    footer.appendChild(node('span', 'subtle', '设备管理'));
+    const footerActions = node('div', 'policy-drawer-footer-actions');
+    footerActions.appendChild(button('重命名', 'secondary btn-sm', async () => {
+      const renamed = await confirmAction('重命名设备', `修改「${device.name}」的显示名称。`, device.name);
+      if (!renamed) return;
+      await api(`devices/${device.id}/rename`, { name: renamed });
+      notice('设备名称已更新。');
+      await refreshHandler();
+    }));
+    footerActions.appendChild(button(device.online ? '停用' : '移除', 'danger btn-sm', async () => {
+      if (!await confirmAction('停用设备', `确认停用「${device.name}」？停用后该设备无法继续接收调用，需要重新配对。`)) return;
+      await api(`devices/${device.id}/revoke`, {});
+      notice(`已停用设备「${device.name}」。`);
+      await refreshHandler();
+    }));
+    footer.appendChild(footerActions);
+    drawer.appendChild(footer);
+  }
   return drawer;
 }
 
 export function renderDevices({ preserveEditing = false } = {}) {
   const container = byId('devices');
-  if (preserveEditing && container.querySelector('.approval-dropdown.is-open, .approval-dropdown[data-saving="1"], .approval-select:focus')) {
+  if (preserveEditing && container.querySelector('.approval-dropdown.is-open, .approval-dropdown[data-saving="1"]')) {
     state.deferredDeviceRender = true;
     return;
   }
@@ -532,7 +463,20 @@ export function renderDevices({ preserveEditing = false } = {}) {
   });
 
   if (!visible.length) {
-    container.appendChild(node('div', 'empty-state', state.devices.length ? '没有匹配的设备。' : '点击右上角「+ 添加设备」，在电脑上运行安装命令即可完成连接。'));
+    if (state.devices.length && (query || statusFilter)) {
+      const empty = node('div', 'empty-state empty-filter-state');
+      empty.append(
+        node('span', '', '没有符合筛选条件的设备。'),
+        button('重置筛选', 'text-button', () => {
+          byId('device-search').value = '';
+          byId('device-status').value = '';
+          renderDevices();
+        })
+      );
+      container.appendChild(empty);
+    } else {
+      container.appendChild(node('div', 'empty-state', state.devices.length ? '没有匹配的设备。' : '点击右上角「+ 添加设备」，在电脑上运行安装命令即可完成连接。'));
+    }
     return;
   }
 
@@ -581,19 +525,6 @@ export function renderDevices({ preserveEditing = false } = {}) {
       if (!device.online) {
         actions.appendChild(button('重连', 'primary', () => openDeviceDialog({ mode: 'reconnect', device })));
       }
-      actions.appendChild(button('重命名', 'secondary', async () => {
-        const renamed = await confirmAction('重命名设备', `修改「${device.name}」的显示名称。`, device.name);
-        if (!renamed) return;
-        await api(`devices/${device.id}/rename`, { name: renamed });
-        notice('设备名称已更新。');
-        await refreshHandler();
-      }));
-      actions.appendChild(button(device.online ? '停用' : '移除', 'danger', async () => {
-        if (!await confirmAction('停用设备', `确认停用「${device.name}」？停用后该设备无法继续接收调用，需要重新配对。`)) return;
-        await api(`devices/${device.id}/revoke`, {});
-        notice(`已停用设备「${device.name}」。`);
-        await refreshHandler();
-      }));
     } else {
       actions.appendChild(button('删除记录', 'secondary', async () => {
         if (!await confirmAction('删除设备记录', `确认删除「${device.name}」的记录？历史调用与安全日志会继续保留。`)) return;
@@ -728,6 +659,18 @@ export function applyOverviewDevicesState(overview, { notifyOnline = true } = {}
   state.deviceOnboarding = overview.deviceOnboarding && typeof overview.deviceOnboarding === 'object' ? overview.deviceOnboarding : {};
   state.gatewayHealth = overview.gatewayHealth && typeof overview.gatewayHealth === 'object' ? overview.gatewayHealth : null;
   renderDevices({ preserveEditing: true });
+
+  if (!state.clientConnectUserToggled) {
+    const activeDevices = state.devices.filter(d => !d.revoked).length;
+    const connectBody = byId('client-connect-body');
+    const toggleBtn = byId('toggle-client-connect');
+    if (connectBody && toggleBtn) {
+      const shouldCollapse = activeDevices > 0;
+      connectBody.hidden = shouldCollapse;
+      toggleBtn.textContent = shouldCollapse ? '展开教程' : '收起';
+      toggleBtn.setAttribute('aria-expanded', shouldCollapse ? 'false' : 'true');
+    }
+  }
 
   const tracker = state.onboardingTracker;
   if (tracker && !tracker.dismissed && tracker.userId === state.currentSession?.userId) {

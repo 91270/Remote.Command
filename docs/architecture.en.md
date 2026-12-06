@@ -1,56 +1,63 @@
 [中文](architecture.md) · [English](architecture.en.md)
 
-# System Architecture & Core Reuse
+# System Architecture & Core Integration
 
-This document describes the architecture, task synchronization, recovery semantics, and Desktop Commander core reuse in **Remote.Command**. Historical notes on the upstream 0.3.3/0.3.4 hosted service are kept in [Official Architecture](official-architecture.md) and [Client Analysis](client-analysis.md) (in Chinese).
+This document outlines the architecture of **Remote.Command**, its layered responsibilities, security boundaries, and how it builds on the upstream Desktop Commander MIT core. Historical 2026-11 notes on upstream `0.3.3`/`0.3.4` are archived in [Client Analysis](client-analysis.md) and [Official Architecture](official-architecture.md).
 
 ---
 
-## Overview
+## Architecture Overview
 
 ```mermaid
 flowchart LR
-    User["ChatGPT / Codex / MCP Client"] -->|OAuth S256 & Streamable HTTP| Nginx["Host Nginx (Domain / TLS)"]
-    Owner["Web Dashboard (/manage)"] -->|Google OIDC & Device Mgmt| Nginx
+    User["ChatGPT / AI Clients"] -->|OAuth S256 & Streamable HTTP| Nginx["Reverse Proxy Nginx (Domain / TLS)"]
+    Owner["Web Console (/manage)"] -->|Google Sign-In & Device Control| Nginx
     Agent["Device Agent"] -->|Outbound HTTPS Long Polling (/device/sync)| Nginx
     Nginx -->|Reverse Proxy :8787| Gateway["Gateway Container"]
     Gateway --> Storage["SQLite (Users / Devices / Tasks / Quotas / Audit)"]
     Agent -->|stdio| Core["Desktop Commander 0.3.3 Core"]
-    Operator["Local Terminal Approval (Optional)"] --> Agent
 ```
 
 ---
 
-## Core Reuse Baseline
+## Layered Responsibilities
 
-- **Upstream baseline**: [@wonderwhy-er/desktop-commander@0.3.3](https://www.npmjs.com/package/@wonderwhy-er/desktop-commander/v/0.3.3) (Git commit `bce370e9395f5bc74eda34913e5ae1dee48df8f8`).
-- **Adapter layer**: `src/dc-core.ts` boots the MIT local core and swaps out upstream telemetry, rollouts, feedback submission, and welcome pages for local adapters; tool config and history are stored inside each device's private state directory.
-- **Exposed surface**: 25 Desktop Commander tools and 2 MCP App resources, preserving text, image payloads, `structuredContent`, and `_meta`.
-- **License & manifest**: [MIT License](../vendor/desktop-commander-full/LICENSE) · [Local Changes](../vendor/desktop-commander-full/NOTICE.md) · [File Manifest](../vendor/desktop-commander-full/manifest.json) · [Regeneration Script](../scripts/prepare-dc-core.mjs)
-
----
-
-## Component Responsibilities
-
-| Component | Implementation Details |
+| Layer | Responsibility |
 | --- | --- |
-| **MCP Gateway** | Serves Streamable HTTP (`/mcp`), OAuth 2.0 S256 with Dynamic Client Registration (`/oauth/register`), device routing, task queue, and result queries. The Docker image packages only Gateway runtime dependencies, tool schemas, and the web dashboard. |
-| **Multi-Tenancy & Accounts** | `/manage` authenticates via Google OIDC and isolates devices, tasks, and OAuth grants by `user_id`. Supports admin allowlist (`ADMIN_GOOGLE_EMAILS`), registration modes (`invite_only` / `open` / `closed`), invite codes, Free (10,000 billable device calls/month) and Pro redeem codes, plus an admin panel. |
-| **Device Pairing & Sync** | Supports S256 browser short-code pairing and 10-minute one-time pairing codes; device credentials are generated locally by the Agent and stored hashed on the server. The Agent connects outbound via `/device/sync` with 25s HTTP Long Polling (backed by `SyncHub`, compatible with short-polling Agents) to receive tasks, cancellations, and policy/permission updates. |
-| **Local Executor** | The Agent marks itself online only after stdio `listTools` succeeds. If the child process exits unexpectedly, it withdraws online status, restarts with backoff, and the Gateway pauses dispatch until healthy. |
-| **Recovery & Outcome Certainty** | SQLite persists task states and leases (6 minutes default, renewed during execution). Completed local results are written to `<stateDir>/pending-results` before reporting and deleted only after Gateway acknowledgment, allowing automatic replay and deduplication on reconnect or restart. Unconfirmed interrupts include a structured `outcome` reason. |
-| **Security & Approvals** | Capabilities (`read` / `write` / `exec`) and 3-tier remote approval modes (`full` / `smart` / `ask`, with 1-click `/manage?approve=<taskId>` links and remembered allow rules) are configured independently in `/manage`, alongside orthogonal local terminal `y/n` confirmation (`approvalMode`: `client` / `exec-only` / `strict`). File tools validate `workspace` and `allowedDirectories` after path resolution. Executed commands inherit the OS permissions of the Agent user; for OS-level sandboxing, use the [Agent Docker Isolation Guide](agent-isolation.en.md). |
-| **Retention & Queue Limits** | Per-device limits: **4 concurrent active tasks** and **64 queued tasks** (per-user: 8 active, 128 queued; queued tasks expire after 15 minutes). Task payloads purge **30 minutes** after completion by default (`RCM_RESULT_TTL_MINUTES`), metadata is kept for **7 days**, redacted usage events for **210 days**, and audit logs for **90 days**. |
-| **Deployment & Diagnostics** | The Gateway container binds `0.0.0.0:8787` by default (restrict to `127.0.0.1` via `GATEWAY_BIND_IP`) behind host Nginx TLS. The Agent supports user-level background services (`service`), self-upgrades (`upgrade`), and `--report` structured `[PASS]`/`[WARN]`/`[FAIL]` terminal self-checks with redacted diagnostics ZIP export; `/manage` surfaces offline device troubleshooting hints and an admin system health snapshot (`GET /manage/api/admin/health`). Persistent file logs omit task payloads by default. |
+| **MCP Gateway** | Serves Streamable HTTP (`/mcp`), OAuth 2.0 PKCE + Dynamic Client Registration (`/oauth/register`), device routing, task queues, and result lookups. |
+| **Accounts & Quotas** | `/manage` uses Google Sign-In to isolate each user's devices, tasks, and authorized clients, with invite-only/open registration, Free 10,000 monthly quotas, Pro redeem codes, and admin governance. |
+| **Device Pairing & Sync** | Supports browser short-code pairing and 10-minute invite tokens; only credential hashes are stored server-side. The Agent maintains a 25-second `/device/sync` HTTP long poll for dispatches, cancellations, and policy sync. |
+| **Execution & Recovery** | The Agent announces availability only after its local stdio core responds ready. Completed results buffer under `<stateDir>/pending-results` before gateway ack; interrupted calls report explicit certainty metadata without blind replay. |
+| **Console & Diagnostics** | Regular users manage devices, usage trends, plans, and localized activity logs; Gateway/Agent health metrics, fleet version tracking, and system policies are isolated in the Admin section. |
 
 ---
 
-## Comparison with Upstream Hosted Architecture
+## Security Boundaries & Approvals
 
-| Area | Upstream Hosted Service (0.3.3/0.3.4 notes) | Self-Hosted Remote.Command |
+- **Workspace & path checks**: Each Agent binds a default workspace directory and resolves real paths (including symlinks) before allowing file tools outside the workspace or local trusted directories. The Agent's own state and config directories remain strictly off-limits.
+- **Unified Approval Modes**: Every device is governed in `/manage` by a single real-time **Approval Mode**:
+  - **Full Access**: Executes requests inside and outside the workspace without console pauses.
+  - **Smart**: Evaluates risk inside the workspace and trusted directories (with optional remembered rules), while always requiring console approval—without remembering rules—for paths outside them.
+  - **Ask Every Time**: Pauses every read, write, and shell command for explicit console approval.
+- **OS-level container isolation**: Approved shell commands run under the Agent's OS user permissions. When strict filesystem isolation for shell execution is needed, run the Agent via the non-root Docker template in [Agent Docker Hard Isolation](agent-isolation.en.md).
+- **Queue limits & retention**: Per-device limits are 4 concurrent running calls and 64 queued calls (8 concurrent and 128 queued per user; queued calls expire after 15 minutes). Call arguments and outputs purge automatically after 30 minutes while summary records remain.
+
+---
+
+## Bundled Core Baseline
+
+- **Upstream baseline**: [@wonderwhy-er/desktop-commander@0.3.3](https://www.npmjs.com/package/@wonderwhy-er/desktop-commander/v/0.3.3) (MIT, commit `bce370e9395f5bc74eda34913e5ae1dee48df8f8`).
+- **Local adapter**: `src/dc-core.ts` spawns the local MIT core with local adapters replacing upstream telemetry, rollouts, feedback submission, and welcome pages, keeping core config inside the private state directory.
+- **Exposed surface**: 25 file, search, and terminal tools plus 2 MCP App HTML resources, preserving text, images, and structured outputs.
+- **License & manifest**: [MIT License](../vendor/desktop-commander-full/LICENSE) · [Local Notice](../vendor/desktop-commander-full/NOTICE.md) · [Manifest](../vendor/desktop-commander-full/manifest.json) · [Build Script](../scripts/prepare-dc-core.mjs)
+
+---
+
+## Comparison With Earlier Upstream Hosted Design
+
+| Aspect | Upstream Hosted Design (0.3.3/0.3.4) | Remote.Command Self-Hosted |
 | --- | --- | --- |
-| **Auth & Onboarding** | Upstream OAuth + DCR and hosted accounts | Google OIDC multi-tenancy + self-hosted OAuth S256 / DCR |
-| **Task Transport** | Supabase Realtime Broadcast + PostgREST claim + optional MQTT hints | Single outbound HTTPS long-polling channel (`/device/sync`) + SQLite lease transactions |
-| **Tools & Resources** | 25 local tools + 2 MCP App resources | Same 25 local tools and 2 MCP App resources |
-| **Queries & Review** | `get_tool_result`, `list_remote_tool_calls`, `review_device_call` | Compatible tools plus `cancel_tool_call`, 3-tier remote approval (`full` / `smart` / `ask`), and orthogonal `client` / `exec-only` / `strict` local confirmation |
-| **Operations & Privacy** | Upstream dashboard and managed cleanup | Self-hosted `/manage` dashboard, online SQLite backup/restore, 30-min payload TTL, local diagnostics ZIP |
+| **Auth & Accounts** | Hosted accounts & OAuth | Google Sign-In isolation + OAuth 2.0 DCR / PKCE |
+| **Task Channel** | Supabase Broadcast + PostgREST + MQTT | Single outbound HTTPS long poll (`/device/sync`) + SQLite task leases |
+| **Access Control** | Client flags & preview review | Unified workspace realpath checks + 3-mode dashboard approval |
+| **Operations & Privacy** | Managed dashboard & hosted retention | Self-hosted `/manage`, 30-minute payload purge, online backups, redacted diagnostics |

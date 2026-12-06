@@ -1,5 +1,5 @@
 import { capabilityNames, terminalStates, state } from './state.js';
-import { byId, node, button, statePill, api, formatTime, formatAuditDetails, notice } from './core.js';
+import { byId, node, button, statePill, api, formatTime, formatAuditEvent, formatAuditDetails, notice } from './core.js';
 
 export function renderTaskStatusCell(t) {
   const frag = document.createDocumentFragment();
@@ -72,8 +72,21 @@ export async function refreshTasks() {
   tbody.replaceChildren();
   if (!filtered.length) {
     const tr = document.createElement('tr');
-    const td = node('td', 'subtle', '暂无匹配的任务记录。');
+    const td = document.createElement('td');
     td.colSpan = 5;
+    td.className = 'subtle';
+    if (selectedDevice || statusFilter) {
+      td.append(
+        node('span', '', '没有符合筛选条件的调用记录。 '),
+        button('重置筛选', 'text-button', async () => {
+          byId('task-device').value = '';
+          byId('task-status').value = '';
+          await refreshTasks();
+        })
+      );
+    } else {
+      td.textContent = '暂无调用记录。';
+    }
     tr.appendChild(td);
     tbody.appendChild(tr);
   } else {
@@ -82,7 +95,7 @@ export async function refreshTasks() {
       const devName = state.devices.find(d => d.id === t.device)?.name || t.device.slice(0, 8);
       const actionTd = node('td', 'task-action');
       if (t.status === 'awaiting_approval' && t.approvalSource === 'remote') {
-        actionTd.appendChild(button('去审批', 'primary', () => openRemoteApproval(t.id)));
+        actionTd.appendChild(button('去审批', 'primary btn-sm', () => openRemoteApproval(t.id)));
       }
       actionTd.appendChild(button('查看', 'text-button', () => openTask(t.id)));
       tr.append(
@@ -103,11 +116,31 @@ export function renderAudit() {
   const query = byId('audit-search').value.trim().toLowerCase();
   const tbody = byId('audit');
   tbody.replaceChildren();
-  const rows = state.auditRecords.filter(r => !query || r.event.toLowerCase().includes(query) || JSON.stringify(r.details).toLowerCase().includes(query));
+  const rows = state.auditRecords.filter(r => {
+    if (!query) return true;
+    const eventLabel = formatAuditEvent(r.event).toLowerCase();
+    const detailsText = formatAuditDetails(r.details).toLowerCase();
+    return r.event.toLowerCase().includes(query)
+      || eventLabel.includes(query)
+      || detailsText.includes(query)
+      || JSON.stringify(r.details).toLowerCase().includes(query);
+  });
   if (!rows.length) {
     const tr = document.createElement('tr');
-    const td = node('td', 'subtle', '暂无审计记录。');
+    const td = document.createElement('td');
     td.colSpan = 3;
+    td.className = 'subtle';
+    if (query && state.auditRecords.length) {
+      td.append(
+        node('span', '', '没有匹配的审计记录。 '),
+        button('清空搜索', 'text-button', () => {
+          byId('audit-search').value = '';
+          renderAudit();
+        })
+      );
+    } else {
+      td.textContent = '暂无安全日志。';
+    }
     tr.appendChild(td);
     tbody.appendChild(tr);
     return;
@@ -115,9 +148,11 @@ export function renderAudit() {
   for (const r of rows) {
     const tr = document.createElement('tr');
     const eventTd = node('td', 'audit-event');
-    eventTd.appendChild(node('code', '', r.event));
+    const eventBadge = node('span', 'audit-event-badge', formatAuditEvent(r.event));
+    eventBadge.title = r.event;
+    eventTd.appendChild(eventBadge);
     const detailsTd = node('td', 'audit-details-cell');
-    detailsTd.appendChild(node('code', 'audit-details', formatAuditDetails(r.details)));
+    detailsTd.appendChild(node('span', 'audit-details', formatAuditDetails(r.details)));
     tr.append(
       node('td', 'tabular audit-time', formatTime(r.at)),
       eventTd,
@@ -164,7 +199,7 @@ export async function updateTask(id, { seq } = {}) {
     const isRemote = t.approvalSource === 'remote';
     approvalEl.textContent = isRemote
       ? '该操作正在等待你在控制台批准，请点击「前往审批」核对参数后确认执行。'
-      : '请在设备终端查看确认提示并选择是否放行。';
+      : '该操作正在等待审批确认。';
     if (openApprovalBtn) openApprovalBtn.hidden = !isRemote;
   } else {
     approvalEl.hidden = true;

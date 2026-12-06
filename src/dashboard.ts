@@ -15,6 +15,7 @@ const pairingCode = z.string().trim().regex(/^[A-Za-z0-9-]{4,32}$/);
 const oauthClientId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 const redeemCodeInput = z.string().trim().min(4).max(64).regex(/^[A-Za-z0-9-]+$/);
 const assets = new Map([
+  ['/manage/assets/theme-init.js', ['theme-init.js', 'text/javascript; charset=utf-8']],
   ['/manage/assets/dashboard.css', ['dashboard.css', 'text/css; charset=utf-8']],
   ['/manage/assets/dashboard.js', ['dashboard.js', 'text/javascript; charset=utf-8']],
   ['/manage/assets/dashboard/state.js', ['dashboard/state.js', 'text/javascript; charset=utf-8']],

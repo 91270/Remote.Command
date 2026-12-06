@@ -2081,7 +2081,7 @@ test('Unified workspace, symlink escalation, internal stateDir/configFile hard b
   } finally {
     await client?.close().catch(() => {});
     await Promise.all([stop(agent), stop(gateway)]);
-    await rm(temp, { recursive: true, force: true });
+    await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 });

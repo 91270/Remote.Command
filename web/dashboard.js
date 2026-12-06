@@ -24,13 +24,24 @@ import {
   refreshAdminFleet, refreshAdminPolicy
 } from './dashboard/admin.js';
 
+function setMobileSidebarOpen(open) {
+  const sidebar = byId('app-sidebar');
+  const backdrop = byId('sidebar-backdrop');
+  const toggle = byId('mobile-menu-toggle');
+  if (sidebar) sidebar.classList.toggle('is-mobile-open', Boolean(open));
+  if (backdrop) backdrop.hidden = !open;
+  if (toggle) toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+
 function showLogin() {
+  setMobileSidebarOpen(false);
   stopOnlineWatch();
   clearNoticeTimer();
   closeTaskDetail();
   resetAdminFormStates();
   clearOnboardingMemory();
   state.expandedPolicyDevices.clear();
+  state.clientConnectUserToggled = false;
   state.csrf = '';
   state.currentSession = null;
   state.currentPlanQuota = null;
@@ -121,8 +132,11 @@ function switchPanel(name) {
   if (!panels[name]) return;
   if (name.startsWith('admin-') && state.currentSession?.role !== 'admin') return;
   state.activePanel = name;
+  setMobileSidebarOpen(false);
   byId('page-title').textContent = panels[name][0];
   byId('page-description').textContent = panels[name][1];
+  const mobileTitle = byId('mobile-page-title');
+  if (mobileTitle) mobileTitle.textContent = panels[name][0];
   document.querySelectorAll('.panel').forEach(panel => {
     panel.hidden = panel.id !== 'panel-' + name;
   });
@@ -278,6 +292,25 @@ byId('profile-trigger').addEventListener('click', () => {
   switchPanel('settings');
   act(refresh);
 });
+byId('profile-trigger').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault();
+    switchPanel('settings');
+    act(refresh);
+  }
+});
+
+byId('mobile-menu-toggle')?.addEventListener('click', () => {
+  const isOpen = byId('app-sidebar')?.classList.contains('is-mobile-open');
+  setMobileSidebarOpen(!isOpen);
+});
+byId('sidebar-backdrop')?.addEventListener('click', () => setMobileSidebarOpen(false));
+byId('mobile-add-device')?.addEventListener('click', () => openDeviceDialog({ mode: 'add' }));
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && byId('app-sidebar')?.classList.contains('is-mobile-open')) {
+    setMobileSidebarOpen(false);
+  }
+});
 
 document.querySelectorAll('.nav-link').forEach(link => {
   link.addEventListener('click', () => {
@@ -301,6 +334,25 @@ document.querySelectorAll('.client-toggle').forEach(btn => {
     target.hidden = !target.hidden;
     btn.textContent = target.hidden ? '展开' : '收起';
   });
+});
+
+byId('quick-copy-mcp')?.addEventListener('click', () => act(() => copyElement('mcp-url', '已复制 MCP Server URL。')));
+byId('toggle-client-connect')?.addEventListener('click', () => {
+  const body = byId('client-connect-body');
+  const btn = byId('toggle-client-connect');
+  if (!body || !btn) return;
+  state.clientConnectUserToggled = true;
+  body.hidden = !body.hidden;
+  btn.textContent = body.hidden ? '展开教程' : '收起';
+  btn.setAttribute('aria-expanded', body.hidden ? 'false' : 'true');
+});
+byId('toggle-prompt-library')?.addEventListener('click', () => {
+  const body = byId('prompt-library-body');
+  const btn = byId('toggle-prompt-library');
+  if (!body || !btn) return;
+  body.hidden = !body.hidden;
+  btn.textContent = body.hidden ? '展开模板' : '收起';
+  btn.setAttribute('aria-expanded', body.hidden ? 'false' : 'true');
 });
 
 document.querySelectorAll('.copy-prompt').forEach(btn => {
@@ -544,13 +596,6 @@ byId('refresh-now').addEventListener('click', () => act(refresh));
 document.querySelectorAll('[data-close]').forEach(close => close.addEventListener('click', () => close.closest('dialog').close()));
 
 // --- Admin Console Event Bindings ---
-document.querySelectorAll('.admin-jump').forEach(btn => {
-  btn.addEventListener('click', () => {
-    switchPanel(btn.dataset.jumpPanel);
-    act(refresh);
-  });
-});
-
 document.querySelectorAll('[data-admin-codes]').forEach(btn => {
   btn.addEventListener('click', () => {
     state.activeAdminCodes = btn.dataset.adminCodes === 'redeem' ? 'redeem' : 'invites';
