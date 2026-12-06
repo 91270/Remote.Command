@@ -63,8 +63,8 @@ export class DeviceFlow {
   verify(
     code: string,
     name: string | undefined,
-    caps: Capability[],
-    approve: boolean,
+    caps: Capability[] = ['read', 'write', 'exec'],
+    approve: boolean = true,
     userId?: string,
     approvalMode: ApprovalMode = 'client',
     remoteApprovalMode: RemoteApprovalMode = 'full'
@@ -112,7 +112,7 @@ export class DeviceFlow {
       const created = this.store.createPairedDevice(
         enrollment.name,
         credential,
-        enrollment.caps ?? ['read'],
+        enrollment.caps ?? ['read', 'write', 'exec'],
         enrollment.userId,
         enrollment.approvalMode ?? 'client',
         enrollment.remoteApprovalMode ?? 'full',

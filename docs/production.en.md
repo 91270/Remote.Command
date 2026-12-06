@@ -15,9 +15,9 @@ Pick the deployment path matching your environment. Standard deployments pulling
 
 | Deployment Mode | Files Needed | Notes |
 | --- | --- | --- |
-| **Docker Compose + Host Nginx** | `remote-command-0.7.3-compose.yaml` + Nginx site config | Run Compose and Nginx directly on a Linux host |
+| **Docker Compose + Host Nginx** | `remote-command-0.8.0-compose.yaml` + Nginx site config | Run Compose and Nginx directly on a Linux host |
 | **BT Panel (aaPanel) / 1Panel** | Single `compose.yaml` (paste or import) | Manage Compose and HTTPS reverse proxy through panel UI |
-| **Offline Image / Source Build** | `remote-command-0.7.3-deploy.tar.gz` + offline image | For air-gapped hosts, local image builds, or running `verify-deploy.mjs` / `backup.mjs` (see Sections 2 & 6) |
+| **Offline Image / Source Build** | `remote-command-0.8.0-deploy.tar.gz` + offline image | For air-gapped hosts, local image builds, or running `verify-deploy.mjs` / `backup.mjs` (see Sections 2 & 6) |
 | **Local Dev & Tunnel** | Repository checkout + Cloudflare Tunnel | Debug locally without a public server via [Development Setup Guide](development.en.md) |
 
 ### 1.1 Architecture & Prerequisites
@@ -45,11 +45,11 @@ The Gateway exclusively authenticates users via **Google OIDC** (no local passwo
 
 ### 1.3 Docker Compose + Host Nginx
 
-1. Create a deployment directory, download `remote-command-0.7.3-compose.yaml`, and prepare `./data` owned by UID/GID `1000:1000` (if your GHCR package is private, sign in first with `docker login ghcr.io` using a token with `read:packages`):
+1. Create a deployment directory, download `remote-command-0.8.0-compose.yaml`, and prepare `./data` owned by UID/GID `1000:1000` (if your GHCR package is private, sign in first with `docker login ghcr.io` using a token with `read:packages`):
 
 ```sh
 mkdir -p remote-command && cd remote-command
-curl -fL https://github.com/91270/Remote.Command/releases/download/v0.7.3/remote-command-0.7.3-compose.yaml -o compose.yaml
+curl -fL https://github.com/91270/Remote.Command/releases/download/v0.8.0/remote-command-0.8.0-compose.yaml -o compose.yaml
 sudo install -d -m 0700 -o 1000 -g 1000 ./data
 ```
 
@@ -76,7 +76,7 @@ docker compose logs --tail 50 gateway
 4. Download [remote-command.conf](../deploy/nginx/remote-command.conf) into your enabled Nginx site directory (for example `/etc/nginx/conf.d/remote-command.conf`), update `server_name`, `ssl_certificate`, and `ssl_certificate_key`, and reload Nginx:
 
 ```sh
-sudo curl -fL https://raw.githubusercontent.com/91270/Remote.Command/v0.7.3/deploy/nginx/remote-command.conf -o /etc/nginx/conf.d/remote-command.conf
+sudo curl -fL https://raw.githubusercontent.com/91270/Remote.Command/v0.8.0/deploy/nginx/remote-command.conf -o /etc/nginx/conf.d/remote-command.conf
 # Edit /etc/nginx/conf.d/remote-command.conf with your domain and SSL certificate paths
 sudo nginx -t && sudo systemctl reload nginx
 ```
@@ -102,10 +102,10 @@ GATEWAY_BIND_IP=127.0.0.1
 EOF
 ```
 
-2. Download `remote-command-0.7.3-compose.yaml` and start the Gateway container (or paste [compose.yaml](../compose.yaml) into BT **Docker → Compose** using the `.env` file above—no source archive required):
+2. Download `remote-command-0.8.0-compose.yaml` and start the Gateway container (or paste [compose.yaml](../compose.yaml) into BT **Docker → Compose** using the `.env` file above—no source archive required):
 
 ```sh
-curl -fL https://github.com/91270/Remote.Command/releases/download/v0.7.3/remote-command-0.7.3-compose.yaml -o compose.yaml
+curl -fL https://github.com/91270/Remote.Command/releases/download/v0.8.0/remote-command-0.8.0-compose.yaml -o compose.yaml
 docker compose up -d --wait
 docker compose logs --tail 50 gateway
 ```
@@ -143,7 +143,7 @@ location ^~ /.well-known/oauth- {
 ```sh
 mkdir -p /opt/remote-command && cd /opt/remote-command
 sudo install -d -m 0700 -o 1000 -g 1000 ./data
-curl -fL https://github.com/91270/Remote.Command/releases/download/v0.7.3/remote-command-0.7.3-compose.yaml -o compose.yaml
+curl -fL https://github.com/91270/Remote.Command/releases/download/v0.8.0/remote-command-0.8.0-compose.yaml -o compose.yaml
 cat <<'EOF' > .env && chmod 600 .env
 PUBLIC_ORIGIN=https://mcp.example.com
 GOOGLE_CLIENT_ID=your-web-client-id
@@ -203,11 +203,11 @@ networks:
 
 ### Using the Full Bundle & Offline Image Tarball
 
-1. On a machine with internet access, download `remote-command-0.7.3-deploy.tar.gz` and `remote-command-0.7.3-gateway-linux-amd64.tar.gz` from [GitHub Releases](https://github.com/91270/Remote.Command/releases/tag/v0.7.3), transfer them to the target server, extract the bundle, and prepare `./data`:
+1. On a machine with internet access, download `remote-command-0.8.0-deploy.tar.gz` and `remote-command-0.8.0-gateway-linux-amd64.tar.gz` from [GitHub Releases](https://github.com/91270/Remote.Command/releases/tag/v0.8.0), transfer them to the target server, extract the bundle, and prepare `./data`:
 
 ```sh
 mkdir -p remote-command && cd remote-command
-tar -xzf /path/to/remote-command-0.7.3-deploy.tar.gz --strip-components=1
+tar -xzf /path/to/remote-command-0.8.0-deploy.tar.gz --strip-components=1
 sudo install -d -m 0700 -o 1000 -g 1000 ./data
 ```
 
@@ -221,7 +221,7 @@ cp deploy/production.env.example .env && chmod 600 .env
 3. Load the `linux/amd64` archive (ensure `image:` in `compose.yaml` matches the loaded tag) and start with `--pull never`:
 
 ```sh
-docker image load -i /path/to/remote-command-0.7.3-gateway-linux-amd64.tar.gz
+docker image load -i /path/to/remote-command-0.8.0-gateway-linux-amd64.tar.gz
 docker compose up -d --pull never --wait
 ```
 
@@ -248,7 +248,7 @@ docker compose up -d --pull never --wait
 ## 3. Upgrades & Rollbacks
 
 1. **Back up first**: Take and verify an online SQLite backup (Section 6), and keep the previous image tag, `compose.yaml`, `.env`, and key files.
-2. **Update image**: The default `compose.yaml` tracks `:latest` for the latest stable release; preserve the same `./data` mount and `.env`, then run (or set `image:` in `compose.yaml` to a specific version tag such as `:0.7.3` to pin or roll back):
+2. **Update image**: The default `compose.yaml` tracks `:latest` for the latest stable release; preserve the same `./data` mount and `.env`, then run (or set `image:` in `compose.yaml` to a specific version tag such as `:0.8.0` to pin or roll back):
 
 ```sh
 docker compose pull && docker compose up -d --wait

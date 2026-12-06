@@ -550,8 +550,8 @@ legend { font-size: 12px; font-weight: 600; color: var(--text-secondary); paddin
   font-weight: 500;
 }
 .notice.error { background: var(--red-soft); color: var(--red); }
-.notice.warning { background: var(--amber-soft); color: var(--amber); }
-.notice.info { background: var(--green-soft); color: var(--green); }
+.notice.warning { background: var(--amber-soft); color: var(--amber); border: 1px solid var(--amber-soft); }
+.notice.info { background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent-soft); }
 
 /* --- Cards & Sections --- */
 .card {
@@ -1228,11 +1228,158 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.48); backdrop-filter: blur(6px); 
 }
 
 .approval-select {
-  width: auto;
+  width: 100%;
   min-width: 132px;
-  padding: 6px 10px;
+  padding: 7px 11px;
+  border-radius: 10px;
+  font-size: 13px;
+}
+
+.approval-dropdown {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.approval-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
   border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-subtle);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.3;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.15s var(--ease), background 0.15s var(--ease), box-shadow 0.15s var(--ease);
+}
+
+.approval-trigger:hover:not(:disabled),
+.approval-dropdown.is-open .approval-trigger {
+  border-color: var(--accent);
+  background: var(--surface);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.approval-trigger:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.approval-trigger:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.approval-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--text-tertiary);
+}
+
+.approval-dot[data-mode="full"] { background: var(--green); }
+.approval-dot[data-mode="smart"] { background: var(--accent); }
+.approval-dot[data-mode="ask"] { background: var(--amber); }
+
+.approval-chevron {
+  width: 14px;
+  height: 14px;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+  transition: transform 0.15s var(--ease);
+}
+
+.approval-dropdown.is-open .approval-chevron {
+  transform: rotate(180deg);
+}
+
+.approval-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  min-width: 280px;
+  max-width: 340px;
+  padding: 6px;
+  border-radius: 14px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.approval-option {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 10px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  transition: background 0.12s var(--ease);
+}
+
+.approval-option:hover,
+.approval-option:focus-visible {
+  background: var(--surface-subtle);
+  outline: none;
+}
+
+.approval-option.is-selected {
+  background: var(--accent-soft);
+}
+
+.approval-option .approval-dot {
+  margin-top: 5px;
+}
+
+.approval-option-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.approval-option-text strong {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.approval-option-desc {
   font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.4;
+  white-space: normal;
+}
+
+.approval-check {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--accent);
+  opacity: 0;
+}
+
+.approval-option.is-selected .approval-check {
+  opacity: 1;
 }
 
 .admin-quick-grid {
@@ -1271,41 +1418,41 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.48); backdrop-filter: blur(6px); 
   font-size: 12px;
   font-weight: 600;
   border: 1px solid var(--border);
-  background: var(--bg);
-  color: var(--muted, #667085);
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
 }
 .form-state-pill.editing {
-  background: rgba(217, 119, 6, 0.12);
-  border-color: rgba(217, 119, 6, 0.35);
-  color: #b45309;
+  background: var(--amber-soft);
+  border-color: var(--amber-soft);
+  color: var(--amber);
 }
 .form-state-pill.saving {
-  background: rgba(37, 99, 235, 0.12);
-  border-color: rgba(37, 99, 235, 0.35);
-  color: #1d4ed8;
+  background: var(--accent-soft);
+  border-color: var(--accent-soft);
+  color: var(--accent);
 }
 .form-state-pill.saved {
-  background: rgba(16, 185, 129, 0.12);
-  border-color: rgba(16, 185, 129, 0.35);
-  color: #047857;
+  background: var(--green-soft);
+  border-color: var(--green-soft);
+  color: var(--green);
 }
 .form-state-pill.error {
-  background: rgba(220, 38, 38, 0.12);
-  border-color: rgba(220, 38, 38, 0.35);
-  color: #b91c1c;
+  background: var(--red-soft);
+  border-color: var(--red-soft);
+  color: var(--red);
 }
-.feedback-error { color: var(--danger, #b91c1c); }
-.feedback-success { color: #047857; }
+.feedback-error { color: var(--red); }
+.feedback-success { color: var(--green); }
 .task-sync-note { margin: 4px 0 10px; }
 .pill.sync-pill-pending {
-  background: rgba(217, 119, 6, 0.12);
-  border-color: rgba(217, 119, 6, 0.35);
-  color: #b45309;
+  background: var(--amber-soft);
+  border-color: var(--amber-soft);
+  color: var(--amber);
 }
 .pill.sync-pill-synced {
-  background: rgba(16, 185, 129, 0.12);
-  border-color: rgba(16, 185, 129, 0.35);
-  color: #047857;
+  background: var(--green-soft);
+  border-color: var(--green-soft);
+  color: var(--green);
 }
 .policy-controls-grid {
   display: grid;
@@ -1344,7 +1491,7 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.48); backdrop-filter: blur(6px); 
   padding: 6px 10px;
   border-radius: 8px;
   border: 1px solid var(--border);
-  background: var(--surface, var(--bg));
+  background: var(--surface);
 }
 .remote-approval-badges {
   display: flex;
@@ -1359,10 +1506,6 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.48); backdrop-filter: blur(6px); 
   margin: 10px 0;
   font-size: 13px;
   cursor: pointer;
-}
-.notice.info {
-  background: rgba(37, 99, 235, 0.08);
-  border-color: rgba(37, 99, 235, 0.25);
 }
 
 /* --- Device Onboarding Progress Card --- */
@@ -1575,4 +1718,5 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.48); backdrop-filter: blur(6px); 
   .kpi-grid, .plan-grid, .prompt-grid, .usage-breakdown-grid, .admin-quick-grid, .onboarding-steps, .health-grid { grid-template-columns: 1fr; }
   .audit-table { min-width: 560px; }
   .filters input, .filters select { max-width: none; flex: 1 1 160px; }
+  .approval-menu { left: 0; right: auto; min-width: min(300px, calc(100vw - 48px)); }
 }

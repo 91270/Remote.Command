@@ -1235,3 +1235,129 @@ test('store: pre-assigned paired device ID, pending enrollments, OAuth client co
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('store: unified full/smart/ask workspace & trusted-dir approval rules, escalation ack, seq=0 reset, and admin version counts', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'rcm-unified-approval-store-'));
+  const store = new Store(join(tmp, 'state.sqlite'));
+  try {
+    const admin = store.createGoogleUser({
+      sub: 'sub-unified-admin',
+      email: 'unified-admin@example.com',
+      displayName: 'Unified Admin',
+      avatarUrl: null,
+      adminEmails: new Set()
+    }).user;
+
+    const fullDev = store.pair(store.invite('FullBox', ['read', 'write', 'exec'], admin.id, 'client', 'full'), secret());
+    const smartDev = store.pair(store.invite('SmartBox', ['read', 'write', 'exec'], admin.id, 'client', 'smart'), secret());
+    const askDev = store.pair(store.invite('AskBox', ['read', 'write', 'exec'], admin.id, 'client', 'ask'), secret());
+
+    const fullBoot = randomUUID();
+    const smartBoot = randomUUID();
+    const askBoot = randomUUID();
+    const policy = {
+      workspace: '/Users/alice/ws',
+      allowedDirectories: ['/Users/alice/ws', '/Users/alice/trusted'],
+      blockedCommandsCount: 0,
+      blockedCommandsPreview: [],
+      capabilities: ['read', 'write', 'exec'],
+      approvalMode: 'client'
+    };
+
+    store.sync(fullDev.id, fullBoot, 'darwin', [], undefined, true, policy, '0.7.3');
+    store.sync(smartDev.id, smartBoot, 'darwin', [], undefined, true, policy, '0.0.1');
+    store.sync(askDev.id, askBoot, 'darwin', [], undefined, true, policy, undefined);
+
+    // 1. full mode: inside and outside workspace auto-queue and dispatch allowOutsideWorkspace: true
+    const fullInside = store.submit(fullDev.id, 'dc_call', { tool: 'write_file', arguments: { path: '/Users/alice/ws/a.txt', content: 'ok' } }, admin.id);
+    const fullOutside = store.submit(fullDev.id, 'dc_call', { tool: 'read_file', arguments: { path: '/etc/hosts' } }, admin.id);
+    assert.equal(fullInside.status, 'queued');
+    assert.equal(fullOutside.status, 'queued');
+    const fullReply = store.sync(fullDev.id, fullBoot, 'darwin', []);
+    assert.equal(fullReply.jobs.length, 2);
+    assert.equal(fullReply.jobs[0].allowOutsideWorkspace, true);
+    assert.equal(fullReply.jobs[1].allowOutsideWorkspace, true);
+
+    // 2. smart mode:
+    // - read inside workspace or trusted dir auto-queues
+    const smartReadWs = store.submit(smartDev.id, 'dc_call', { tool: 'read_file', arguments: { path: 'src/index.ts' } }, admin.id);
+    const smartReadTrusted = store.submit(smartDev.id, 'dc_call', { tool: 'read_file', arguments: { path: '/Users/alice/trusted/notes.txt' } }, admin.id);
+    assert.equal(smartReadWs.status, 'queued');
+    assert.equal(smartReadTrusted.status, 'queued');
+
+    // - write inside workspace awaits approval WITH approvalRememberCandidate, and remember saves rule
+    const smartWriteWs = store.submit(smartDev.id, 'dc_call', { tool: 'write_file', arguments: { path: '/Users/alice/ws/out.txt', content: 'hi' } }, admin.id);
+    assert.equal(smartWriteWs.status, 'awaiting_approval');
+    assert.equal(smartWriteWs.approvalOutsideWorkspace, false);
+    assert.equal(smartWriteWs.approvalRememberCandidate?.pattern, 'write_file');
+    const approvedWs = store.decideRemoteApproval(smartWriteWs.id, 'approve', admin.id, { digest: smartWriteWs.approvalDigest, remember: true });
+    assert.equal(approvedWs.status, 'queued');
+    assert.equal(store.devices(admin.id).find(d => d.id === smartDev.id)?.approvalRules.length, 1);
+
+    // - outside-workspace write/read still requires approval even with write_file remembered, suppresses remember, and never saves rule
+    const smartReadOut = store.submit(smartDev.id, 'dc_call', { tool: 'read_file', arguments: { path: '/outside/secret.txt' } }, admin.id);
+    const smartWriteOut = store.submit(smartDev.id, 'dc_call', { tool: 'write_file', arguments: { path: '/outside/out.txt', content: 'hi' } }, admin.id);
+    assert.equal(smartReadOut.status, 'awaiting_approval');
+    assert.equal(smartReadOut.approvalOutsideWorkspace, true);
+    assert.equal(smartReadOut.approvalRememberCandidate, null);
+    assert.equal(smartWriteOut.status, 'awaiting_approval');
+    assert.equal(smartWriteOut.approvalOutsideWorkspace, true);
+    assert.equal(smartWriteOut.approvalRememberCandidate, null);
+    store.decideRemoteApproval(smartReadOut.id, 'approve', admin.id, { digest: smartReadOut.approvalDigest, remember: true });
+    assert.equal(store.devices(admin.id).find(d => d.id === smartDev.id)?.approvalRules.length, 1);
+
+    // Drain previous queued jobs so maxActive slots are free for escalation test
+    const drained = store.sync(smartDev.id, smartBoot, 'darwin', []);
+    assert.equal(drained.jobs.length, 4);
+    store.sync(smartDev.id, smartBoot, 'darwin', drained.jobs.map(j => ({ id: j.id, seq: 1, status: 'succeeded', boot: smartBoot, output: 'done' })));
+
+    // 3. Escalation handshake via applyTaskUpdate + seq=0 reset + allowOutsideWorkspace re-dispatch
+    const escalatedTask = store.submit(smartDev.id, 'dc_call', { tool: 'read_file', arguments: { path: 'link-outside.txt' } }, admin.id);
+    assert.equal(escalatedTask.status, 'queued');
+    const firstSync = store.sync(smartDev.id, smartBoot, 'darwin', []);
+    assert.ok(firstSync.jobs.some(j => j.id === escalatedTask.id));
+    assert.equal(firstSync.jobs.find(j => j.id === escalatedTask.id)?.allowOutsideWorkspace, undefined);
+
+    const escReply = store.sync(smartDev.id, smartBoot, 'darwin', [
+      { id: escalatedTask.id, seq: 1, status: 'awaiting_approval', boot: smartBoot, output: 'Target path is outside the workspace (/outside/real.txt).', escalateRemoteApproval: true }
+    ]);
+    assert.equal(escReply.ack.includes(escalatedTask.id), true);
+    const awaitedView = store.task(escalatedTask.id);
+    const awaitingView = awaitedView ? store.view(awaitedView) : null;
+    assert.equal(awaitingView?.status, 'awaiting_approval');
+    assert.equal(awaitingView?.approvalSource, 'remote');
+    assert.equal(awaitingView?.approvalOutsideWorkspace, true);
+    assert.equal(awaitingView?.approvalRememberCandidate, null);
+
+    store.decideRemoteApproval(escalatedTask.id, 'approve', admin.id, { digest: awaitingView?.approvalDigest, remember: true });
+    assert.equal(store.task(escalatedTask.id)?.seq, 0);
+    const redispatch = store.sync(smartDev.id, smartBoot, 'darwin', []);
+    const reJob = redispatch.jobs.find(j => j.id === escalatedTask.id);
+    assert.ok(reJob);
+    assert.equal(reJob.allowOutsideWorkspace, true);
+    // Re-dispatched agent starts again at seq=1 after seq=0 reset; verify update is accepted
+    const doneReply = store.sync(smartDev.id, smartBoot, 'darwin', [
+      { id: escalatedTask.id, seq: 1, status: 'succeeded', boot: smartBoot, output: 'real secret' }
+    ]);
+    assert.equal(doneReply.ack.includes(escalatedTask.id), true);
+    assert.equal(store.task(escalatedTask.id)?.status, 'succeeded');
+
+    // 4. ask mode: both inside and outside workspace require approval
+    const askInside = store.submit(askDev.id, 'dc_call', { tool: 'read_file', arguments: { path: 'inside.txt' } }, admin.id);
+    const askOutside = store.submit(askDev.id, 'dc_call', { tool: 'read_file', arguments: { path: '/etc/hosts' } }, admin.id);
+    assert.equal(askInside.status, 'awaiting_approval');
+    assert.equal(askOutside.status, 'awaiting_approval');
+
+    // 5. adminOverview().devices reports version breakdown counts
+    const ov = store.adminOverview();
+    assert.equal(ov.devices.total, 3);
+    assert.equal(typeof ov.devices.currentVersion, 'number');
+    assert.equal(typeof ov.devices.outdated, 'number');
+    assert.equal(typeof ov.devices.unknownVersion, 'number');
+    assert.equal(ov.devices.outdated >= 1, true);
+    assert.equal(ov.devices.unknownVersion >= 1, true);
+  } finally {
+    store.db.close();
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});

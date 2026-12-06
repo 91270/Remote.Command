@@ -5,10 +5,10 @@ export function syncSessionPlanBadges(planQuota) {
   if (!state.currentSession || !planQuota) return;
   state.currentSession.plan = planQuota.plan;
   state.currentSession.planExpiresAt = planQuota.planExpiresAt || null;
-  byId('sidebar-role').textContent = (planQuota.plan === 'pro' ? 'Pro' : 'Free') + (state.currentSession.role === 'admin' ? ' · Admin' : '');
+  byId('sidebar-role').textContent = (planQuota.plan === 'pro' ? 'Pro' : 'Free') + (state.currentSession.role === 'admin' ? ' · 管理员' : '');
   const planDesc = planQuota.plan === 'pro'
-    ? (planQuota.planExpiresAt ? `Pro（有效期至 ${formatTime(planQuota.planExpiresAt)}）` : 'Pro (Unlimited)')
-    : `Free (${(planQuota.limit || FREE_QUOTA).toLocaleString()}/月)`;
+    ? (planQuota.planExpiresAt ? `Pro（有效期至 ${formatTime(planQuota.planExpiresAt)}）` : 'Pro（不限次数）')
+    : `Free（${(planQuota.limit || FREE_QUOTA).toLocaleString()} 次/月）`;
   byId('settings-meta').textContent = `角色：${state.currentSession.role === 'admin' ? '管理员' : '普通用户'} · 当前套餐：${planDesc}`;
 }
 
@@ -46,12 +46,12 @@ export function renderQuotaAndUsage(monthlyCalls, softQuota = null, planQuota = 
   byId('sidebar-quota-text').textContent = useSoft
     ? `${softQuota.used.toLocaleString()} / ${softQuota.limit.toLocaleString()} 本月`
     : isPro
-      ? `${monthlyCalls.toLocaleString()} 次 · Unlimited`
+      ? `${monthlyCalls.toLocaleString()} 次 · 不限次数`
       : `${freeUsed.toLocaleString()} / ${freeLimit.toLocaleString()} 本月`;
   byId('sidebar-quota-reset').textContent = useSoft
-    ? `软配额提醒（不阻断）· ${resetLabel} 重置`
+    ? `软配额提醒（不限制调用）· ${resetLabel} 重置`
     : isPro
-      ? (planQuota?.planExpiresAt ? `有效期至 ${formatTime(planQuota.planExpiresAt)}` : '无限次工具调用已启用')
+      ? (planQuota?.planExpiresAt ? `有效期至 ${formatTime(planQuota.planExpiresAt)}` : '本月不限调用次数')
       : `将于 ${resetLabel} 00:00 UTC 重置`;
   byId('sidebar-upgrade-btn').hidden = isPro;
 
@@ -79,13 +79,13 @@ export function renderQuotaAndUsage(monthlyCalls, softQuota = null, planQuota = 
   byId('usage-month-value').textContent = useSoft
     ? `${softQuota.used.toLocaleString()} / ${softQuota.limit.toLocaleString()}`
     : isPro
-      ? `${monthlyCalls.toLocaleString()} · Unlimited`
+      ? `${monthlyCalls.toLocaleString()} · 不限次数`
       : `${freeUsed.toLocaleString()} / ${freeLimit.toLocaleString()}`;
   const uFill = byId('usage-quota-fill');
   uFill.style.width = barWidth;
   uFill.className = barClass;
   byId('usage-month-sub').textContent = useSoft
-    ? `软配额 ${softQuota.percent}%（不阻断调用）· ${resetLabel} 重置`
+    ? `已用 ${softQuota.percent}%（不限制调用）· ${resetLabel} 重置`
     : isPro
       ? '当前为 Pro 套餐，不限制月度调用次数'
       : `已使用 ${pct}% · ${resetLabel} 重置（剩余 ${daysLeft} 天）`;
@@ -105,8 +105,8 @@ export function renderQuotaAndUsage(monthlyCalls, softQuota = null, planQuota = 
   const freeUsageEl = byId('plan-free-usage');
   if (freeUsageEl) {
     freeUsageEl.textContent = !isPro
-      ? `当月有效设备调用：${freeUsed.toLocaleString()} / ${freeLimit.toLocaleString()} 次（${pct}%）`
-      : `包含每月 ${freeLimit.toLocaleString()} 次有效设备调用`;
+      ? `本月已调用：${freeUsed.toLocaleString()} / ${freeLimit.toLocaleString()} 次（${pct}%）`
+      : `基础版包含每月 ${freeLimit.toLocaleString()} 次调用`;
   }
   const proExpiryEl = byId('plan-pro-expiry');
   if (proExpiryEl) {
@@ -114,7 +114,7 @@ export function renderQuotaAndUsage(monthlyCalls, softQuota = null, planQuota = 
       proExpiryEl.hidden = false;
       proExpiryEl.textContent = planQuota?.planExpiresAt
         ? `当前有效期至 ${formatTime(planQuota.planExpiresAt)}`
-        : '当前为永久 Pro，不限时长与调用次数';
+        : '永久 Pro，不限时长与调用次数';
     } else {
       proExpiryEl.hidden = true;
       proExpiryEl.textContent = '';
@@ -122,7 +122,7 @@ export function renderQuotaAndUsage(monthlyCalls, softQuota = null, planQuota = 
   }
   const planBtn = byId('plan-upgrade-btn');
   if (planBtn) {
-    planBtn.textContent = isPro ? '继续兑换延长 Pro 有效期' : '输入兑换码激活 Pro';
+    planBtn.textContent = isPro ? '使用兑换码延长有效期' : '使用兑换码启用 Pro';
   }
 }
 
@@ -147,7 +147,7 @@ export function renderRedemptions(items) {
     );
     info.appendChild(title);
     const expiryLabel = item.newExpiresAt ? `有效期至 ${formatTime(item.newExpiresAt)}` : '永久有效';
-    info.appendChild(node('div', 'device-meta', `核销于 ${formatTime(item.redeemedAt)} · ${expiryLabel}`));
+    info.appendChild(node('div', 'device-meta', `兑换于 ${formatTime(item.redeemedAt)} · ${expiryLabel}`));
     main.appendChild(info);
     row.appendChild(main);
     container.appendChild(row);
@@ -266,15 +266,15 @@ export function renderUsagePanel(data) {
     : '暂无已结束调用';
   byId('usage-avg-duration').textContent = formatDuration(s.avgDurationMs30d);
   byId('usage-duration-sub').textContent = s.activeTasks > 0
-    ? `当前 ${s.activeTasks} 个进行中任务 · 仅统计元数据`
-    : '仅统计脱敏元数据';
+    ? `当前有 ${s.activeTasks} 个任务运行中 · 仅记录调用元数据`
+    : '仅记录调用元数据';
 
   const subtitle = byId('usage-trend-subtitle');
   if (state.usageRange === '6m') {
-    if (subtitle) subtitle.textContent = '近 6 个月按月统计（不含敏感参数与结果正文）';
+    if (subtitle) subtitle.textContent = '近 6 个月按月统计，不包含参数明细与返回结果';
     renderUsageChart(data.monthlyTrend || []);
   } else {
-    if (subtitle) subtitle.textContent = '近 30 天按日统计（不含敏感参数与结果正文）';
+    if (subtitle) subtitle.textContent = '近 30 天按日统计，不包含参数明细与返回结果';
     renderUsageChart(data.dailyTrend || []);
   }
 
@@ -306,7 +306,7 @@ export function renderUsagePanel(data) {
     const label = item.deviceName || `已移除设备 (${String(item.deviceId || '').slice(0, 8)})`;
     nameWrap.appendChild(node('strong', '', label));
     if (item.deleted) nameWrap.appendChild(node('span', 'pill', '已删除'));
-    else if (item.revoked) nameWrap.appendChild(node('span', 'pill revoked', '已撤销'));
+    else if (item.revoked) nameWrap.appendChild(node('span', 'pill revoked', '已停用'));
     head.append(nameWrap, node('span', 'usage-rank-count tabular', `${item.calls.toLocaleString()} 次 · ${item.sharePercent}%`));
 
     const bar = node('div', 'usage-rank-bar');

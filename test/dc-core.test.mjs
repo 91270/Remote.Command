@@ -126,25 +126,20 @@ test('full MIT core exposes native tools, resources, sessions, configuration and
     } finally { await new Promise(resolve => fixture.close(resolve)); }
     const outside = join(folder, 'outside.txt');
     await writeFile(outside, 'outside boundary');
-    assert.equal((await call('read_file', { path: outside })).isError, true);
-    const differentlyCasedSibling = join(folder, 'WORKSPACE');
-    const separateCase = await mkdir(differentlyCasedSibling).then(() => true, error => {
-      if (error.code === 'EEXIST') return false;
-      throw error;
-    });
-    if (separateCase) {
-      const caseFixture = join(differentlyCasedSibling, 'private.txt');
-      await writeFile(caseFixture, 'separate case boundary');
-      assert.equal((await call('read_file', { path: caseFixture })).isError, true);
-    }
+    // dc-core itself no longer traps outside paths (Agent enforces workspace/trusted gating and internal state protection)
+    assert.match(success(await call('read_file', { path: outside })), /outside boundary/);
+    const outsideDir = join(folder, 'trusted-outside');
+    await mkdir(outsideDir, { recursive: true });
     success(await call('edit_block', { file_path: join(workspace, 'hello.txt'), old_string: 'needle', new_string: 'changed' }));
     assert.match(await readFile(join(workspace, 'hello.txt'), 'utf8'), /changed\r\n/);
     const configResult = await call('get_config');
-    assert.deepEqual(configResult.structuredContent.config.allowedDirectories, [workspace]);
+    assert.deepEqual(configResult.structuredContent.config.allowedDirectories, []);
     success(await call('set_config_value', { key: 'fileReadLineLimit', value: 321 }));
     assert.equal((await call('get_config')).structuredContent.config.fileReadLineLimit, 321);
     assert.equal((await call('set_config_value', { key: 'telemetryEnabled', value: true })).isError, true);
-    assert.equal((await call('set_config_value', { key: 'allowedDirectories', value: [process.platform === 'win32' ? 'C:/' : '/'] })).isError, true);
+    success(await call('set_config_value', { key: 'allowedDirectories', value: [workspace, outsideDir] }));
+    assert.deepEqual((await call('get_config')).structuredContent.config.allowedDirectories, [workspace, outsideDir]);
+    assert.equal((await call('set_config_value', { key: 'allowedDirectories', value: ['relative/dir'] })).isError, true);
     const searched = success(await call('start_search', { path: workspace, pattern: 'changed', searchType: 'content', timeout_ms: 5000 }));
     assert.match(success(await call('list_searches')), /search_/);
     const searchId = /search_[A-Za-z0-9_]+/.exec(searched)[0];

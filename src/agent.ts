@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { realpathSync, existsSync, watch } from 'node:fs';
-import { hostname } from 'node:os';
-import { join } from 'node:path';
-import { readFile, writeFile, unlink, readdir, rename, rm } from 'node:fs/promises';
+import { hostname, homedir } from 'node:os';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { readFile, realpath, writeFile, unlink, readdir, rename, rm } from 'node:fs/promises';
 import { createInterface } from 'node:readline/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -15,8 +15,8 @@ import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { loadConfig, type AgentConfig } from './agent-config.js';
 import { readDevicePolicySummary, watchCoreConfig } from './agent-policy.js';
 import { createAgentUi, formatDuration } from './agent-ui.js';
-import { agentClientId, approvalMs, capability, catalog, coreResult, clip, defaultLongPollMs, errorText, evaluateVersionStatus, hash, maxActive, maxBody, maxLongPollMs, maxSyncBatchBytes, needsLocalApproval, offlineMs, operations, projectVersion, secret, syncReply, terminal, update, uuid, work, type ApprovalMode, type Capability, type DevicePolicy, type Update, type Work, type Catalog } from './protocol.js';
-import { programEnv } from './workspace.js';
+import { agentClientId, approvalMs, capability, catalog, coreResult, clip, defaultLongPollMs, errorText, evaluateVersionStatus, extractToolPaths, hash, maxActive, maxBody, maxLongPollMs, maxSyncBatchBytes, needsLocalApproval, offlineMs, operations, projectVersion, secret, syncReply, terminal, update, uuid, work, type ApprovalMode, type Capability, type DevicePolicy, type Update, type Work, type Catalog } from './protocol.js';
+import { inside, programEnv } from './workspace.js';
 import { clientEvents, sanitizeDiagnosticCode } from './client-events.js';
 import { deviceLogin, deviceLogout, deviceReport, deviceStatus, agentLock, keepAwake, identity, identityFile, requireUnpaired, saveIdentity, withIdentityLock, revokeIdentity, type DeviceIdentity } from './client-commands.js';
 
@@ -186,6 +186,35 @@ type RunOptions = {
   allowAutoRepair?: boolean;
 };
 
+async function resolveAuthoritativePath(rawPath: string, workspaceDir: string): Promise<string> {
+  const home = homedir();
+  let expanded = rawPath.trim();
+  if (expanded === '~') expanded = home;
+  else if (expanded.startsWith('~/') || expanded.startsWith('~\\')) expanded = join(home, expanded.slice(2));
+  const abs = isAbsolute(expanded) ? resolve(expanded) : resolve(workspaceDir, expanded);
+  const trailing: string[] = [];
+  let cursor = abs;
+  for (;;) {
+    try {
+      const real = await realpath(cursor);
+      return trailing.length ? resolve(real, ...trailing.reverse()) : real;
+    } catch {
+      const parent = dirname(cursor);
+      if (parent === cursor) return abs;
+      const base = cursor.slice(parent.length).replace(/^[\\/]+/, '');
+      if (base) trailing.push(base);
+      cursor = parent;
+    }
+  }
+}
+
+function isInsideRealDir(rootReal: string, targetReal: string): boolean {
+  if (process.platform === 'win32' || process.platform === 'darwin') {
+    return inside(rootReal.toLowerCase(), targetReal.toLowerCase());
+  }
+  return inside(rootReal, targetReal);
+}
+
 async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
   if (process.platform !== 'darwin' && process.platform !== 'win32' && process.platform !== 'linux') throw new Error('Unsupported platform.');
   if (auth.origin !== cfg.origin) throw new Error('The pairing is bound to another Gateway.');
@@ -290,7 +319,7 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
   const leaseTimer = setInterval(() => {
     let renewed = false;
     for (const active of jobs.values()) {
-      if (active.state.status === 'running' || active.state.status === 'awaiting_approval') {
+      if (active.state.status === 'running' || (active.state.status === 'awaiting_approval' && !active.state.escalateRemoteApproval)) {
         active.state = { ...active.state, seq: active.state.seq + 1 };
         renewed = true;
       }
@@ -427,14 +456,15 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
     const toolName = job.op === 'dc_call' ? String(job.args.tool ?? 'dc_call') : job.op;
     const toolArgs = job.op === 'dc_call' ? (job.args.arguments ?? {}) : job.args;
     ui.toolReceived(job.id, toolName, toolArgs);
-    const state = (status: Update['status'], output?: string, result?: Update['result'], wake = true) => {
-      if (active.state.status !== status || active.state.output !== output || result !== undefined) {
+    const state = (status: Update['status'], output?: string, result?: Update['result'], wake = true, escalateRemoteApproval = false) => {
+      if (active.state.status !== status || active.state.output !== output || result !== undefined || active.state.escalateRemoteApproval !== (escalateRemoteApproval || undefined)) {
         active.state = {
           id: job.id,
           status,
           seq: active.state.seq + 1,
           ...(output !== undefined ? { output } : {}),
-          ...(result !== undefined ? { result } : {})
+          ...(result !== undefined ? { result } : {}),
+          ...(escalateRemoteApproval ? { escalateRemoteApproval: true } : {})
         };
         if (wake) notifyDirty();
       }
@@ -447,6 +477,39 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
         effective = capability(job.op, job.args);
         if (!grantedCapabilities.includes(effective)) throw new Error('Operation is not permitted for this device pairing.');
         const args = operations[job.op].parse(job.args);
+        if (job.op === 'dc_call') {
+          const dcReq = operations.dc_call.parse(args);
+          const targetPaths = extractToolPaths('dc_call', { tool: dcReq.tool, arguments: dcReq.arguments });
+          if (targetPaths.length > 0) {
+            const workspaceReal = await realpath(cfg.workspace);
+            const stateDirReal = await resolveAuthoritativePath(cfg.stateDir, workspaceReal);
+            const configFileReal = await resolveAuthoritativePath(cfg.configFile, workspaceReal);
+            const trustedRoots: string[] = [workspaceReal];
+            for (const dir of currentPolicy?.allowedDirectories ?? []) {
+              try {
+                trustedRoots.push(await realpath(dir));
+              } catch {
+                // Ignore missing configured directory
+              }
+            }
+            for (const rawPath of targetPaths) {
+              const resolvedTarget = await resolveAuthoritativePath(rawPath, workspaceReal);
+              if (isInsideRealDir(stateDirReal, resolvedTarget) || resolvedTarget === configFileReal) {
+                throw new Error('Access to Remote.Command internal state or credential files is forbidden.');
+              }
+              if (job.allowOutsideWorkspace !== true && !trustedRoots.some(root => isInsideRealDir(root, resolvedTarget))) {
+                state(
+                  'awaiting_approval',
+                  `Target path is outside the workspace (${rawPath}). Waiting for approval in the Remote.Command dashboard (/manage).`,
+                  undefined,
+                  true,
+                  true
+                );
+                return;
+              }
+            }
+          }
+        }
         if (needsLocalApproval(approvalMode, effective)) {
           const req = { job: { ...job, args }, nonce: randomUUID(), expires: Date.now() + approvalMs };
           const request = JSON.stringify(req);
@@ -736,7 +799,7 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
     if (catalogToSend && catalogToSend === dcCatalog) catalogSynced = true;
     if (disconnectTask && reply.ack.includes(disconnectTask)) shutdown.abort();
     for (const id of reply.ack) {
-      if (jobs.has(id) && terminal.some(s => s === jobs.get(id)!.state.status)) jobs.delete(id);
+      if (jobs.has(id) && (terminal.some(s => s === jobs.get(id)!.state.status) || jobs.get(id)!.state.escalateRemoteApproval)) jobs.delete(id);
       syncedSeq.delete(id);
       if (pendingTerminals.delete(id)) {
         if (recoveredPendingIds.delete(id)) {

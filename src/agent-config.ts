@@ -95,6 +95,6 @@ export async function resolveAgentConfig(contents: unknown, configFile: string, 
   if (!diagnostics && ripgrep && (inside(workspace, ripgrep) || !(await lstat(ripgrep)).isFile()))
     throw new Error('ripgrep must point to a trusted executable outside the workspace.');
   const chromePath = cfg.chromePath ?? await findExecutable(chromeCandidates(), workspace);
-  return { ...cfg, origin: endpoint(cfg.gateway, cfg.allowInsecureLoopback).origin, workspace, stateDir, approvals, pendingResults, ripgrep, chromePath };
+  return { ...cfg, configFile, origin: endpoint(cfg.gateway, cfg.allowInsecureLoopback).origin, workspace, stateDir, approvals, pendingResults, ripgrep, chromePath };
 }
 export type AgentConfig = Awaited<ReturnType<typeof loadConfig>>;

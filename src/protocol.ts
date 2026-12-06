@@ -1,5 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { posix as posixPath, win32 as win32Path } from 'node:path';
 import { z } from 'zod';
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 
@@ -149,6 +150,111 @@ export function describeApprovalRuleCandidate(op: Op, args: Record<string, unkno
   }
   return null;
 }
+export function extractToolPaths(op: Op, args: Record<string, unknown> = {}): string[] {
+  if (op !== 'dc_call') return [];
+  const tool = typeof args.tool === 'string' ? args.tool : '';
+  const toolArgs = (args.arguments && typeof args.arguments === 'object' ? args.arguments : {}) as Record<string, unknown>;
+  if (!tool) return [];
+  if ((tool === 'read_file' || tool === 'read_multiple_files') && toolArgs.isUrl === true) return [];
+
+  const paths: string[] = [];
+  const push = (val: unknown) => {
+    if (typeof val === 'string' && val.trim()) paths.push(val.trim());
+  };
+  const pushPdfContentSources = (rawContent: unknown) => {
+    let items: unknown = rawContent;
+    if (typeof items === 'string') {
+      try { items = JSON.parse(items); } catch { return; }
+    }
+    if (!Array.isArray(items)) return;
+    for (const item of items) {
+      if (item && typeof item === 'object' && 'sourcePdfPath' in item) {
+        push((item as { sourcePdfPath?: unknown }).sourcePdfPath);
+      }
+    }
+  };
+
+  if (['read_file', 'write_file', 'create_directory', 'list_directory', 'get_file_info', 'start_search'].includes(tool)) {
+    push(toolArgs.path);
+  } else if (tool === 'read_multiple_files') {
+    if (Array.isArray(toolArgs.paths)) {
+      for (const p of toolArgs.paths) push(p);
+    }
+  } else if (tool === 'move_file') {
+    push(toolArgs.source);
+    push(toolArgs.destination);
+  } else if (tool === 'edit_block') {
+    push(toolArgs.file_path);
+    if (toolArgs.options && typeof toolArgs.options === 'object') {
+      push((toolArgs.options as { outputPath?: unknown }).outputPath);
+    }
+    pushPdfContentSources(toolArgs.content);
+  } else if (tool === 'write_pdf') {
+    push(toolArgs.path);
+    push(toolArgs.outputPath);
+    pushPdfContentSources(toolArgs.content);
+  }
+  return paths;
+}
+
+function isRelativeEscape(rawPath: string): boolean {
+  const parts = rawPath.split(/[\\/]+/);
+  let depth = 0;
+  for (const part of parts) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      depth--;
+      if (depth < 0) return true;
+    } else {
+      depth++;
+    }
+  }
+  return false;
+}
+
+export function isPathLexicallyOutside(rawPath: string, trustedDirs: readonly string[], platform = 'linux'): boolean {
+  const trimmed = rawPath.trim();
+  if (!trimmed) return false;
+  if (trimmed === '~' || trimmed.startsWith('~/') || trimmed.startsWith('~\\')) return true;
+
+  if (trustedDirs.length === 0) {
+    if (trimmed.startsWith('/') || trimmed.startsWith('\\\\') || /^[A-Za-z]:/.test(trimmed)) return true;
+    return isRelativeEscape(trimmed);
+  }
+
+  const isWin = platform === 'win32';
+  const pathImpl = isWin ? win32Path : posixPath;
+  const fold = (p: string) => (isWin || platform === 'darwin' ? p.toLowerCase() : p);
+  const cleanDir = (dir: string) => {
+    const normalized = pathImpl.normalize(dir);
+    return normalized.length > 1 && normalized.endsWith(pathImpl.sep) && !/^[A-Za-z]:\\$/.test(normalized)
+      ? normalized.slice(0, -1)
+      : normalized;
+  };
+  const darwinAliases = (p: string): string[] => {
+    if (platform !== 'darwin') return [p];
+    if (/^\/private\/(?:var|tmp|etc)(?:\/|$)/.test(p)) return [p, p.slice('/private'.length)];
+    if (/^\/(?:var|tmp|etc)(?:\/|$)/.test(p)) return [p, '/private' + p];
+    return [p];
+  };
+  const base = cleanDir(trustedDirs[0]!);
+  const candidate = pathImpl.isAbsolute(trimmed) ? pathImpl.normalize(trimmed) : pathImpl.resolve(base, trimmed);
+  const candidateVariants = darwinAliases(fold(cleanDir(candidate)));
+
+  for (const dir of trustedDirs) {
+    const dirVariants = darwinAliases(fold(cleanDir(dir)));
+    for (const normDir of dirVariants) {
+      for (const normCandidate of candidateVariants) {
+        const rel = pathImpl.relative(normDir, normCandidate);
+        if (rel === '' || (rel !== '..' && !rel.startsWith('..' + pathImpl.sep) && !pathImpl.isAbsolute(rel))) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
 export function capability(op: Op, args: Record<string, unknown> = {}): Capability {
   if (op === 'dc_call') return dcCapability(String(args.tool), (args.arguments ?? {}) as Record<string, unknown>);
   return op === 'dc_resource' ? 'read' : 'exec';
@@ -177,10 +283,14 @@ export const live = ['dispatched', 'awaiting_approval', 'running'] as const;
 export const terminal = ['succeeded', 'failed', 'denied', 'cancelled', 'timed_out', 'interrupted'] as const;
 export const update = z.strictObject({
   id: uuid, seq: z.number().int().positive(), status: z.enum(['awaiting_approval', 'running', ...terminal]),
-  output: z.string().max(40000).optional(), result: coreResult.optional(), boot: uuid.optional()
+  output: z.string().max(40000).optional(), result: coreResult.optional(), boot: uuid.optional(),
+  escalateRemoteApproval: z.boolean().optional()
 });
 export type Update = z.infer<typeof update>;
-export const work = z.strictObject({ id: uuid, op: z.enum(names as [Op, ...Op[]]), args: z.record(z.string(), z.unknown()) });
+export const work = z.strictObject({
+  id: uuid, op: z.enum(names as [Op, ...Op[]]), args: z.record(z.string(), z.unknown()),
+  allowOutsideWorkspace: z.boolean().optional()
+});
 export type Work = z.infer<typeof work>;
 export const maxBody = 40 * 1024 * 1024;
 export const maxMcpBody = 2 * 1024 * 1024;
