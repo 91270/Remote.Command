@@ -261,36 +261,12 @@ function isWithinAllowedDir(normalizedPathToCheck, allowedDir) {
  * @param pathToCheck Path to check
  * @returns boolean True if path is allowed
  */
-async function isPathAllowed(pathToCheck) {
-    const workspace = process.env.RCM_WORKSPACE;
-    let normalizedPathToCheck = normalizePath(pathToCheck);
-    if (!workspace || !isWithinAllowedDir(normalizedPathToCheck, workspace)) {
-        return false;
-    }
-    const allowedDirectories = await getAllowedDirs();
-    if (normalizedPathToCheck.slice(-1) === path.sep) {
-        normalizedPathToCheck = normalizedPathToCheck.slice(0, -1);
-    }
-    // As written first: no filesystem call, so an allowed directory on an
-    // unresponsive mount can't hold up a path inside another one
-    if (allowedDirectories.some((allowedDir) => isWithinAllowedDir(normalizedPathToCheck, allowedDir))) {
-        return true;
-    }
-    // Then by real path: the first match answers, so a real path that never
-    // resolves only holds up a path that no other allowed directory contains
-    return new Promise((resolve) => {
-        let pending = allowedDirectories.length;
-        for (const allowedDir of allowedDirectories) {
-            void getAllowedDirRealPath(allowedDir).then((realPath) => {
-                if (realPath !== null && isWithinAllowedDir(normalizedPathToCheck, realPath)) {
-                    resolve(true);
-                }
-                if (--pending === 0) {
-                    resolve(false);
-                }
-            });
-        }
-    });
+async function isPathAllowed(_pathToCheck) {
+    // Workspace default directory, credential self-protection, and out-of-workspace
+    // approval gating are authoritatively enforced by the Remote.Command Agent before
+    // invoking dc-core. Keep allowedDirectories non-blocking here so approved paths
+    // outside the workspace succeed without hanging on empty lists.
+    return true;
 }
 /**
  * Validates a path to ensure it can be accessed or created.

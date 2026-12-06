@@ -241,7 +241,7 @@ export class GoogleAuth {
     <div class="login-intro">
       <div class="brand"><span class="brand-mark" aria-hidden="true">RC</span><span>Remote.Command</span></div>
       <h1>${escapeHtml(heading)}</h1>
-      <p>通过 Google 账号安全登录自建 Remote MCP Gateway，管理你的个人设备与调用权限。</p>
+      <p>通过 Google 账号登录控制台，管理已连接的电脑与访问审批方式。</p>
     </div>
     <div class="login-main">
       ${bodyHtml}
@@ -262,12 +262,12 @@ export class GoogleAuth {
     const errHtml = errorMessage ? `<p class="error" role="alert">${escapeHtml(errorMessage)}</p>` : '';
     const card = `<form class="login-card" method="post" action="/auth/google/activate">
       <h2>输入注册邀请码</h2>
-      <p>Google 账号 <strong>${escapeHtml(email)}</strong> 尚未注册。当前站点开启了邀请码注册，请输入邀请码完成激活。</p>
+      <p>账号 <strong>${escapeHtml(email)}</strong> 尚未激活。当前站点仅限受邀注册，请输入邀请码完成激活。</p>
       <label for="invite-code">注册邀请码</label>
       <input id="invite-code" name="invite_code" type="text" required autocomplete="off" placeholder="粘贴邀请码">
       <button type="submit" class="primary">激活账号</button>
       ${errHtml}
-      <p><a href="/manage" class="text-button">返回登录页</a></p>
+      <p><a href="/manage" class="text-button">返回登录</a></p>
     </form>`;
     this.renderPage(res, errorMessage ? 400 : 200, '邀请码激活', '激活你的账号', card, extraHeaders);
   }
@@ -291,7 +291,7 @@ export class GoogleAuth {
       } catch (e) {
         const message = e instanceof HttpError
           ? e.message
-          : '无法连接 Google OIDC 服务，请检查 Gateway 服务器出站 HTTPS 网络。';
+          : '无法连接 Google 服务，请检查网关服务器的出站 HTTPS 网络。';
         this.renderError(res, e instanceof HttpError ? e.status : 502, message);
         return true;
       }
@@ -395,7 +395,7 @@ export class GoogleAuth {
       } catch (e) {
         const message = e instanceof HttpError
           ? e.message
-          : '连接 Google 令牌端点失败，请检查 Gateway 服务器出站 HTTPS 网络后重试。';
+          : '连接 Google 令牌服务失败，请检查网关服务器的出站 HTTPS 网络后重试。';
         this.renderError(res, e instanceof HttpError ? e.status : 502, message, [clearOidc]);
         return true;
       }
@@ -483,10 +483,10 @@ export class GoogleAuth {
         return true;
       }
       if (outcome.status === 'disabled') {
-        this.renderError(res, 403, '该账号已被管理员停用。', [clearOidc]);
+        this.renderError(res, 403, '该账号已被停用，请联系管理员。', [clearOidc]);
         return true;
       }
-      this.renderError(res, 403, '当前站点暂未开放新用户注册。', [clearOidc]);
+      this.renderError(res, 403, '当前暂未开放新用户注册。', [clearOidc]);
       return true;
     }
 

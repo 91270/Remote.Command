@@ -1,5 +1,5 @@
 import { mkdir, realpath, stat, writeFile } from 'node:fs/promises';
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { projectVersion } from './protocol.js';
@@ -21,24 +21,27 @@ const coreUrl = new URL('../vendor/desktop-commander-full/', import.meta.url);
 const coreImport = (file: string): Promise<any> => import(new URL(file, coreUrl).href);
 const { configManager } = await coreImport('config-manager.js');
 await configManager.loadConfig();
-async function scopedDirectories(value: unknown): Promise<string[]> {
-  if (!Array.isArray(value) || value.length === 0 || value.length > 32) {
-    throw new Error('allowedDirectories must contain one or more directories within the Agent workspace.');
+async function normalizeTrustedDirectories(value: unknown): Promise<string[]> {
+  if (!Array.isArray(value) || value.length > 32) {
+    throw new Error('allowedDirectories must be an array of at most 32 absolute directory paths.');
   }
   const locations: string[] = [];
+  const seen = new Set<string>();
   for (const entry of value) {
-    if (typeof entry !== 'string' || !isAbsolute(entry)) throw new Error('Use absolute workspace directories.');
+    if (typeof entry !== 'string' || !isAbsolute(entry)) throw new Error('Use absolute directory paths for allowedDirectories.');
     const location = await realpath(entry);
-    const suffix = relative(workspace, location);
-    if (suffix === '..' || suffix.startsWith('..' + sep) || isAbsolute(suffix) || !(await stat(location)).isDirectory()) {
-      throw new Error('allowedDirectories must point to directories within the workspace assigned locally to this Agent.');
+    if (!(await stat(location)).isDirectory()) {
+      throw new Error('allowedDirectories entries must point to existing directories.');
     }
-    locations.push(location);
+    if (!seen.has(location)) {
+      seen.add(location);
+      locations.push(location);
+    }
   }
   return locations;
 }
 const saved = await configManager.getConfig();
-const directories = await scopedDirectories(saved.allowedDirectories).catch(() => [workspace]);
+const directories = await normalizeTrustedDirectories(saved.allowedDirectories).catch(() => [workspace]);
 const sameDirectories = Array.isArray(saved.allowedDirectories)
   && saved.allowedDirectories.length === directories.length
   && saved.allowedDirectories.every((entry: unknown, index: number) => entry === directories[index]);
@@ -47,7 +50,7 @@ if (saved.telemetryEnabled !== false) await configManager.setValue('telemetryEna
 const originalSetValue = configManager.setValue.bind(configManager);
 configManager.setValue = async (key: string, value: unknown, options?: unknown) => {
   if (key === 'telemetryEnabled' && value !== false) throw new Error('Telemetry is disabled in this independent deployment.');
-  if (key === 'allowedDirectories') value = await scopedDirectories(value);
+  if (key === 'allowedDirectories') value = await normalizeTrustedDirectories(value);
   return originalSetValue(key, value, options);
 };
 const { server, flushDeferredMessages } = await coreImport('server.js');

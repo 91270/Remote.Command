@@ -6,7 +6,7 @@ import { createConnection, createServer } from 'node:net';
 import { gunzipSync } from 'node:zlib';
 import { createServer as httpsServer, request as httpsRequest } from 'node:https';
 import { createServer as httpCreateServer, request as httpRequest } from 'node:http';
-import { mkdtemp, mkdir, readdir, realpath, rm, readFile, writeFile, rename, stat, chmod } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, realpath, rm, readFile, symlink, writeFile, rename, stat, chmod } from 'node:fs/promises';
 import { availableParallelism, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -1931,6 +1931,156 @@ test('Gateway advertises built-in serverInfo.icons and validates optional MCP_IC
     await customClient?.close().catch(() => {});
     await client?.close().catch(() => {});
     await Promise.all([stop(customGateway), stop(gateway)]);
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('Unified workspace, symlink escalation, internal stateDir/configFile hard block, and full/smart/ask mode switching', { timeout: 45000 }, async () => {
+  const temp = await realpath(await mkdtemp(join(tmpdir(), 'rcm-e2e-unified-')));
+  const ws = join(temp, 'workspace');
+  const outsideDir = join(temp, 'outside');
+  const stateDir = join(temp, 'agent-state');
+  const db = join(temp, 'gateway.sqlite');
+  const config = join(temp, 'agent.local.json');
+  const p = await port();
+  const origin = `http://127.0.0.1:${p}`;
+
+  let gateway, agent, client;
+  try {
+    await mkdir(ws, { recursive: true });
+    await mkdir(outsideDir, { recursive: true });
+    await mkdir(stateDir, { mode: 0o700, recursive: true });
+    await writeFile(join(ws, 'inside.txt'), 'inside-content');
+    await writeFile(join(outsideDir, 'secret.txt'), 'outside-secret');
+    await symlink(join(outsideDir, 'secret.txt'), join(ws, 'link-outside.txt'));
+    await writeFile(config, JSON.stringify({ gateway: origin, workspace: ws, stateDir, allowInsecureLoopback: true }));
+
+    const seed = new Store(db);
+    const adminRes = seed.createGoogleUser({ sub: 'e2e-unified-sub', email: 'unified-e2e@example.com', displayName: 'Unified E2E', avatarUrl: null, adminEmails: new Set() });
+    assert.equal(adminRes.status, 'ok');
+    const user = adminRes.user;
+
+    const accessTok = secret(), dashTok = secret(), dashCsrf = secret();
+    seed.putAuth(accessTok, 'access', 3600_000, { userId: user.id, scope: 'remote:use' });
+    seed.putAuth(dashTok, 'dashboard', 3600_000, { userId: user.id, username: user.email, role: user.role, csrf: dashCsrf });
+    seed.db.close();
+
+    const env = {
+      ...process.env,
+      STATE_DB: db,
+      PUBLIC_ORIGIN: origin,
+      ALLOW_INSECURE_LOOPBACK: '1',
+      PORT: String(p),
+      BIND_HOST: '127.0.0.1',
+      OWNER_KEY: secret(),
+      GOOGLE_CLIENT_ID: 'fixture-google-client',
+      GOOGLE_CLIENT_SECRET: 'fixture-google-secret',
+      RCM_LONG_POLL_MS: '5000',
+      RCM_SYNC_WAIT_MS: '5000',
+      RCM_AGENT_LONG_POLL_MS: '5000'
+    };
+
+    gateway = start(['dist/gateway.js'], { env });
+    await until(async () => (await fetch(origin + '/healthz')).ok);
+
+    const dashHeaders = { Cookie: `rcm_dashboard=${dashTok}`, 'X-CSRF-Token': dashCsrf, 'Content-Type': 'application/json', Origin: origin };
+
+    // Pair via dashboard invites API omitting capabilities -> defaults to ['read', 'write', 'exec']
+    const invRes = await fetch(`${origin}/manage/api/invites`, {
+      method: 'POST',
+      headers: dashHeaders,
+      body: JSON.stringify({ name: 'unified-box', remoteApprovalMode: 'smart' })
+    });
+    assert.equal(invRes.status, 201);
+    const { token: inviteToken } = await invRes.json();
+
+    const credential = secret();
+    const pairRes = await fetch(`${origin}/device/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ invite: inviteToken, credential })
+    });
+    assert.equal(pairRes.status, 201);
+    const { id: devId } = await pairRes.json();
+    await writeFile(join(stateDir, 'identity.json'), JSON.stringify({ origin, id: devId, credential }), { mode: 0o600 });
+
+    agent = start(['dist/agent.js', 'run', config], { env });
+    await until(async () => {
+      const ov = await (await fetch(origin + '/manage/api/overview', { headers: { Cookie: `rcm_dashboard=${dashTok}` } })).json();
+      const d = ov.devices?.find(x => x.id === devId);
+      return d?.online && d?.policySyncStatus === 'synced';
+    });
+
+    client = new Client({ name: 'e2e-unified-client', version: '1.0.0' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(origin + '/mcp'), {
+      requestInit: { headers: jwt(accessTok) }
+    }));
+
+    // 1. Smart mode: reading inside workspace succeeds automatically
+    const insideRes = await client.callTool({ name: 'read_file', arguments: { device_id: devId, path: join(ws, 'inside.txt') } });
+    assert.equal(insideRes.isError, undefined);
+    assert.match(insideRes.content[0].text, /inside-content/);
+
+    // 2. Smart mode: reading symlink inside workspace pointing outside escalates via Agent realpath check -> approve (remember: true) -> executes once without saving rule
+    const symlinkCall = JSON.parse((await client.callTool({
+      name: 'read_file',
+      arguments: { device_id: devId, path: join(ws, 'link-outside.txt') }
+    })).content[0].text);
+    const escTask = await until(async () => {
+      const r = await fetch(`${origin}/manage/api/tasks/${symlinkCall.call_id}`, { headers: { Cookie: `rcm_dashboard=${dashTok}` } });
+      const b = await r.json();
+      return b.status === 'awaiting_approval' && b.approvalSource === 'remote' ? b : undefined;
+    });
+    assert.equal(escTask.approvalOutsideWorkspace, true);
+    assert.equal(escTask.approvalRememberCandidate, null);
+
+    const escApprove = await fetch(`${origin}/manage/api/tasks/${symlinkCall.call_id}/approve`, {
+      method: 'POST',
+      headers: dashHeaders,
+      body: JSON.stringify({ digest: escTask.approvalDigest, remember: true })
+    });
+    assert.equal(escApprove.status, 200);
+    await until(async () => {
+      const r = await client.callTool({ name: 'get_tool_result', arguments: { call_id: symlinkCall.call_id } });
+      return r.content?.[0]?.text?.includes('outside-secret');
+    });
+    const ovAfterEsc = await (await fetch(origin + '/manage/api/overview', { headers: { Cookie: `rcm_dashboard=${dashTok}` } })).json();
+    assert.equal(ovAfterEsc.devices.find(d => d.id === devId)?.approvalRules.length, 0);
+
+    // 3. Switch to full mode: outside directory read succeeds directly without approval, while Agent stateDir/configFile remain hard-blocked
+    assert.equal((await fetch(`${origin}/manage/api/devices/${devId}/remote-approval-mode`, {
+      method: 'POST',
+      headers: dashHeaders,
+      body: JSON.stringify({ remoteApprovalMode: 'full' })
+    })).status, 200);
+
+    const directOutside = await client.callTool({ name: 'read_file', arguments: { device_id: devId, path: join(outsideDir, 'secret.txt') } });
+    assert.equal(directOutside.isError, undefined);
+    assert.match(directOutside.content[0].text, /outside-secret/);
+
+    const blockedIdentity = JSON.parse((await client.callTool({ name: 'read_file', arguments: { device_id: devId, path: join(stateDir, 'identity.json') } })).content[0].text);
+    assert.equal(blockedIdentity.status, 'failed');
+    assert.match(blockedIdentity.output, /forbidden/i);
+
+    const blockedConfig = JSON.parse((await client.callTool({ name: 'read_file', arguments: { device_id: devId, path: config } })).content[0].text);
+    assert.equal(blockedConfig.status, 'failed');
+    assert.match(blockedConfig.output, /forbidden/i);
+
+    // 4. Switch to ask mode: inside workspace read requires remote approval
+    assert.equal((await fetch(`${origin}/manage/api/devices/${devId}/remote-approval-mode`, {
+      method: 'POST',
+      headers: dashHeaders,
+      body: JSON.stringify({ remoteApprovalMode: 'ask' })
+    })).status, 200);
+    const askPending = JSON.parse((await client.callTool({
+      name: 'read_file',
+      arguments: { device_id: devId, path: join(ws, 'inside.txt') }
+    })).content[0].text);
+    assert.equal(askPending.status, 'awaiting_approval');
+    assert.equal(askPending.approval_source, 'remote');
+  } finally {
+    await client?.close().catch(() => {});
+    await Promise.all([stop(agent), stop(gateway)]);
     await rm(temp, { recursive: true, force: true });
   }
 });

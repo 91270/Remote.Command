@@ -567,6 +567,9 @@ test('CI workflow parallelizes Linux unit/E2E tests, auto-publishes new main ver
   assert.match(workflow, /node scripts\/run-tests\.mjs --unit/);
   assert.match(workflow, /node scripts\/run-tests\.mjs --e2e/);
   assert.match(workflow, /auto_publish=true/);
+  assert.match(workflow, /actions:\s*read/);
+  assert.match(workflow, /skip_verified_tests/);
+  assert.match(workflow, /needs\.changes\.outputs\.skip_verified_tests == 'true'/);
   assert.match(workflow, /skip_tests:/);
   assert.match(workflow, /--with-image --prebuilt-image/);
   assert.match(workflow, /latest_image="ghcr\.io\/\$repository:latest"/);

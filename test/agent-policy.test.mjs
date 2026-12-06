@@ -27,8 +27,9 @@ test('agent-policy: reads allowlisted core config fields with BOM, deduplication
     // UTF-8 BOM + duplicates + >64 blockedCommands + unrelated keys are normalized and bounded
     const blocked = Array.from({ length: 80 }, (_, idx) => `cmd_${idx}`);
     blocked.push('cmd_0', '  ', 123);
+    const outsideDir = join(temp, 'trusted-outside');
     const configPayload = {
-      allowedDirectories: [workspace, ` ${join(workspace, 'sub')} `, workspace, '', null],
+      allowedDirectories: [workspace, ` ${outsideDir} `, ` ${join(workspace, 'sub')} `, workspace, '', null],
       blockedCommands: blocked,
       telemetryEnabled: false,
       secretExtraKey: 'must-not-be-uploaded'
@@ -37,7 +38,7 @@ test('agent-policy: reads allowlisted core config fields with BOM, deduplication
 
     const summary = await readDevicePolicySummary({ workspace, stateDir }, ['read', 'write', 'exec'], 'strict');
     assert.equal(summary.workspace, workspace);
-    assert.deepEqual(summary.allowedDirectories, [workspace, join(workspace, 'sub')]);
+    assert.deepEqual(summary.allowedDirectories, [workspace, outsideDir, join(workspace, 'sub')]);
     assert.equal(summary.blockedCommandsCount, 80);
     assert.equal(summary.blockedCommandsPreview.length, 64);
     assert.equal(summary.blockedCommandsPreview[0], 'cmd_0');

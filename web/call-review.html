@@ -174,10 +174,10 @@
   const capLabels = { read: '读取', write: '写入', exec: '执行命令' };
   const sourceLabels = {
     none: ['执行前预览', 'accent'],
-    host_safety: ['宿主安全拦截', 'warn'],
-    local_command_policy: ['本地命令策略', 'danger'],
-    local_path_policy: ['本地目录策略', 'danger'],
-    local_capability: ['本地权限未开启', 'danger']
+    host_safety: ['AI 客户端拦截', 'warn'],
+    local_command_policy: ['本机命令限制', 'danger'],
+    local_path_policy: ['本机目录限制', 'danger'],
+    local_capability: ['设备权限未开启', 'danger']
   };
 
   const send = data => window.parent.postMessage({ jsonrpc: '2.0', ...data }, hostOrigin);
@@ -253,10 +253,10 @@
     cancel.disabled = !allowAction;
 
     if (value.after_client_error) {
-      const prefix = srcKey === 'host_safety' ? '宿主已拦截这次调用。' : '本地策略已拒绝这次调用。';
+      const prefix = srcKey === 'host_safety' ? 'AI 客户端拦截了这次调用。' : '本机规则拒绝了这次调用。';
       message.textContent = prefix + (value.likely_reason || '');
     } else {
-      message.textContent = canCall ? '在当前设备权限下运行。敏感操作仍需设备端确认。' : '当前宿主可以查看这次调用。';
+      message.textContent = canCall ? '在当前设备权限下运行，需要确认的操作将按规则触发审批。' : '当前 AI 客户端可以查看这次调用详情。';
     }
   }
 
@@ -274,7 +274,7 @@
   run.addEventListener('click', () => {
     if (decided || !canCall || preview?.after_client_error !== false) return;
     finish();
-    message.textContent = '等待宿主返回结果。';
+    message.textContent = '正在等待 AI 客户端返回结果。';
     send({ id: 2, method: 'tools/call', params: { name: preview.tool_name, arguments: preview.arguments } });
   });
   cancel.addEventListener('click', () => {
@@ -302,14 +302,14 @@
       resultWrap.hidden = false;
       if (data.error || data.result?.isError) {
         if (/command not allowed/i.test(text)) {
-          message.textContent = '设备本地 blockedCommands 策略拒绝了此命令（并非 OpenAI 拦截）。';
+          message.textContent = '本机拦截规则禁止执行此命令（非 AI 客户端拦截）。';
         } else if (/path not allowed|outside.*workspace/i.test(text)) {
-          message.textContent = '目标路径超出设备本地工作区或 allowedDirectories 边界（并非 OpenAI 拦截）。';
+          message.textContent = '目标路径在工作区以外或未获授权（非 AI 客户端拦截）。';
         } else {
           message.textContent = '调用未完成。';
         }
       } else {
-        message.textContent = '宿主已返回结果。';
+        message.textContent = 'AI 客户端已返回结果。';
       }
     }
   });

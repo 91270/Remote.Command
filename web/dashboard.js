@@ -1,4 +1,4 @@
-import { THEME_KEY, panels, tierLabels, promptTemplates, capabilityProfiles, state } from './dashboard/state.js';
+import { THEME_KEY, panels, tierLabels, promptTemplates, state } from './dashboard/state.js';
 import {
   byId, applyTheme, getTheme, node, button, clearNoticeTimer, notice,
   setUnauthorizedHandler, api, act, formatTime, relativeActivityTime,
@@ -58,13 +58,13 @@ function showLogin() {
     .then(cfg => {
       if (!cfg || !loginHint) return;
       if (!cfg.initialized) {
-        loginHint.textContent = '使用 Google 账号安全登录（全新部署的首个 Google 用户将自动成为管理员）。';
+        loginHint.textContent = '使用 Google 账号登录，全新部署的首个登录账号将自动设为管理员。';
       } else if (cfg.registrationMode === 'closed') {
-        loginHint.textContent = '使用已授权的 Google 账号登录（当前已关闭新用户注册）。';
+        loginHint.textContent = '请使用已授权的 Google 账号登录（当前暂停新用户注册）。';
       } else if (cfg.registrationMode === 'invite_only') {
-        loginHint.textContent = '使用 Google 账号安全登录（新用户需携带管理员邀请码激活）。';
+        loginHint.textContent = '使用 Google 账号登录，新用户需凭邀请码完成注册。';
       } else {
-        loginHint.textContent = '使用 Google 账号安全登录或自动注册。';
+        loginHint.textContent = '使用 Google 账号登录或创建账号。';
       }
     })
     .catch(() => {});
@@ -82,10 +82,10 @@ async function showApp(session) {
   const initials = displayName.replace(/[^A-Za-z0-9\u4e00-\u9fa5]/g, '').slice(0, 2).toUpperCase() || 'U';
   byId('sidebar-avatar').textContent = initials;
   byId('sidebar-user').textContent = session.email || session.username || displayName;
-  byId('sidebar-role').textContent = (session.plan === 'pro' ? 'Pro' : 'Free') + (session.role === 'admin' ? ' · Admin' : '');
+  byId('sidebar-role').textContent = (session.plan === 'pro' ? 'Pro' : 'Free') + (session.role === 'admin' ? ' · 管理员' : '');
   byId('settings-avatar').textContent = initials;
   byId('settings-email').textContent = session.email || session.username || displayName;
-  byId('settings-meta').textContent = `角色：${session.role === 'admin' ? '管理员' : '普通用户'} · 当前套餐：${session.plan === 'pro' ? 'Pro (Unlimited)' : 'Free (10,000/月)'}`;
+  byId('settings-meta').textContent = `角色：${session.role === 'admin' ? '管理员' : '普通用户'} · 当前套餐：${session.plan === 'pro' ? 'Pro（不限次数）' : 'Free（10,000 次/月）'}`;
   byId('admin-nav-group').hidden = session.role !== 'admin';
 
   updateDeviceStartCommands();
@@ -176,10 +176,10 @@ function renderOAuthClients() {
     main.appendChild(info);
 
     const actions = node('div', 'device-actions');
-    actions.appendChild(button('撤销', 'danger', async () => {
-      if (!await confirmAction('撤销客户端授权', `确认撤销「${label}」的所有访问与刷新令牌？该客户端需要重新授权，不影响其他已连接客户端。`)) return;
+    actions.appendChild(button('取消授权', 'danger', async () => {
+      if (!await confirmAction('取消客户端授权', `确认取消「${label}」的授权？取消后该客户端需要重新完成 OAuth 登录，不会影响其他客户端。`)) return;
       await api('oauth/clients/' + encodeURIComponent(client.clientId) + '/revoke', {});
-      notice(`已撤销「${label}」的 OAuth 授权。`);
+      notice(`已取消「${label}」的授权。`);
       await refreshOAuthClients();
     }));
 
@@ -299,7 +299,7 @@ document.querySelectorAll('.client-toggle').forEach(btn => {
     const target = byId(btn.dataset.target);
     if (!target) return;
     target.hidden = !target.hidden;
-    btn.textContent = target.hidden ? '展开步骤' : '收起';
+    btn.textContent = target.hidden ? '展开' : '收起';
   });
 });
 
@@ -382,12 +382,9 @@ byId('pair-form').addEventListener('submit', event => {
   event.preventDefault();
   act(async () => {
     const data = new FormData(event.target);
-    const capKey = (data.get('capabilityProfile') || 'full').toString();
-    const profile = capabilityProfiles[capKey] || capabilityProfiles.full;
     const remoteMode = (data.get('remoteApprovalMode') || 'full').toString();
     const reply = await api('invites', {
       name: data.get('name'),
-      capabilities: profile.capabilities,
       approvalMode: 'client',
       remoteApprovalMode: ['full', 'smart', 'ask'].includes(remoteMode) ? remoteMode : 'full'
     });
@@ -479,7 +476,7 @@ byId('redeem-form').addEventListener('submit', event => {
   act(async () => {
     submitBtn.disabled = true;
     feedback.className = 'subtle';
-    feedback.textContent = '正在核销兑换码…';
+    feedback.textContent = '正在验证兑换码…';
     try {
       const res = await api('plan/redeem', { code });
       if (input) input.value = '';
@@ -487,8 +484,8 @@ byId('redeem-form').addEventListener('submit', event => {
       renderRedemptions(res.redemptions || []);
       const tierText = tierLabels[res.tier] || 'Pro';
       const msg = res.planQuota?.planExpiresAt
-        ? `已成功激活 ${tierText}，当前有效期至 ${formatTime(res.planQuota.planExpiresAt)}。`
-        : `已成功激活 ${tierText}，无限次调用已启用！`;
+        ? `已启用 ${tierText}，有效期至 ${formatTime(res.planQuota.planExpiresAt)}。`
+        : `已启用 ${tierText}，已解除月度调用次数限制。`;
       feedback.className = 'subtle';
       feedback.textContent = msg;
       notice(msg);
@@ -525,16 +522,16 @@ byId('cancel-task').addEventListener('click', () => act(async () => {
 }));
 
 byId('revoke-oauth').addEventListener('click', () => act(async () => {
-  if (!await confirmAction('撤销全部 OAuth 授权', '所有已连接的 ChatGPT 与外部 MCP 会话都需要重新进行 OAuth 授权。')) return;
+  if (!await confirmAction('取消全部客户端授权', '所有已连接的 ChatGPT 与其他 MCP 客户端都需要重新授权才能继续访问。')) return;
   await api('oauth/revoke', {});
-  notice('已撤销全部外部客户端授权。');
+  notice('已取消全部客户端授权。');
   await refreshOAuthClients();
 }));
 
 byId('clear-revoked-devices').addEventListener('click', () => act(async () => {
-  if (!await confirmAction('清理已撤销设备', '确认清空当前列表中的所有已撤销设备记录？在线和离线活跃设备以及历史任务记录不会受影响。')) return;
+  if (!await confirmAction('清理已停用设备', '确认清理列表中的所有已停用设备记录？在线或离线设备与历史记录不会受影响。')) return;
   const { deletedDevices } = await api('devices/clear-revoked', {});
-  notice(`已清理 ${deletedDevices} 条已撤销设备记录。`);
+  notice(`已清理 ${deletedDevices} 条已停用设备记录。`);
   await refresh();
 }));
 

@@ -134,10 +134,12 @@ test('management dashboard Google session auth, CSRF, pairing, rename, tasks, au
       assert.match(modRes.headers.get('content-type') || '', /javascript/);
       combinedJs += '\n' + await modRes.text();
     }
-    for (const key of ['renderPromptLibrary', 'inspect', 'files', 'debug', 'ops', 'updateDeviceStartCommands', '--install-service', 'install.ps1?service=1', 'download-device-cmd', '/install/remote-windows.cmd', 'renderDevicePolicyDrawer', 'expandedPolicyDevices', 'allowedDirectories', 'blockedCommands', 'evaluateDeviceVersion', 'version-outdated', 'remote-command upgrade']) {
+    for (const key of ['renderPromptLibrary', 'inspect', 'files', 'debug', 'ops', 'updateDeviceStartCommands', '--install-service', 'install.ps1?service=1', 'download-device-cmd', '/install/remote-windows.cmd', 'renderDevicePolicyDrawer', 'expandedPolicyDevices', 'allowedDirectories', 'blockedCommands', 'evaluateDeviceVersion', 'version-outdated', 'remote-command upgrade', 'approval-dropdown', 'approval-trigger', 'approval-option', 'remoteApprovalModeOptions', 'advanced-settings-box', 'remote-approval-outside']) {
       assert.equal(combinedJs.includes(key), true, `dashboard modules missing ${key}`);
     }
-    assert.equal(dashboardCss.includes('.device-upgrade-bar'), true);
+    assert.equal(html.includes('gateway-health-pill'), false);
+    assert.equal(dashboardCss.includes('.approval-dropdown'), true);
+    assert.equal(dashboardCss.includes('.approval-menu'), true);
     assert.equal(dashboardCss.includes('.version-outdated'), true);
     assert.equal(combinedJs.includes('innerHTML'), false);
     assert.equal(combinedJs.includes('/manage/api/login'), false);
@@ -1218,8 +1220,10 @@ test('dashboard tasks API and web assets distinguish known, recovered, and uncer
     assert.match(indexHtml, /id="task-outcome-notice"/);
     assert.match(indexHtml, /id="refresh-task-detail"/);
     assert.match(indexHtml, /id="remote-approval-dialog"/);
+    assert.match(indexHtml, /id="remote-approval-outside"/);
     assert.match(indexHtml, /id="verify-workspace"/);
-    assert.match(indexHtml, /三种审批模式和本机确认分别是什么机制/);
+    assert.match(indexHtml, /三种审批方式分别是如何工作的/);
+    assert.doesNotMatch(indexHtml, /gateway-health-pill/);
     assert.match(combinedTaskUiJs, /renderTaskStatusCell/);
     assert.match(combinedTaskUiJs, /结果未确认/);
     assert.match(combinedTaskUiJs, /结果无法确认/);
@@ -1478,8 +1482,40 @@ test('dashboard remote approval API, orthogonal mode switching, rule deletion, a
     assert.equal(typeof adminHealth.syncHub.activeLongPolls, 'number');
     assert.equal(typeof adminHealth.eventLoop.p99Ms, 'number');
     assert.equal(typeof adminHealth.rateLimiter.totalHits, 'number');
+    // Omitting capabilities in invite/verify defaults to full ['read', 'write', 'exec']
+    const defaultInvite = await asAlice('/api/invites', { name: 'DefaultCapsBox', remoteApprovalMode: 'smart' });
+    assert.equal(defaultInvite.status, 201);
+    const { token: defaultToken } = await defaultInvite.json();
+    const defaultPaired = store.pair(defaultToken, secret());
+    assert.ok(defaultPaired);
+    assert.deepEqual(store.devices(alice.id).find(d => d.id === defaultPaired.id)?.capabilities, ['read', 'write', 'exec']);
+
+    // Out-of-workspace read in smart mode exposes approvalOutsideWorkspace & suppresses remember candidate
+    store.sync(dev.id, randomUUID(), 'darwin', [], {
+      workspace: '/Users/alice/Project',
+      allowedDirectories: ['/Users/alice/Project'],
+      blockedCommandsCount: 0,
+      blockedCommandsPreview: [],
+      capabilities: ['read', 'write', 'exec'],
+      approvalMode: 'client'
+    });
+    const outsideTask = store.submit(dev.id, 'dc_call', { tool: 'read_file', arguments: { path: '/etc/hosts' } }, alice.id);
+    assert.equal(outsideTask.status, 'awaiting_approval');
+    assert.equal(outsideTask.approvalOutsideWorkspace, true);
+    assert.equal(outsideTask.approvalRememberCandidate, null);
+    assert.deepEqual(outsideTask.approvalPaths, ['/etc/hosts']);
+    const outsideDetail = await (await asAlice(`/api/tasks/${outsideTask.id}`)).json();
+    assert.equal(outsideDetail.approvalOutsideWorkspace, true);
+    assert.equal(outsideDetail.approvalRememberCandidate, null);
+    const outsideApproved = await (await asAlice(`/api/tasks/${outsideTask.id}/approve`, { digest: outsideTask.approvalDigest, remember: true })).json();
+    assert.equal(outsideApproved.status, 'queued');
+    assert.equal(store.devices(alice.id).find(d => d.id === dev.id)?.approvalRules.length, 0);
+
     const adminOv = await (await asAlice('/api/admin/overview')).json();
     assert.equal(adminOv.health?.sqlite?.ok, true);
+    assert.equal(typeof adminOv.devices?.currentVersion, 'number');
+    assert.equal(typeof adminOv.devices?.outdated, 'number');
+    assert.equal(typeof adminOv.devices?.unknownVersion, 'number');
   } finally {
     await new Promise(resolve => server.close(resolve));
     store.db.close();

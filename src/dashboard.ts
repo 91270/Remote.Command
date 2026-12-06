@@ -345,15 +345,16 @@ export class Dashboard {
       if (req.method === 'POST' && url.pathname === '/manage/api/invites') {
         const input = z.strictObject({
           name: deviceName,
-          capabilities: z.array(z.enum(capabilities)).min(1).max(3),
+          capabilities: z.array(z.enum(capabilities)).min(1).max(3).optional(),
           approvalMode: z.enum(approvalModes).optional(),
           remoteApprovalMode: z.enum(remoteApprovalModes).optional()
         }).parse(await readJson(req, 4096));
-        if (new Set(input.capabilities).size !== input.capabilities.length) throw new HttpError(400, 'Duplicate capability.');
+        const caps: Capability[] = input.capabilities ?? ['read', 'write', 'exec'];
+        if (new Set(caps).size !== caps.length) throw new HttpError(400, 'Duplicate capability.');
         const approvalMode = input.approvalMode ?? 'client';
         const remoteApprovalMode = input.remoteApprovalMode ?? 'full';
-        const token = this.store.invite(input.name, input.capabilities, userId, approvalMode, remoteApprovalMode);
-        json(res, 201, { token, expiresAt: new Date(Date.now() + 600000).toISOString(), capabilities: input.capabilities, approvalMode, remoteApprovalMode });
+        const token = this.store.invite(input.name, caps, userId, approvalMode, remoteApprovalMode);
+        json(res, 201, { token, expiresAt: new Date(Date.now() + 600000).toISOString(), capabilities: caps, approvalMode, remoteApprovalMode });
         return true;
       }
       if (req.method === 'POST' && url.pathname === '/manage/api/device-preview') {
@@ -369,14 +370,15 @@ export class Dashboard {
         const input = z.strictObject({
           user_code: pairingCode,
           name: deviceName.optional(),
-          capabilities: z.array(z.enum(capabilities)).min(1).max(3),
+          capabilities: z.array(z.enum(capabilities)).min(1).max(3).optional(),
           approve: z.boolean(),
           approvalMode: z.enum(approvalModes).optional(),
           remoteApprovalMode: z.enum(remoteApprovalModes).optional()
         }).parse(await readJson(req, 4096));
-        if (new Set(input.capabilities).size !== input.capabilities.length) throw new HttpError(400, 'Duplicate capability.');
+        const caps: Capability[] = input.capabilities ?? ['read', 'write', 'exec'];
+        if (new Set(caps).size !== caps.length) throw new HttpError(400, 'Duplicate capability.');
         let result;
-        try { result = this.deviceFlow.verify(input.user_code, input.name, input.capabilities, input.approve, userId, input.approvalMode ?? 'client', input.remoteApprovalMode ?? 'full'); }
+        try { result = this.deviceFlow.verify(input.user_code, input.name, caps, input.approve, userId, input.approvalMode ?? 'client', input.remoteApprovalMode ?? 'full'); }
         catch (error) { throw new HttpError(400, error instanceof Error ? error.message : 'Device pairing failed.'); }
         json(res, 200, result);
         return true;

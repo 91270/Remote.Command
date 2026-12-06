@@ -334,13 +334,13 @@ export class OAuth {
         ${inputs}
         <input type="hidden" name="session_auth" value="1">
         <h2>授权连接</h2>
-        <p>客户端 <strong>${clientLabel}</strong> 请求以账号 <strong>${accountLabel}</strong> 访问你的已配对设备，授权后将回调至 <code>${redirectOrigin}</code>。</p>
+        <p><strong>${clientLabel}</strong> 请求通过账号 <strong>${accountLabel}</strong> 访问你已连接的设备，授权后将跳转至 <code>${redirectOrigin}</code>。</p>
         <button type="submit" class="primary">确认授权</button>
       </form>`;
       } else {
         cardBody = `<div class="login-card">
         <h2>授权连接</h2>
-        <p>客户端 <strong>${clientLabel}</strong> 请求访问权限，授权后将回调至 <code>${redirectOrigin}</code>。</p>
+        <p><strong>${clientLabel}</strong> 请求访问权限，授权后将跳转至 <code>${redirectOrigin}</code>。</p>
         <a href="${escapeHtml(googleHref)}" class="primary button-link">使用 Google 账号继续</a>
       </div>`;
       }
@@ -362,10 +362,10 @@ export class OAuth {
   <section class="login-view">
     <div class="login-intro">
       <div class="brand"><span class="brand-mark" aria-hidden="true">RC</span><span>Remote.Command</span></div>
-      <h1>授权外部<br>MCP 客户端</h1>
-      <p>允许客户端通过自建 Gateway 请求已配对设备工具。所有写入、配置修改与命令执行仍需在设备端本地确认。</p>
-      <div class="connection-map" aria-label="外部客户端连接自建 Gateway，Gateway 连接设备">
-        <span>${clientLabel}</span><i aria-hidden="true"></i><span>Gateway</span><i aria-hidden="true"></i><span>设备</span>
+      <h1>授权 AI 客户端</h1>
+      <p>授权后，客户端将按每台设备设定的审批方式访问你的电脑，你可随时在控制台调整权限或撤销授权。</p>
+      <div class="connection-map" aria-label="AI 客户端通过网关连接设备">
+        <span>${clientLabel}</span><i aria-hidden="true"></i><span>网关</span><i aria-hidden="true"></i><span>设备</span>
       </div>
     </div>
     <div class="login-main">

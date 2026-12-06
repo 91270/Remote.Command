@@ -163,8 +163,8 @@ export async function updateTask(id, { seq } = {}) {
     approvalEl.hidden = false;
     const isRemote = t.approvalSource === 'remote';
     approvalEl.textContent = isRemote
-      ? '该操作正在等待你在控制台远程批准，点击「前往审批」核对参数后确认执行。'
-      : '请在操作设备的终端查看请求并确认。';
+      ? '该操作正在等待你在控制台批准，请点击「前往审批」核对参数后确认执行。'
+      : '请在设备终端查看确认提示并选择是否放行。';
     if (openApprovalBtn) openApprovalBtn.hidden = !isRemote;
   } else {
     approvalEl.hidden = true;
@@ -178,13 +178,13 @@ export async function updateTask(id, { seq } = {}) {
       outcomeNotice.className = 'notice warning';
       outcomeNotice.setAttribute('role', 'alert');
       outcomeNotice.textContent = t.outcome.recoverable
-        ? '结果暂未确认：设备断线前尚未回传结果，操作可能已在设备执行且不会自动重试。若本机已保存待回传缓存，设备重连后将自动恢复；否则请先检查目标文件或任务状态，再决定是否重试。'
-        : '结果无法确认：设备未能在重启或中断后找回结果，操作可能已在设备执行且系统不会自动重放有副作用的操作。请先检查目标文件、目录或任务状态，确认现场后再决定是否重新执行。';
+        ? '结果尚未确认：设备断线前未能回传结果，操作可能已执行且不会自动重试。若本机留有缓存，设备重连后将自动补传；否则请先确认本地状态。'
+        : '结果无法确认：设备重启或中断前未能回传结果，操作可能已执行且系统不会自动重放。请先检查本地文件或状态再决定是否重新执行。';
     } else if (t.outcome?.recovered) {
       outcomeNotice.hidden = false;
       outcomeNotice.className = 'notice info';
       outcomeNotice.removeAttribute('role');
-      outcomeNotice.textContent = '结果已恢复：该任务在设备断线或重启后已从本机待回传缓存成功回传并去重，当前显示为确认结果。';
+      outcomeNotice.textContent = '结果已恢复：设备重连后已补传并确认本次执行结果。';
     } else {
       outcomeNotice.hidden = true;
       outcomeNotice.className = 'notice';
@@ -198,13 +198,13 @@ export async function updateTask(id, { seq } = {}) {
     purgedNotice.hidden = !t.payloadPurged;
     if (t.payloadPurged) {
       purgedNotice.textContent = t.payloadPurgedAt
-        ? `该任务的正文（参数与输出）已按隐私短时保留策略于 ${formatTime(t.payloadPurgedAt)} 自动清理，当前仅保留脱敏元数据。`
-        : '该任务的正文（参数与输出）已按隐私短时保留策略自动清理，当前仅保留脱敏元数据。';
+        ? `该次调用的参数与结果内容已按保留策略于 ${formatTime(t.payloadPurgedAt)} 自动清理，仅保留调用记录摘要。`
+        : '该次调用的参数与结果内容已按保留策略自动清理，仅保留调用记录摘要。';
     }
   }
 
   byId('task-output').textContent = t.payloadPurged
-    ? '（正文已按隐私保留策略清理，仅保留任务元数据）'
+    ? '（参数与结果内容已按保留策略清理，仅保留记录摘要）'
     : (t.output || (t.result ? JSON.stringify(t.result, null, 2) : '（暂无输出）'));
   byId('cancel-task').hidden = terminalStates.has(t.status);
 
@@ -212,8 +212,8 @@ export async function updateTask(id, { seq } = {}) {
   if (syncEl) {
     const syncTime = new Date().toLocaleTimeString('zh-CN', { hour12: false });
     syncEl.textContent = terminalStates.has(t.status)
-      ? `详情已同步（${syncTime}）`
-      : `任务进行中，自动实时同步中（最近同步 ${syncTime}）`;
+      ? `详情已更新（${syncTime}）`
+      : `任务运行中，状态会自动刷新（${syncTime}）`;
   }
   return t;
 }
@@ -263,7 +263,21 @@ export async function openRemoteApproval(taskId) {
   if (wsEl) {
     const ws = t.deviceWorkspace || deviceObj?.policy?.workspace || '';
     wsEl.hidden = !ws;
-    wsEl.textContent = ws ? '工作区目录：' + ws : '';
+    wsEl.textContent = ws ? '默认工作目录：' + ws : '';
+  }
+
+  const outsideEl = byId('remote-approval-outside');
+  if (outsideEl) {
+    if (t.approvalOutsideWorkspace) {
+      const paths = Array.isArray(t.approvalPaths) ? t.approvalPaths.filter(Boolean) : [];
+      outsideEl.hidden = false;
+      outsideEl.textContent = paths.length
+        ? `此操作涉及默认工作区以外的路径（${paths.join('、')}），系统不会记住工作区外放行规则，请核对后再批准。`
+        : '此操作将访问默认工作区以外的路径，系统不会记住工作区外放行规则，请核对后再批准。';
+    } else {
+      outsideEl.hidden = true;
+      outsideEl.textContent = '';
+    }
   }
 
   const expiresEl = byId('remote-approval-expires');
@@ -285,10 +299,10 @@ export async function openRemoteApproval(taskId) {
   const candidate = t.approvalRememberCandidate;
   const canAct = t.status === 'awaiting_approval' && t.approvalSource === 'remote';
   if (rememberWrap && rememberCheck && rememberLabel) {
-    if (canAct && candidate && candidate.label) {
+    if (canAct && !t.approvalOutsideWorkspace && candidate && candidate.label) {
       rememberWrap.hidden = false;
       rememberCheck.checked = false;
-      rememberLabel.textContent = `在「帮我审批」模式下记住并自动放行本设备的「${candidate.label}」`;
+      rememberLabel.textContent = `在「帮我审批」模式下记住本设备的「${candidate.label}」`;
     } else {
       rememberWrap.hidden = true;
       rememberCheck.checked = false;
@@ -325,7 +339,7 @@ export async function submitRemoteApprovalDecision(decision, onAfter) {
       ...(decision === 'approve' ? { remember } : {})
     });
     byId('remote-approval-dialog')?.close();
-    notice(decision === 'approve' ? '已批准该远程操作，正在派发执行。' : '已拒绝该远程操作。');
+    notice(decision === 'approve' ? '已批准操作，正在发送给设备执行。' : '已拒绝该操作。');
     if (typeof onAfter === 'function') await onAfter();
   } catch (err) {
     if (errEl) errEl.textContent = err.message;

@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { hash, secret, uuid, offlineMs, approvalMs, maxActive, maxWaiting, maxUserActive, maxUserWaiting, defaultTaskLeaseMs, maxTaskLifetimeMs, terminal, capability, capabilities, names, approvalModes, remoteApprovalModes, describeApprovalRuleCandidate, devicePolicy, projectVersion, type ApprovalMode, type RemoteApprovalMode, type Op, type Update, type Capability, type Catalog, type DevicePolicy } from './protocol.js';
+import { hash, secret, uuid, offlineMs, approvalMs, maxActive, maxWaiting, maxUserActive, maxUserWaiting, defaultTaskLeaseMs, maxTaskLifetimeMs, terminal, capability, capabilities, names, approvalModes, remoteApprovalModes, describeApprovalRuleCandidate, evaluateVersionStatus, extractToolPaths, isPathLexicallyOutside, devicePolicy, projectVersion, type ApprovalMode, type RemoteApprovalMode, type Op, type Update, type Capability, type Catalog, type DevicePolicy } from './protocol.js';
 
 const day = 86400000;
 const SCHEMA_VERSION = 5;
@@ -57,6 +57,21 @@ function parseDevicePolicy(raw: unknown): DevicePolicy | null {
   } catch {
     return null;
   }
+}
+
+function inspectTaskWorkspaceAccess(
+  devPolicyJson: unknown,
+  platform: unknown,
+  op: Op,
+  args: Record<string, unknown>
+): { paths: string[]; outsideWorkspace: boolean } {
+  const paths = extractToolPaths(op, args);
+  if (paths.length === 0) return { paths, outsideWorkspace: false };
+  const policy = parseDevicePolicy(devPolicyJson);
+  const trustedDirs = policy ? [policy.workspace, ...policy.allowedDirectories] : [];
+  const plat = typeof platform === 'string' ? platform : 'linux';
+  const outsideWorkspace = paths.some(p => isPathLexicallyOutside(p, trustedDirs, plat));
+  return { paths, outsideWorkspace };
 }
 
 type DeviceRow = {
@@ -1859,18 +1874,22 @@ export class Store {
     if (isRemoteAwaiting) {
       let parsedArgs: Record<string, unknown> = {};
       try { parsedArgs = JSON.parse(String(t.args)) as Record<string, unknown>; } catch { parsedArgs = {}; }
-      const dev = this.db.prepare('SELECT name, policy, remote_approval_mode FROM devices WHERE id=?')
-        .get(t.device) as { name: string; policy: string | null; remote_approval_mode?: string | null } | undefined;
+      const dev = this.db.prepare('SELECT name, policy, platform, remote_approval_mode FROM devices WHERE id=?')
+        .get(t.device) as { name: string; policy: string | null; platform?: string | null; remote_approval_mode?: string | null } | undefined;
       const parsedPolicy = parseDevicePolicy(dev?.policy);
       let reqCap: Capability | null = null;
       try { reqCap = capability(t.op, parsedArgs); } catch { reqCap = null; }
       const remoteMode = normalizeRemoteApprovalMode(dev?.remote_approval_mode);
-      const rememberCandidate = remoteMode === 'smart' ? describeApprovalRuleCandidate(t.op, parsedArgs) : null;
+      const workspaceAccess = inspectTaskWorkspaceAccess(dev?.policy, dev?.platform, t.op, parsedArgs);
+      const outsideWorkspace = workspaceAccess.outsideWorkspace || String(t.output ?? '').includes('outside the workspace');
+      const rememberCandidate = remoteMode === 'smart' && !outsideWorkspace ? describeApprovalRuleCandidate(t.op, parsedArgs) : null;
       approvalContext = {
         approvalDigest: t.approval_digest ?? null,
         approvalArgs: parsedArgs,
         approvalCapability: reqCap,
         approvalRememberCandidate: rememberCandidate,
+        approvalOutsideWorkspace: outsideWorkspace,
+        approvalPaths: workspaceAccess.paths,
         deviceName: dev?.name ?? null,
         deviceWorkspace: parsedPolicy?.workspace ?? null
       };
@@ -1921,17 +1940,24 @@ export class Store {
       const tool = (args as { tool?: unknown }).tool;
       const nativeName = op === 'dc_call' && typeof tool === 'string' ? tool : op === 'disconnect' ? 'shutdown' : null;
       const remoteMode = normalizeRemoteApprovalMode(dev.remote_approval_mode);
+      const { outsideWorkspace } = inspectTaskWorkspaceAccess(dev.policy, dev.platform, op, args as Record<string, unknown>);
       let needsRemote = false;
       if (remoteMode === 'ask') {
         needsRemote = true;
-      } else if (remoteMode === 'smart' && reqCap !== 'read') {
-        needsRemote = !this.matchesRememberedRule(device, op, args as Record<string, unknown>);
+      } else if (remoteMode === 'smart') {
+        if (outsideWorkspace) {
+          needsRemote = true;
+        } else if (reqCap !== 'read') {
+          needsRemote = !this.matchesRememberedRule(device, op, args as Record<string, unknown>);
+        }
       }
 
       if (needsRemote) {
         const approvalDigest = hash(JSON.stringify({ device, op, args }));
         const approvalExpiresAt = now + approvalMs;
-        const promptOutput = 'Waiting for approval in the Remote.Command dashboard (/manage). Approval expires after five minutes.';
+        const promptOutput = outsideWorkspace
+          ? 'Target path is outside the workspace. Waiting for approval in the Remote.Command dashboard (/manage). Approval expires after five minutes.'
+          : 'Waiting for approval in the Remote.Command dashboard (/manage). Approval expires after five minutes.';
         this.db.prepare(
           "INSERT INTO tasks(id,user_id,device,op,args,status,created,changed,deadline,tool_name,output,approval_source,approval_digest,approval_expires_at) VALUES(?,?,?,?,?,'awaiting_approval',?,?,?,?,?,?,?,?)"
         ).run(id, owner, device, op, body, now, now, approvalExpiresAt, nativeName, promptOutput, 'remote', approvalDigest, approvalExpiresAt);
@@ -2032,7 +2058,7 @@ export class Store {
       }
 
       const res = this.db.prepare(
-        "UPDATE tasks SET status='queued', approval_source='remote_approved', approval_expires_at=NULL, changed=?, deadline=?, output=NULL WHERE id=? AND status='awaiting_approval' AND approval_source='remote'"
+        "UPDATE tasks SET status='queued', approval_source='remote_approved', approval_expires_at=NULL, seq=0, changed=?, deadline=?, output=NULL WHERE id=? AND status='awaiting_approval' AND approval_source='remote'"
       ).run(now, now + 900000, taskId);
       if (!res.changes) {
         errorStatus = 409;
@@ -2041,8 +2067,10 @@ export class Store {
       }
       this.db.prepare("UPDATE usage_events SET status='queued' WHERE task_id=?").run(taskId);
 
+      const { outsideWorkspace } = inspectTaskWorkspaceAccess(dev.policy, dev.platform, task.op, parsedArgs);
+      const isOutside = outsideWorkspace || String(task.output ?? '').includes('outside the workspace');
       let savedRule: { id: string; kind: 'tool' | 'command_prefix'; pattern: string } | null = null;
-      if (opts?.remember && normalizeRemoteApprovalMode(dev.remote_approval_mode) === 'smart') {
+      if (opts?.remember && !isOutside && normalizeRemoteApprovalMode(dev.remote_approval_mode) === 'smart') {
         const candidate = describeApprovalRuleCandidate(task.op, parsedArgs);
         const owner = task.user_id ?? dev.user_id ?? userId;
         if (candidate && owner) {
@@ -2284,6 +2312,25 @@ export class Store {
       return;
     }
 
+    if (u.status === 'awaiting_approval' && u.escalateRemoteApproval) {
+      let parsedArgs: Record<string, unknown> = {};
+      try { parsedArgs = JSON.parse(String(t.args)) as Record<string, unknown>; } catch { parsedArgs = {}; }
+      const approvalDigest = hash(JSON.stringify({ device: expectedDevice, op: t.op, args: parsedArgs }));
+      const approvalExpiresAt = now + approvalMs;
+      const promptOutput = u.output || 'Target path is outside the workspace. Waiting for approval in the Remote.Command dashboard (/manage). Approval expires after five minutes.';
+      const res = this.db.prepare(
+        "UPDATE tasks SET status='awaiting_approval', boot=NULL, seq=?, changed=?, deadline=?, output=?, approval_source='remote', approval_digest=?, approval_expires_at=? WHERE id=? AND device=? AND boot=? AND seq<? AND status IN ('dispatched','awaiting_approval','running')"
+      ).run(u.seq, now, approvalExpiresAt, promptOutput, approvalDigest, approvalExpiresAt, u.id, expectedDevice, expectedBoot, u.seq);
+      if (res.changes) {
+        this.audit('task_awaiting_remote_approval', { id: u.id, device: expectedDevice, op: t.op, argsDigest: approvalDigest, escalated: true }, t.user_id);
+        this.db.prepare("UPDATE usage_events SET status='awaiting_approval' WHERE task_id=?").run(u.id);
+        taskEvents.push(u.id);
+        if (t.user_id) freedUsers.add(String(t.user_id));
+      }
+      ack.push(u.id);
+      return;
+    }
+
     const allowedCurrent = u.status === 'awaiting_approval'
       ? "('dispatched','awaiting_approval')"
       : "('dispatched','awaiting_approval','running')";
@@ -2460,7 +2507,13 @@ export class Store {
         this.audit('task_dispatched', { id: t.id, device }, t.user_id);
         dispatchedPending.push(t);
       }
-      const jobs = [...active.filter(t => t.status === 'dispatched'), ...dispatchedPending].map(t => ({ id: t.id, op: t.op, args: JSON.parse(t.args) }));
+      const remoteMode = normalizeRemoteApprovalMode(dev.remote_approval_mode);
+      const jobs = [...active.filter(t => t.status === 'dispatched'), ...dispatchedPending].map(t => ({
+        id: t.id,
+        op: t.op,
+        args: JSON.parse(t.args),
+        ...(remoteMode === 'full' || t.approval_source === 'remote_approved' ? { allowOutsideWorkspace: true } : {})
+      }));
       return { jobs, cancel: active.filter(t => t.cancel).map(t => t.id), ack, approvalMode, gatewayVersion: projectVersion, ...deviceMeta };
     });
     if (reply) {
@@ -2746,6 +2799,15 @@ export class Store {
     const allDevices = this.devices();
     const activeDevices = allDevices.filter(dev => !dev.revoked);
     const onlineDevices = activeDevices.filter(dev => dev.online).length;
+    let currentVersionDevices = 0;
+    let outdatedDevices = 0;
+    let unknownVersionDevices = 0;
+    for (const dev of activeDevices) {
+      const vs = evaluateVersionStatus(dev.agentVersion, projectVersion);
+      if (vs === 'current' || vs === 'ahead') currentVersionDevices++;
+      else if (vs === 'unknown') unknownVersionDevices++;
+      else outdatedDevices++;
+    }
 
     const monthCalls = this.monthlyCalls(undefined, now);
     const monthBillableRow = this.db.prepare('SELECT COALESCE(SUM(billable_calls),0) AS n FROM usage_monthly WHERE month=?')
@@ -2776,7 +2838,10 @@ export class Store {
         total: activeDevices.length,
         online: onlineDevices,
         offline: activeDevices.length - onlineDevices,
-        revoked: allDevices.length - activeDevices.length
+        revoked: allDevices.length - activeDevices.length,
+        currentVersion: currentVersionDevices,
+        outdated: outdatedDevices,
+        unknownVersion: unknownVersionDevices
       },
       usage: {
         month,

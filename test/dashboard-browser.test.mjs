@@ -340,29 +340,33 @@ test('dashboard browser behavior: preserve edits across polls, recover failed sa
       'dashboard boot'
     );
 
-    // Scenario 1 (#17): Devices panel shows Gateway health pill & offline device troubleshooting hint;
-    // Admin overview renders System Health & runtime watermarks card
-    await cdp.waitFor(
-      '!document.getElementById("gateway-health-pill").hidden && document.getElementById("gateway-health-pill").textContent.includes("Gateway 正常")',
-      'gateway health pill rendered on devices panel'
-    );
-    const offlineHintText = await cdp.evalJs(`(() => {
+    // Scenario 1: User device card is streamlined (no Gateway health pill / CLI report clutter on card);
+    // CLI diagnostics live inside collapsible 高级设置, and Admin overview renders system health + fleet versions
+    assert.equal(await cdp.evalJs('document.getElementById("gateway-health-pill")'), null);
+    await cdp.evalJs(`(() => {
       const items = Array.from(document.querySelectorAll("#devices .device-item"));
       const item = items.find(el => el.textContent.includes("Offline Smart Mac"));
-      return item?.querySelector(".offline-troubleshoot")?.textContent || "";
+      item.querySelector(".device-settings-btn").click();
     })()`);
-    assert.match(offlineHintText, /离线排查指引/);
-    assert.match(offlineHintText, /remote-command remote --report/);
+    await cdp.waitFor('document.querySelector(".advanced-settings-box summary") !== null', 'settings drawer opened');
+    const drawerDiagText = await cdp.evalJs(`(() => {
+      const adv = document.querySelector(".advanced-settings-box");
+      adv.open = true;
+      return adv.textContent || "";
+    })()`);
+    assert.match(drawerDiagText, /remote-command remote --report/);
+    await cdp.evalJs('document.querySelector(".device-settings-btn[aria-expanded=\\"true\\"]")?.click()');
 
     await cdp.evalJs('document.querySelector("[data-panel=\\"admin-overview\\"]").click()');
     await cdp.waitFor(
-      '!document.getElementById("panel-admin-overview").hidden && document.getElementById("admin-health-grid").textContent.includes("SQLite 存储水位")',
+      '!document.getElementById("panel-admin-overview").hidden && document.getElementById("admin-health-grid").textContent.includes("SQLite 存储占用")',
       'admin health watermark card rendered'
     );
     const adminHealthText = await cdp.evalJs('document.getElementById("admin-health-card").textContent');
-    assert.match(adminHealthText, /活跃长轮询连接/);
+    assert.match(adminHealthText, /设备长轮询连接/);
+    assert.match(adminHealthText, /客户端版本分布/);
     assert.match(adminHealthText, /事件循环延迟/);
-    assert.match(adminHealthText, /限流拦截命中/);
+    assert.match(adminHealthText, /限流拦截次数/);
 
     // Scenario 2: Preserve unsaved edits in #admin-policy-form across multiple automatic polls, then reset to baseline.
     await cdp.evalJs('document.querySelector("[data-panel=\\"admin-policy\\"]").click()');
@@ -431,7 +435,7 @@ test('dashboard browser behavior: preserve edits across polls, recover failed sa
 
     await cdp.evalJs('document.getElementById("admin-policy-submit").click()');
     await cdp.waitFor(
-      'document.getElementById("admin-policy-state").classList.contains("saved") && document.getElementById("admin-policy-feedback").textContent.includes("已保存并立即生效")',
+      'document.getElementById("admin-policy-state").classList.contains("saved") && document.getElementById("admin-policy-feedback").textContent.includes("已保存并生效")',
       'policy retry success'
     );
     assert.equal(store.getDefaultFreeMonthlyQuota(), 30000);
@@ -509,13 +513,13 @@ test('dashboard browser behavior: preserve edits across polls, recover failed sa
     await cdp.evalJs('document.querySelector("[data-panel=\\"devices\\"]").click()');
     await cdp.waitFor('!document.getElementById("panel-devices").hidden', 'devices panel open');
 
-    // Offline smartDev shows 等待设备同步; after reconnect ack it becomes 已生效
+    // Offline smartDev shows 同步中; after reconnect ack it clears
     const syncStateOffline = await cdp.evalJs(`(() => {
       const items = Array.from(document.querySelectorAll("#devices .device-item"));
       const item = items.find(el => el.textContent.includes("Offline Smart Mac"));
       return item ? item.querySelector(".sync-pill-pending")?.textContent || "" : "";
     })()`);
-    assert.equal(syncStateOffline, '等待设备同步');
+    assert.equal(syncStateOffline, '同步中');
 
     const newSmartBoot = randomUUID();
     const syncRes1 = store.sync(smartDev.id, newSmartBoot, 'darwin', [], undefined, true, undefined, '1.0.0');
@@ -525,22 +529,22 @@ test('dashboard browser behavior: preserve edits across polls, recover failed sa
     const syncStateOnline = await cdp.evalJs(`(() => {
       const items = Array.from(document.querySelectorAll("#devices .device-item"));
       const item = items.find(el => el.textContent.includes("Offline Smart Mac"));
-      return item ? item.querySelector(".sync-pill-synced")?.textContent || "" : "";
+      return item ? item.querySelector(".sync-pill-pending") === null : false;
     })()`);
-    assert.equal(syncStateOnline, '已生效');
+    assert.equal(syncStateOnline, true);
 
-    // Switch ReadOnly Device from 'ask' to 'full' in UI; read-only capability must remain ['read']
+    // Switch ReadOnly Device from 'ask' to 'full' via custom .approval-dropdown; read-only capability must remain ['read']
     await cdp.evalJs(`(() => {
       const items = Array.from(document.querySelectorAll("#devices .device-item"));
       const roItem = items.find(el => el.textContent.includes("ReadOnly Device"));
-      const sel = roItem.querySelector("select.approval-select");
-      sel.value = "full";
-      sel.dispatchEvent(new Event("change", { bubbles: true }));
+      roItem.querySelector(".approval-trigger").click();
     })()`);
+    await cdp.waitFor('document.querySelector(".approval-dropdown.is-open [role=\\"listbox\\"]") !== null', 'custom approval dropdown opened');
+    await cdp.evalJs('document.querySelector(".approval-dropdown.is-open .approval-option[data-mode=\\"full\\"]").click()');
     await cdp.waitFor(`(() => {
       const items = Array.from(document.querySelectorAll("#devices .device-item"));
       const roItem = items.find(el => el.textContent.includes("ReadOnly Device"));
-      return roItem && roItem.textContent.includes("审批模式：完全访问");
+      return roItem && roItem.querySelector(".approval-trigger-label")?.textContent === "完全访问";
     })()`, 'readonly device mode switched to full');
     assert.deepEqual(store.devices(admin.id).find(d => d.id === roDev.id)?.capabilities, ['read']);
 
@@ -556,11 +560,11 @@ test('dashboard browser behavior: preserve edits across polls, recover failed sa
     assert.equal(store.task(smartPendingTask.id)?.status, 'queued');
     assert.equal(store.devices(admin.id).find(d => d.id === smartDev.id)?.approvalRules.length, 1);
 
-    // Expand Offline Smart Mac drawer -> open Advanced Settings -> remove remembered rule
+    // Expand Offline Smart Mac settings drawer -> remove remembered rule
     await cdp.evalJs(`(() => {
       const items = Array.from(document.querySelectorAll("#devices .device-item"));
       const item = items.find(el => el.textContent.includes("Offline Smart Mac"));
-      item.querySelector("button").click();
+      item.querySelector(".device-settings-btn").click();
     })()`);
     await cdp.waitFor('document.querySelector(".approval-rule-row button") !== null', 'remembered rule visible in drawer');
     await cdp.evalJs('document.querySelector(".approval-rule-row button").click()');
@@ -692,7 +696,7 @@ test('dashboard browser behavior (#36): isolate new device B from online device 
     );
     const afterReloadWait = await cdp.evalJs('document.getElementById("device-onboarding-card").textContent');
     assert.match(afterReloadWait, /已完成/);
-    assert.match(afterReloadWait, /等待心跳/);
+    assert.match(afterReloadWait, /连接中/);
 
     // 3. Complete Device B poll + offline/online check + OAuth missing diagnostic
     const rowB = store.db.prepare('SELECT data FROM auth WHERE digest=?').get(hash(offerB.device_code));
@@ -712,7 +716,7 @@ test('dashboard browser behavior (#36): isolate new device B from online device 
     const bootB = randomUUID();
     store.sync(verifiedB.deviceId, bootB, 'linux', [], { agentVersion: '1.0.0' }, true, undefined, '1.0.0', 1);
     await cdp.waitFor(
-      'document.getElementById("device-onboarding-card").textContent.includes("尚未检测到已授权的 ChatGPT / MCP 客户端")',
+      'document.getElementById("device-onboarding-card").textContent.includes("尚未连接 AI 客户端")',
       'card shows OAuth incomplete cause once B is online'
     );
 
@@ -722,7 +726,7 @@ test('dashboard browser behavior (#36): isolate new device B from online device 
     store.sync(verifiedB.deviceId, bootB, 'linux', []);
     store.sync(verifiedB.deviceId, bootB, 'linux', [{ id: failB.id, seq: 2, status: 'failed', boot: bootB, output: 'Permission denied on workspace boundary\ndetail line 2' }]);
     await cdp.waitFor(
-      'document.getElementById("device-onboarding-card").textContent.includes("Permission denied on workspace boundary") && document.getElementById("device-onboarding-card").textContent.includes("查看任务详情")',
+      'document.getElementById("device-onboarding-card").textContent.includes("Permission denied on workspace boundary") && document.getElementById("device-onboarding-card").textContent.includes("查看调用详情")',
       'card displays failure cause and view-task action'
     );
 
