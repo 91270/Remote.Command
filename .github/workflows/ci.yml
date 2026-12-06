@@ -75,41 +75,21 @@ jobs:
             if merge_parent=$(git rev-parse -q --verify 'HEAD^2' 2>/dev/null); then
               pr_candidates=$(printf '%s\n%s\n' "$merge_parent" "$pr_candidates")
             fi
-            pr_head_json=$(gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/pulls" 2>/dev/null || echo '[]')
-            pr_runs_json=$(gh api "repos/${{ github.repository }}/actions/workflows/ci.yml/runs?event=pull_request&status=completed&per_page=20" 2>/dev/null || echo '{}')
-            verified_sha=$(PR_CANDIDATES="$pr_candidates" PR_HEADS="$pr_head_json" PR_RUNS="$pr_runs_json" node -e '
-              const { execFileSync } = require("node:child_process");
-              const headTree = process.argv[1];
-              const candidates = new Set(String(process.env.PR_CANDIDATES || "").split(/\s+/).filter(Boolean));
-              try {
-                const pulls = JSON.parse(process.env.PR_HEADS || "[]");
-                if (Array.isArray(pulls)) {
-                  for (const pr of pulls) {
-                    if (pr?.head?.sha) candidates.add(pr.head.sha);
-                  }
-                }
-              } catch {}
-              let runs = [];
-              try {
-                const parsed = JSON.parse(process.env.PR_RUNS || "{}");
-                runs = Array.isArray(parsed.workflow_runs) ? parsed.workflow_runs : [];
-              } catch {}
-              const matchingSuccess = runs.filter(r => r && r.conclusion === "success" && typeof r.head_sha === "string");
-              for (const run of matchingSuccess) {
-                if (!candidates.has(run.head_sha)) continue;
-                try {
-                  const tree = execFileSync("git", ["rev-parse", `${run.head_sha}^{tree}`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-                  if (tree === headTree) {
-                    process.stdout.write(run.head_sha);
-                    process.exit(0);
-                  }
-                } catch {}
-              }
-            ' "$head_tree" || true)
-            if [ -n "$verified_sha" ]; then
-              echo "Skipping redundant tests: exact tree $head_tree already verified by PR commit $verified_sha"
-              skip_verified_tests=true
+            pr_api_heads=$(gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/pulls" --jq '.[].head.sha' 2>/dev/null || true)
+            if [ -n "$pr_api_heads" ]; then
+              pr_candidates=$(printf '%s\n%s\n' "$pr_candidates" "$pr_api_heads")
             fi
+            verified_shas=$(gh api "repos/${{ github.repository }}/actions/workflows/ci.yml/runs?event=pull_request&status=completed&per_page=20" --jq '.workflow_runs[] | select(.conclusion == "success") | .head_sha' 2>/dev/null || true)
+            for sha in $verified_shas; do
+              if printf '%s\n' "$pr_candidates" | grep -qx "$sha"; then
+                tree=$(git rev-parse "${sha}^{tree}" 2>/dev/null || true)
+                if [ -n "$tree" ] && [ "$tree" = "$head_tree" ]; then
+                  echo "Skipping redundant tests: exact tree $head_tree already verified by PR commit $sha"
+                  skip_verified_tests=true
+                  break
+                fi
+              fi
+            done
           fi
           echo "skip_verified_tests=$skip_verified_tests" >> "$GITHUB_OUTPUT"
 
