@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createConnection, createServer } from 'node:net';
 import { gunzipSync } from 'node:zlib';
@@ -92,7 +92,12 @@ async function stop(p) {
   if (!p || p.exitCode !== null || p.signalCode !== null) return;
   const ended = once(p, 'exit');
   const deadline = setTimeout(() => p.kill('SIGKILL'), 9000);
-  p.kill('SIGTERM');
+  if (process.platform === 'win32' && p.pid) {
+    const res = spawnSync('taskkill', ['/T', '/F', '/PID', String(p.pid)], { stdio: 'ignore' });
+    if (res.status !== 0 && p.exitCode === null && p.signalCode === null) p.kill('SIGKILL');
+  } else {
+    p.kill('SIGTERM');
+  }
   try { await ended; } finally { clearTimeout(deadline); }
 }
 const quoteShell = value => '"' + value.replaceAll('"', '\\"') + '"';
@@ -1691,7 +1696,7 @@ test('Multi-tenant hardening: /mcp 413/429, Agent batch splitting, active-job lo
     await stop(gateway);
     proxy.closeAllConnections();
     proxy.close();
-    await rm(temp, { recursive: true, force: true });
+    await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
