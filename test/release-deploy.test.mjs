@@ -585,31 +585,37 @@ test('bump-version helper updates all 11 files while keeping dependency versions
 
     const initial = await checkVersions(temp);
     assert.deepEqual(initial.mismatches, []);
+    const nextVersion = '99.88.77';
+    const initialRootLock = JSON.parse(await readFile(join(temp, 'package-lock.json'), 'utf8'));
+    const initialGatewayLock = JSON.parse(await readFile(join(temp, 'deploy/gateway/package-lock.json'), 'utf8'));
+    const rootCookieVersion = initialRootLock.packages['node_modules/cookie']?.version;
+    const gatewayCookieVersion = initialGatewayLock.packages['node_modules/cookie']?.version;
+    assert.ok(rootCookieVersion && gatewayCookieVersion);
 
     await assert.rejects(() => bumpVersion(temp, 'not-a-semver'), /Invalid semantic version/);
 
-    const changed = await bumpVersion(temp, '0.7.3');
+    const changed = await bumpVersion(temp, nextVersion);
     assert.equal(changed.length, VERSION_FILES.length);
 
     const after = await checkVersions(temp);
-    assert.equal(after.version, '0.7.3');
+    assert.equal(after.version, nextVersion);
     assert.deepEqual(after.mismatches, []);
 
     const rootLock = JSON.parse(await readFile(join(temp, 'package-lock.json'), 'utf8'));
-    assert.equal(rootLock.version, '0.7.3');
-    assert.equal(rootLock.packages[''].version, '0.7.3');
-    assert.equal(rootLock.packages['node_modules/cookie']?.version, '0.7.2');
+    assert.equal(rootLock.version, nextVersion);
+    assert.equal(rootLock.packages[''].version, nextVersion);
+    assert.equal(rootLock.packages['node_modules/cookie']?.version, rootCookieVersion);
 
     const gatewayLock = JSON.parse(await readFile(join(temp, 'deploy/gateway/package-lock.json'), 'utf8'));
-    assert.equal(gatewayLock.version, '0.7.3');
-    assert.equal(gatewayLock.packages[''].version, '0.7.3');
-    assert.equal(gatewayLock.packages['node_modules/cookie']?.version, '0.7.2');
+    assert.equal(gatewayLock.version, nextVersion);
+    assert.equal(gatewayLock.packages[''].version, nextVersion);
+    assert.equal(gatewayLock.packages['node_modules/cookie']?.version, gatewayCookieVersion);
 
     const verificationZh = await readFile(join(temp, 'docs/verification.md'), 'utf8');
     assert.match(verificationZh, /^## Remote\.Command 0\.3\.0$/m);
-    assert.match(verificationZh, /^## Remote\.Command 0\.7\.3$/m);
+    assert.match(verificationZh, new RegExp(`^## Remote\\.Command ${nextVersion.replaceAll('.', '\\.')}$`, 'm'));
 
-    await writeFile(join(temp, 'README.md'), (await readFile(join(temp, 'README.md'), 'utf8')).replace('0.7.3', '0.7.2'));
+    await writeFile(join(temp, 'README.md'), (await readFile(join(temp, 'README.md'), 'utf8')).replace(nextVersion, initial.version));
     const drifted = await checkVersions(temp);
     assert.ok(drifted.mismatches.some(m => m.startsWith('README.md:')));
   } finally {
