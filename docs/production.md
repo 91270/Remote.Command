@@ -121,7 +121,7 @@ proxy_cache off;
 proxy_read_timeout 65s;
 ```
 
-5. 宝塔默认站点配置通常带有 `location ~ \.well-known` 静态规则，会拦截 OAuth 自动发现请求并返回 404。打开站点 **配置文件**，在该正则规则之前插入以下优先前缀转发块：
+5. 宝塔默认站点配置通常带有 `location /.well-known { allow all; }` 或 `location ~ \.well-known` 静态规则，会拦截 OAuth 自动发现请求并返回 404。打开站点 **配置文件**，将其替换为下面的前缀转发块（建议同时将 `ssl_protocols` 收紧为 `TLSv1.2 TLSv1.3;` 并关闭 `ssl_early_data off;`，避免 POST 接口遭遇 0-RTT 重放）：
 
 ```nginx
 location ^~ /.well-known/acme-challenge/ { allow all; }
@@ -193,6 +193,7 @@ networks:
       proxy_net:
         external: true
     ```
+- **`MCP_ICON_URL`（可选）**：Gateway 默认内置品牌图标并对外提供 `/icon.png`、`/favicon.svg`、`/favicon.ico` 与 MCP `serverInfo.icons`；如需覆盖为自定义 HTTPS 图标地址，在 `.env` 设置 `MCP_ICON_URL=https://cdn.example.com/icon.png`（实际展示效果同时取决于 ChatGPT 等客户端策略）。
 - **OAuth DCR**：ChatGPT 与 Codex 会通过 `/.well-known/oauth-*` 与 `/oauth/register` 自动完成动态客户端注册，不需手动配置静态 `OAUTH_CLIENT_ID` 或 `OAUTH_REDIRECT_URIS`。
 - **确认注册策略并接入设备**：首次登录 `/manage` 后，进入 **成员与邀请** 设置新用户注册模式（默认 `invite_only` 仅凭管理员生成的邀请码注册，也可改为 `closed` 或 `open`），再按 [README 安装并配对 Agent](../README.md#安装并配对-agent) 在目标电脑接入设备并在 ChatGPT 添加 `https://mcp.example.com/mcp`。
 

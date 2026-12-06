@@ -121,7 +121,7 @@ proxy_cache off;
 proxy_read_timeout 65s;
 ```
 
-5. BT/aaPanel sites often contain a `location ~ \.well-known` static rule that intercepts OAuth discovery with 404. Open the site **Config** and insert these priority prefix blocks above it:
+5. BT/aaPanel sites often contain `location /.well-known { allow all; }` or `location ~ \.well-known` static rules that intercept OAuth discovery with 404. Open the site **Config**, replace or precede them with the priority prefix blocks below, and preferably tighten `ssl_protocols TLSv1.2 TLSv1.3;` plus `ssl_early_data off;` to prevent 0-RTT replay on POST routes:
 
 ```nginx
 location ^~ /.well-known/acme-challenge/ { allow all; }
@@ -193,6 +193,7 @@ networks:
       proxy_net:
         external: true
     ```
+- **`MCP_ICON_URL` (optional)**: Gateway ships built-in icons at `/icon.png`, `/favicon.svg`, and `/favicon.ico` and advertises them in MCP `serverInfo.icons` by default. Set `MCP_ICON_URL=https://cdn.example.com/icon.png` in `.env` to advertise a custom HTTPS icon URL (client UI rendering still depends on ChatGPT/client behavior).
 - **OAuth DCR**: ChatGPT and Codex automatically register via `/.well-known/oauth-*` and `/oauth/register`; no static `OAUTH_CLIENT_ID` or `OAUTH_REDIRECT_URIS` are needed.
 - **Registration policy & device pairing**: After signing in to `/manage`, configure new-user registration under **Members & Invites** (`invite` by default, `closed`, or `open`), then follow [Install & Pair the Agent](../README.en.md#install--pair-the-agent) and connect ChatGPT to `https://mcp.example.com/mcp`.
 

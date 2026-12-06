@@ -24,7 +24,11 @@ const assets = new Map([
   ['/manage/assets/dashboard/tasks.js', ['dashboard/tasks.js', 'text/javascript; charset=utf-8']],
   ['/manage/assets/dashboard/admin.js', ['dashboard/admin.js', 'text/javascript; charset=utf-8']],
   ['/assets/landing.css', ['landing.css', 'text/css; charset=utf-8']],
-  ['/assets/landing.js', ['landing.js', 'text/javascript; charset=utf-8']]
+  ['/assets/landing.js', ['landing.js', 'text/javascript; charset=utf-8']],
+  ['/favicon.ico', ['favicon.ico', 'image/x-icon']],
+  ['/favicon.svg', ['icon.svg', 'image/svg+xml']],
+  ['/icon.png', ['icon.png', 'image/png']],
+  ['/apple-touch-icon.png', ['icon.png', 'image/png']]
 ]);
 
 export type PublicGatewayHealth = {
@@ -131,6 +135,9 @@ export class Dashboard {
       cached = { raw, gzip, etag };
       this.assetCache.set(filename, cached);
     }
+    const csp = contentType === 'image/svg+xml'
+      ? "default-src 'none'; sandbox"
+      : "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' https:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
     const baseHeaders: Record<string, string> = {
       'Content-Type': contentType,
       'Cache-Control': 'public, no-cache',
@@ -138,7 +145,7 @@ export class Dashboard {
       Vary: 'Accept-Encoding',
       'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'no-referrer',
-      'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' https:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+      'Content-Security-Policy': csp
     };
     if (req.headers['if-none-match'] === cached.etag) {
       res.writeHead(304, baseHeaders).end();
@@ -157,7 +164,7 @@ export class Dashboard {
       await this.page(res, 'landing.html', 'text/html; charset=utf-8');
       return true;
     }
-    if (req.method === 'GET' && (url.pathname === '/assets/landing.css' || url.pathname === '/assets/landing.js')) {
+    if (req.method === 'GET' && (url.pathname === '/assets/landing.css' || url.pathname === '/assets/landing.js' || url.pathname === '/favicon.ico' || url.pathname === '/favicon.svg' || url.pathname === '/icon.png' || url.pathname === '/apple-touch-icon.png')) {
       const asset = assets.get(url.pathname)!;
       await this.serveAsset(req, res, asset[0]!, asset[1]!);
       return true;

@@ -105,7 +105,6 @@ jobs:
       - name: 按需安装 Linux 测试依赖
         run: |
           pkgs=""
-          command -v rg >/dev/null || pkgs="$pkgs ripgrep"
           command -v ps >/dev/null || pkgs="$pkgs procps"
           if [ "${{ needs.changes.outputs.approval }}" = "true" ]; then
             command -v openssl >/dev/null || pkgs="$pkgs openssl"
@@ -123,15 +122,7 @@ jobs:
           RCM_TEST_TTY: ${{ needs.changes.outputs.approval == 'true' && '1' || '0' }}
         run: |
           npm run build
-          fast_tests=()
-          for f in test/*.test.mjs; do
-            case "$f" in
-              test/e2e.test.mjs|test/dc-core.test.mjs) ;;
-              *) fast_tests+=("$f") ;;
-            esac
-          done
-          node --test "${fast_tests[@]}"
-          node --test --test-concurrency=1 test/dc-core.test.mjs test/e2e.test.mjs
+          node scripts/run-tests.mjs
   test-cross-platform:
     name: 跨平台安装与核心兼容测试
     needs: [changes]
@@ -151,12 +142,6 @@ jobs:
           node-version: '24'
           cache: npm
           cache-dependency-path: package-lock.json
-      - name: 按需安装 macOS 测试依赖
-        if: runner.os == 'macOS' && (github.event_name == 'workflow_dispatch' || github.ref_name == 'main')
-        run: command -v rg >/dev/null || brew install ripgrep
-      - name: 按需安装 Windows 测试依赖
-        if: runner.os == 'Windows' && (github.event_name == 'workflow_dispatch' || github.ref_name == 'main')
-        run: if (-not (Get-Command rg.exe -ErrorAction SilentlyContinue)) { choco install ripgrep -y --no-progress }
       - name: 安装 Node.js 依赖
         run: npm ci --ignore-scripts
       - name: 预热 Windows PowerShell 运行环境
@@ -168,13 +153,15 @@ jobs:
           RCM_TEST_LAUNCH: '1'
         run: |
           npm run build
-          node --test --test-concurrency=1 test/install-recovery.test.mjs test/agent-upgrade.test.mjs test/device-flow.test.mjs test/service.test.mjs
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "${{ github.ref_name }}" = "main" ]; then
             if [ "${{ runner.os }}" = "macOS" ]; then
               export RCM_TEST_TLS=1
               export RCM_TEST_TTY=1
             fi
-            node --test --test-concurrency=1 test/dc-core.test.mjs test/e2e.test.mjs
+            node --test test/install-recovery.test.mjs test/agent-upgrade.test.mjs test/device-flow.test.mjs test/service.test.mjs test/dc-core.test.mjs
+            node --test test/e2e.test.mjs
+          else
+            node --test test/install-recovery.test.mjs test/agent-upgrade.test.mjs test/device-flow.test.mjs test/service.test.mjs
           fi
   compose:
     name: Docker Compose 发布包部署与全链路验证

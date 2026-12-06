@@ -123,7 +123,7 @@ proxy_cache off;
 proxy_read_timeout 65s;
 ```
 
-5. BT/aaPanel sites often contain a `location ~ \.well-known` static block that intercepts OAuth discovery with 404. Open the site **Config** and insert these priority prefix blocks above it:
+5. BT/aaPanel sites often contain `location /.well-known { allow all; }` or `location ~ \.well-known` static rules that intercept OAuth discovery with 404. Open the site **Config**, replace or precede them with the priority prefix blocks below, and preferably remove `TLSv1.1` from `ssl_protocols` plus set `ssl_early_data off;` to prevent 0-RTT replay on POST requests:
 
 ```nginx
 location ^~ /.well-known/acme-challenge/ { allow all; }

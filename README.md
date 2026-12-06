@@ -123,7 +123,7 @@ proxy_cache off;
 proxy_read_timeout 65s;
 ```
 
-5. 宝塔默认站点配置通常自带 `location ~ \.well-known` 静态规则，会把 OAuth 自动发现请求拦截成 404。打开站点 **配置文件**，在该正则规则之前插入优先前缀匹配块。
+5. 宝塔默认站点配置通常自带 `location /.well-known { allow all; }` 或 `location ~ \.well-known` 静态规则，会把 OAuth 自动发现请求拦截成 404。打开站点 **配置文件**，删掉或替换整块 `.well-known` 规则为下面的前缀匹配（建议同时去掉 `ssl_protocols` 里的 `TLSv1.1` 并把 `ssl_early_data` 改为 `off`，防止 POST 请求 0-RTT 重放）：
 
 ```nginx
 location ^~ /.well-known/acme-challenge/ { allow all; }

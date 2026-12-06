@@ -111,8 +111,10 @@ test('OAuth discovery exposes registration_endpoint and DCR completes full autho
     });
     const unauthPageRes = await fetch(authMeta.authorization_endpoint + '?' + authQuery.toString());
     assert.equal(unauthPageRes.status, 200);
+    assert.match(unauthPageRes.headers.get('content-security-policy'), /img-src 'self'/);
     assert.match(unauthPageRes.headers.get('content-security-policy'), /form-action 'self' https:\/\/chatgpt\.com/);
     const unauthHtml = await unauthPageRes.text();
+    assert.match(unauthHtml, /<link rel="icon" href="\/favicon\.svg"/);
     assert.match(unauthHtml, /ChatGPT/);
     assert.match(unauthHtml, /\/auth\/google\/start/);
     assert.doesNotMatch(unauthHtml, /type="password"/);
