@@ -1638,17 +1638,21 @@ test('Multi-tenant hardening: /mcp 413/429, Agent batch splitting, active-job lo
     await writeFile(longWaitScript, "setTimeout(() => {}, 12000);\n");
     const longCmd = nodeScriptCmd(longWaitScript);
     const runningPromise = client1.callTool({ name: 'start_process', arguments: { device_id: dev.id, command: longCmd, timeout_ms: 14000 } });
+    runningPromise.catch(() => {});
+    const liveTask = await until(() => {
+      const seedCheck = new Store(db);
+      try {
+        return seedCheck.recentTaskSummaries(10, dev.id, u1.id).find(t => t.status === 'running' || t.status === 'dispatched');
+      } finally {
+        seedCheck.db.close();
+      }
+    });
     await until(() => syncRequests.some(s => s.waitMs >= 5000));
     const countBeforeQuiet = syncRequests.length;
     await delay(1000);
     assert.ok(syncRequests.length - countBeforeQuiet <= 2, 'Active job must maintain long polling instead of 700ms short polling');
 
-    const calls = JSON.parse((await client1b.callTool({ name: 'list_remote_tool_calls', arguments: {} })).content[0].text);
-    // Find currently running task via dashboard API or tasks query
-    const seedCheck = new Store(db);
-    const liveTask = seedCheck.recentTaskSummaries(10, dev.id, u1.id).find(t => t.status === 'running' || t.status === 'dispatched');
-    seedCheck.db.close();
-    assert.ok(liveTask, `Expected active task; calls=${calls.length}`);
+    assert.ok(liveTask);
 
     const cancelStarted = performance.now();
     await client1b.callTool({ name: 'cancel_tool_call', arguments: { call_id: liveTask.id } });
@@ -1689,9 +1693,9 @@ test('Multi-tenant hardening: /mcp 413/429, Agent batch splitting, active-job lo
       assert.ok(inFlightBody.call_id);
     }
   } finally {
-    await client1?.close();
-    await client1b?.close();
-    await client2?.close();
+    await client1?.close().catch(() => {});
+    await client1b?.close().catch(() => {});
+    await client2?.close().catch(() => {});
     await stop(agent);
     await stop(gateway);
     proxy.closeAllConnections();

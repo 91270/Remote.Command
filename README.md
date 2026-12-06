@@ -36,54 +36,143 @@ flowchart LR
 
 ## 快速开始
 
-### 第一步：部署 Gateway
+开始部署之前先确认四项条件（只在本地联调、不部署公网服务器，直接看 [开发环境指南](docs/development.md) · [English](docs/development.en.md)）。
 
-在已安装 Docker Compose 与 Nginx 的 Linux 服务器上部署，把域名解析到服务器并在 Nginx 配好 TLS 证书（本地用 Cloudflare Tunnel 联调见 [开发环境指南](docs/development.md) · [English](docs/development.en.md)）。
+- 一台装有 Docker Compose 和 Nginx（或宝塔面板 / 1Panel）的 Linux 服务器
+- 解析到该服务器的独立域名（下文用 `mcp.example.com` 示例）及对应 HTTPS 证书
+- 一个 Google 账号，并在 [Google Cloud Console](https://console.cloud.google.com/auth) 建好 **Web 应用** OAuth 客户端，将回调地址填为 `https://mcp.example.com/auth/google/callback`（具体步骤见 [生产部署与运维指南](docs/production.md#1-首次部署) · [English](docs/production.en.md#1-initial-deployment)）
+- 确认服务器防火墙放行 `80` / `443` 端口，并拦截外网直接访问 `8787` 端口
 
-1. 在 Google Cloud Console 创建 **Web 应用** OAuth 客户端，回调地址填 `https://mcp.example.com/auth/google/callback`（步骤见 [生产部署与运维指南](docs/production.md#1-首次部署) · [English](docs/production.en.md)）。
-2. 在服务器解压 Release 中的 `remote-command-<版本>-deploy.tar.gz`（或保存 [compose.yaml](compose.yaml) 与 [deploy/production.env.example](deploy/production.env.example)），执行 `cp deploy/production.env.example .env && chmod 600 .env`，配置 `PUBLIC_ORIGIN`、`GOOGLE_CLIENT_ID`、`GOOGLE_CLIENT_SECRET`、`ADMIN_GOOGLE_EMAILS` 与 `TRUST_PROXY=1`。同机 Nginx 反代可取消注释 `GATEWAY_BIND_IP=127.0.0.1`，目录权限按 [部署指南](docs/production.md#1-首次部署) 设为 UID/GID `1000:1000`。
-3. 启动 Gateway：
+### 部署 Gateway
+
+#### 1. 下载并解压部署包
+
+```sh
+mkdir -p remote-command && cd remote-command
+curl -fL https://github.com/91270/Remote.Command/releases/download/v0.7.0/remote-command-0.7.0-deploy.tar.gz -o deploy.tar.gz
+tar -xzf deploy.tar.gz --strip-components=1
+```
+
+#### 2. 配置 `.env` 并创建数据目录
+
+复制环境变量模板并创建归属容器用户（UID/GID `1000:1000`）的持久化目录：
+
+```sh
+cp deploy/production.env.example .env && chmod 600 .env
+sudo install -d -m 0700 -o 1000 -g 1000 ./data
+```
+
+编辑 `.env`，填入下面几项必填配置（同机 Nginx 反代建议同时启用 `GATEWAY_BIND_IP=127.0.0.1` 收紧监听）：
+
+```dotenv
+PUBLIC_ORIGIN=https://mcp.example.com
+GOOGLE_CLIENT_ID=你的_Web应用_Client_ID
+GOOGLE_CLIENT_SECRET=你的_Client_Secret
+ADMIN_GOOGLE_EMAILS=owner@example.com
+TRUST_PROXY=1
+GATEWAY_BIND_IP=127.0.0.1
+```
+
+#### 3. 启动容器并配置 HTTPS 反代
 
 ```sh
 docker compose up -d --wait
 ```
 
-4. 在宿主机 Nginx 为域名配置 TLS 并代理到 `127.0.0.1:8787`，配置模板见 [remote-command.conf](deploy/nginx/remote-command.conf)。运行日志按大小分段写入 `data/logs/YYYYMMDD-HHmm.log`。部署后可执行 `node scripts/verify-deploy.mjs` 检查端口、HTTPS 与回调，再访问 `https://mcp.example.com/manage` 用管理员 Google 账号登录初始化。
+宿主机直接跑 Nginx 时，复制 [remote-command.conf](deploy/nginx/remote-command.conf) 到 Nginx 站点目录（如 `/etc/nginx/conf.d/remote-command.conf`），替换里面的域名和证书路径，执行 `sudo nginx -t && sudo systemctl reload nginx`。使用宝塔面板或 1Panel 时按下方对应说明设置即可。
 
-> [!IMPORTANT]
-> 宝塔等面板如果配有 `location ~ \.well-known` 静态规则，会截获 OAuth 发现请求并返回 404。请增加优先前缀规则把 `/.well-known/oauth-` 转发给 Gateway：
-> ```nginx
-> location ^~ /.well-known/acme-challenge/ { allow all; }
-> location ^~ /.well-known/oauth- {
->     proxy_pass http://127.0.0.1:8787;
->     proxy_http_version 1.1;
->     proxy_set_header Host $host;
->     proxy_set_header X-Forwarded-Proto $scheme;
->     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-> }
-> ```
+<details>
+<summary>宝塔面板（BT / aaPanel）反代设置</summary>
+
+1. **Docker 模块直接编排**：在刚才的 `remote-command` 目录执行 `docker compose up -d --wait`（或把 `compose.yaml` 和 `.env` 导入宝塔 Docker 编排）。同机使用宝塔 Nginx，`.env` 保持 `GATEWAY_BIND_IP=127.0.0.1`。
+2. **添加站点与 HTTPS**：在「网站」新建站点填入 `mcp.example.com`（纯静态/反代即可，无需 PHP），申请并开启 SSL。
+3. **设置反向代理**：在站点「反向代理 → 添加反向代理」，目标 URL 填 `http://127.0.0.1:8787`，保存后打开该反代的配置文件，确认包含以下四项（避免 40 MiB 同步请求报错或长轮询被 60 秒截断）：
+
+```nginx
+client_max_body_size 40m;
+proxy_buffering off;
+proxy_cache off;
+proxy_read_timeout 65s;
+```
+
+4. **放行 OAuth 自动发现路径**：宝塔默认站点配置常带有 `location ~ \.well-known` 静态规则，会把 ChatGPT 的 OAuth 发现请求截成 404。打开站点 **配置文件**，在该规则之前加入优先前缀转发：
+
+```nginx
+location ^~ /.well-known/acme-challenge/ { allow all; }
+location ^~ /.well-known/oauth- {
+    proxy_pass http://127.0.0.1:8787;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+}
+```
+
+</details>
+
+<details>
+<summary>1Panel 反代与编排设置</summary>
+
+1. **导入编排与数据目录**：进入「容器 → 编排」创建编排，使用解压目录中的 [compose.yaml](compose.yaml) 与 `.env` 内容启动，宿主机 `./data` 需保持 `1000:1000` 权限。
+2. **配置反代地址**：在「网站 → 创建网站 → 反向代理」填写域名并开启 HTTPS：
+   - OpenResty 与宿主机互通时，代理地址填 `http://127.0.0.1:8787`。
+   - OpenResty 无法访问宿主机 `127.0.0.1` 时，在部署目录新建 `compose.override.yaml` 让 Gateway 接入 `1panel-network` 网络，同时代理地址改填 `http://gateway:8787`（`.env` 中的 `GATEWAY_BIND_IP` 留空即可）：
+
+```yaml
+services:
+  gateway:
+    ports: !reset []
+    networks:
+      - 1panel-network
+networks:
+  1panel-network:
+    external: true
+```
+
+3. **确认反代配置**：进入站点「配置 → 反向代理 → 源文」，确认以下四项存在（缺哪项补在 `location /` 内），并确认没有静态规则拦截 `/.well-known/oauth-`：
+
+```nginx
+client_max_body_size 40m;
+proxy_buffering off;
+proxy_cache off;
+proxy_read_timeout 65s;
+```
+
+</details>
+
+#### 4. 验证上线并初始化管理员
+
+宿主机或本机可访问 `curl -fsS https://mcp.example.com/readyz` 确认返回 `200`（如果服务器装有 Node.js 24+，也可在部署目录执行 `node scripts/verify-deploy.mjs` 一键核查配置、端口和回调）。之后打开浏览器访问 `https://mcp.example.com/manage`，用 `ADMIN_GOOGLE_EMAILS` 中指定的管理员 Google 账号完成首次登录。
 
 ---
 
-### 第二步：在目标电脑启动 Agent
+### 安装并配对 Agent
 
-在目标电脑运行 Gateway 托管的一键安装脚本（会自动检测或下载便携版 Node.js 24、安装同版本 Agent 并预设 Gateway 地址）：
+最省心的做法是在浏览器登录 `https://mcp.example.com/manage`，点击右上角 **「添加设备」**，页面会生成带有你实际域名的专属安装命令（Windows 还可直接下载 `remote-windows.cmd` 双击运行）。
 
-- **Windows (PowerShell)**（或在 `/manage`「添加设备」下载 `remote-windows.cmd` 双击运行）：
+也可以在目标电脑直接运行下面对应系统的一键脚本（脚本会自动检测或下载便携版 Node.js 24，并安装同版本 Agent）：
+
+- **Windows (PowerShell)**
   ```powershell
   irm https://mcp.example.com/install.ps1 | iex
   ```
-- **macOS / Linux (Bash)**：
+- **macOS / Linux (Bash)**
   ```sh
   curl -fsSL https://mcp.example.com/install.sh | bash
   ```
 
-首次运行可附加 `--workspace /path/to/dir` 指定工作区（默认使用当前目录，若当前目录为 `$HOME` 或根目录则回退到 `~/RemoteCommand-Workspace`），附加 `--install-service` 可在配对后安装为系统用户级后台服务，无桌面环境可加 `--no-browser`。安装过程会在暂存目录完成依赖安装与启动校验后原子生效，若依赖安装意外中断，重新执行同一安装命令即可自动清理残缺目录并重试，不会覆盖已有的配对凭证、工作区与本机策略。安装后会生成固定启动入口（macOS / Linux 为 `~/.remote-command/bin/remote-command`，Windows 为 `%USERPROFILE%\.remote-command\bin\remote-command.cmd`），可随时执行 `~/.remote-command/bin/remote-command status` 查看当前版本、配对状态与后台服务状态。设备权限（`read` / `write` / `exec`）与审批模式在浏览器的配对确认页选择。
+首次启动会生成本机配对码并在浏览器打开确认页（无桌面环境可加 `--no-browser`），在网页端选好设备能力范围和审批模式点击授权，终端随即显示已连接与在线状态。常用附加参数有三个：
+
+- `--workspace /path/to/dir` 指定工作区（不填默认使用当前目录，若在 `$HOME` 或根目录执行则自动回退到 `~/RemoteCommand-Workspace`）
+- `--install-service` 配对成功后直接注册为当前用户的后台常驻服务
+- `--no-browser` 只打印配对地址而不弹出浏览器
+
+安装器会先在暂存目录装好依赖并核对启动，再切换生效。若中途断网或失败，重跑同一条命令即可清理残缺目录并重试，已有的配对凭证和策略不会丢失。安装完成后可在任意终端使用固定入口 `~/.remote-command/bin/remote-command status`（Windows 为 `%USERPROFILE%\.remote-command\bin\remote-command.cmd status`）查看运行版本、配对设备和服务状态。
 
 <details>
-<summary>手动离线安装方式（已安装 Node.js 24–26）</summary>
+<summary>手动离线安装（机器已安装 Node.js 24–26）</summary>
 
-从 [GitHub Releases](https://github.com/91270/Remote.Command/releases) 下载 `remote-command-0.7.0.tgz` 后运行：
+从 [GitHub Releases](https://github.com/91270/Remote.Command/releases) 下载 `remote-command-0.7.0.tgz` 后运行以下命令完成配对和启动：
 
 ```sh
 npx --yes --ignore-scripts --package=./remote-command-0.7.0.tgz remote-command remote
@@ -92,17 +181,16 @@ npx --yes --ignore-scripts --package=./remote-command-0.7.0.tgz remote-command r
 </details>
 
 > [!TIP]
-> 最小化 Debian 环境需安装 `procps`。`write_pdf` 的 Markdown 转 PDF 功能需要本机安装 Chrome 或 Chromium。
-> 如需用操作系统级隔离限制 `exec` 命令，可使用非 root 容器模板运行 Agent，见 [Agent 容器强隔离指南](docs/agent-isolation.md)（[English](docs/agent-isolation.en.md)）。
+> 最小化 Debian 系统需安装 `procps`，`write_pdf` 的 Markdown 转 PDF 功能依赖本机 Chrome 或 Chromium。如果希望用操作系统级隔离限制 `exec` 命令，可使用非 root 容器模板运行 Agent，详见 [Agent 容器强隔离指南](docs/agent-isolation.md)（[English](docs/agent-isolation.en.md)）。
 
 ---
 
-### 第三步：接入 ChatGPT / Codex
+### 接入 ChatGPT / Codex
 
 1. 在 ChatGPT 网页端或 Codex 添加 MCP Server URL：`https://mcp.example.com/mcp`。
-2. 认证方式选择 **OAuth**。客户端会读取 `/.well-known/oauth-protected-resource/mcp` 与 `/.well-known/oauth-authorization-server`，并通过 `/oauth/register` 完成动态客户端注册（DCR），无需手动填写 Client ID、Client Secret 或回调地址。
-3. 跳转到 Gateway 授权页后，用你的 Google 账号登录并确认授权。
-4. 在对话中调用 `list_devices` 查看设备，再通过 `select_device` 或工具参数 `device_id` 指定目标（只有一台在线设备时会自动选中）。
+2. 认证方式选 **OAuth**，客户端会自动读取 `/.well-known/oauth-*` 并通过 `/oauth/register` 完成动态客户端注册（DCR），无需手动填写 Client ID 或回调地址。
+3. 页面跳到 Gateway 授权页后，使用你的 Google 账号确认授权。
+4. 回到对话试着让 AI 调用 `list_devices`（或直接问「列出我的设备」），只有一台在线设备时会自动选中；多台设备可通过 `select_device` 切换。
 
 ---
 
@@ -152,7 +240,7 @@ remote-command agent decide ~/.remote-command/agent.json PASTE_CALL_ID_HERE appr
 
 除 `remote-command remote` 外，CLI 还提供 `status`（查看当前实际运行版本、固定启动入口、配对设备、工作区与后台服务状态）、`upgrade`（从 Gateway 检查并原子升级客户端，升级前校验启动健康、升级后核验后台服务存活并在失败时自动回滚至上一版本）、`service`（`render` / `install` / `start` / `stop` / `status` / `remove`）和 `agent`（`approvals` / `decide`）子命令，以及 `--version` 查看版本号。
 
-`remote-command remote` 常用参数：
+下表列出 `remote-command remote` 的常用参数。
 
 | 参数 | 说明 |
 | --- | --- |
@@ -194,7 +282,7 @@ remote-command agent decide ~/.remote-command/agent.json PASTE_CALL_ID_HERE appr
 
 </details>
 
-**使用一键启动器**（自动检测 Node.js 24–26，缺失时按官方 SHA-256 下载便携版并编译启动）：
+**使用一键启动器**（自动检测 Node.js 24–26，缺失时按官方 SHA-256 下载便携版并编译启动）。
 
 ```sh
 # macOS / Linux
@@ -206,7 +294,7 @@ remote-command agent decide ~/.remote-command/agent.json PASTE_CALL_ID_HERE appr
 .\launch.ps1 agent.local.json
 ```
 
-**手动编译与运行**（已安装 Node.js 24–26）：
+**手动编译与运行**（已安装 Node.js 24–26）。
 
 ```sh
 npm ci --include=dev --ignore-scripts
