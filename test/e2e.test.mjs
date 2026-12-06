@@ -5,14 +5,15 @@ import { randomUUID } from 'node:crypto';
 import { createConnection, createServer } from 'node:net';
 import { gunzipSync } from 'node:zlib';
 import { createServer as httpsServer, request as httpsRequest } from 'node:https';
-import { request as httpRequest } from 'node:http';
-import { mkdtemp, mkdir, readdir, realpath, rm, readFile, writeFile, rename, stat } from 'node:fs/promises';
+import { createServer as httpCreateServer, request as httpRequest } from 'node:http';
+import { mkdtemp, mkdir, readdir, realpath, rm, readFile, writeFile, rename, stat, chmod } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { once } from 'node:events';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import PizZip from 'pizzip';
 import { secret, hash } from '../dist/protocol.js';
 import { Store } from '../dist/store.js';
 
@@ -1178,6 +1179,639 @@ test('Gateway enforces execution lease renewal and per-user backpressure with cr
   } finally {
     ac.abort();
     await client?.close();
+    await stop(gateway);
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('Disconnect with failed pending-result write surfaces uncertain outcome, avoids replay, and keeps payloads out of diagnostics', { timeout: 35000 }, async () => {
+  if (process.platform === 'win32' || process.getuid?.() === 0) return;
+  const temp = await mkdtemp(join(tmpdir(), 'rcm-disconnect-write-fail-'));
+  const db = join(temp, 'gateway.sqlite');
+  const ws = join(temp, 'ws');
+  const stateDir = join(temp, 'state');
+  const pendingDir = join(stateDir, 'pending-results');
+  const config = join(temp, 'agent.json');
+  const gwPort = await port();
+  const proxyPort = await port();
+  const gwOrigin = `http://127.0.0.1:${gwPort}`;
+  const proxyOrigin = `http://127.0.0.1:${proxyPort}`;
+
+  let dropTerminalSyncs = false;
+  let droppedTerminal = false;
+  const countingProxy = httpCreateServer((req, res) => {
+    const chunks = [];
+    req.on('data', chunk => chunks.push(chunk));
+    req.on('end', () => {
+      const rawBody = Buffer.concat(chunks);
+      if (req.method === 'POST' && req.url === '/device/sync' && dropTerminalSyncs) {
+        const isGzip = req.headers['content-encoding'] === 'gzip';
+        try {
+          const parsed = JSON.parse((isGzip ? gunzipSync(rawBody) : rawBody).toString('utf8'));
+          if (Array.isArray(parsed.updates) && parsed.updates.some(u => u.status === 'succeeded' || u.status === 'failed')) {
+            droppedTerminal = true;
+            res.writeHead(502).end('simulated network failure');
+            return;
+          }
+        } catch { /* ignore */ }
+      }
+      const upstream = httpRequest(gwOrigin + req.url, { method: req.method, headers: req.headers }, r => {
+        res.writeHead(r.statusCode, r.headers);
+        r.pipe(res);
+      });
+      upstream.on('error', () => { if (!res.headersSent) res.writeHead(503).end(); else res.end(); });
+      upstream.end(rawBody);
+    });
+  });
+
+  let gateway, agent, client;
+  try {
+    await countingProxy.listen(proxyPort, '127.0.0.1');
+    await once(countingProxy, 'listening');
+    await mkdir(ws);
+    await mkdir(stateDir, { mode: 0o700 });
+    await mkdir(pendingDir, { mode: 0o700 });
+    const targetFile = join(ws, 'once.txt');
+    await writeFile(targetFile, '');
+    await writeFile(config, JSON.stringify({ gateway: proxyOrigin, workspace: ws, stateDir, allowInsecureLoopback: true }));
+
+    const seedStore = new Store(db);
+    const created = seedStore.createGoogleUser({
+      sub: 'e2e-write-fail-sub',
+      email: 'write-fail@example.com',
+      displayName: 'WF E2E',
+      avatarUrl: null,
+      adminEmails: new Set()
+    });
+    assert.equal(created.status, 'ok');
+    const accessToken = secret();
+    seedStore.putAuth(accessToken, 'access', 3600000, { userId: created.user.id, scope: 'remote:use' });
+    const devCred = secret();
+    const dev = seedStore.pair(seedStore.invite('WF-Box', ['read', 'write'], created.user.id, 'client'), devCred);
+    await writeFile(join(stateDir, 'identity.json'), JSON.stringify({ origin: proxyOrigin, id: dev.id, credential: devCred }), { mode: 0o600 });
+    seedStore.db.close();
+
+    const env = {
+      ...process.env,
+      STATE_DB: db,
+      PUBLIC_ORIGIN: proxyOrigin,
+      ALLOW_INSECURE_LOOPBACK: '1',
+      PORT: String(gwPort),
+      BIND_HOST: '127.0.0.1',
+      OWNER_KEY: secret(),
+      GOOGLE_CLIENT_ID: 'fixture-google-client',
+      GOOGLE_CLIENT_SECRET: 'fixture-google-secret',
+      RCM_SYNC_WAIT_MS: '500',
+      RCM_LONG_POLL_MS: '5000'
+    };
+    const agentEnv = { ...env, RCM_AGENT_LONG_POLL_MS: '5000' };
+
+    gateway = start(['dist/gateway.js'], { env });
+    await until(async () => (await fetch(proxyOrigin + '/healthz')).ok);
+    agent = start(['dist/agent.js', 'run', config], { env: agentEnv });
+
+    client = new Client({ name: 'wf-client', version: '1.0.0' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(proxyOrigin + '/mcp'), { requestInit: { headers: jwt(accessToken) } }));
+    await until(async () => {
+      const devs = JSON.parse((await client.callTool({ name: 'list_devices', arguments: {} })).content[0].text);
+      return devs.find(d => d.id === dev.id)?.online;
+    });
+
+    // Make pending-results read-only so persisting the terminal result fails, and drop terminal syncs
+    await chmod(pendingDir, 0o500);
+    dropTerminalSyncs = true;
+
+    const secretMarker = 'SECRET_PAYLOAD_DO_NOT_LEAK_38';
+    const writeCall = await client.callTool({
+      name: 'write_file',
+      arguments: { device_id: dev.id, path: targetFile, content: secretMarker + '\n', mode: 'append' }
+    });
+    const callId = JSON.parse(writeCall.content[0].text).call_id;
+    assert.ok(callId);
+
+    const eventsFile = join(stateDir, 'client-events.jsonl');
+    await until(async () => {
+      if (!droppedTerminal) return false;
+      const evText = await readFile(eventsFile, 'utf8').catch(() => '');
+      return evText.includes('pending_result_save_failed');
+    });
+
+    // Crash Agent, restore permissions, and restart
+    agent.kill('SIGKILL');
+    await once(agent, 'exit');
+    await chmod(pendingDir, 0o700);
+    await rm(join(stateDir, 'identity.lock'), { recursive: true, force: true });
+    await rm(join(stateDir + '.lock'), { recursive: true, force: true }).catch(() => {});
+
+    dropTerminalSyncs = false;
+    agent = start(['dist/agent.js', 'run', config], { env: agentEnv });
+    await until(async () => {
+      const res = await client.callTool({ name: 'get_tool_result', arguments: { call_id: callId } });
+      const parsed = JSON.parse(res.content[0].text);
+      return parsed.status === 'interrupted' ? parsed : false;
+    });
+
+    const outcomeRes = JSON.parse((await client.callTool({ name: 'get_tool_result', arguments: { call_id: callId } })).content[0].text);
+    assert.equal(outcomeRes.status, 'interrupted');
+    assert.equal(outcomeRes.outcome.certainty, 'uncertain');
+    assert.equal(outcomeRes.outcome.execution, 'unknown');
+    assert.equal(outcomeRes.outcome.recoverable, false);
+    assert.equal(outcomeRes.outcome.reason, 'agent_restarted');
+    assert.match(outcomeRes.outcome.advisory, /check the target file/i);
+
+    // Confirm side effect ran strictly once and was NOT replayed after restart
+    const fileContent = await readFile(targetFile, 'utf8');
+    assert.equal(fileContent.match(/SECRET_PAYLOAD_DO_NOT_LEAK_38/g)?.length, 1);
+
+    // Verify client-events.jsonl recorded the save failure with taskId & error code, without task payload
+    const rawEvents = await readFile(eventsFile, 'utf8');
+    const saveFailEvent = rawEvents.trim().split('\n').map(line => JSON.parse(line)).find(e => e.event === 'pending_result_save_failed');
+    assert.ok(saveFailEvent);
+    assert.equal(saveFailEvent.taskId, callId);
+    assert.ok(saveFailEvent.code);
+    assert.equal(rawEvents.includes(secretMarker), false);
+
+    // Run `remote-cli agent report` and confirm diagnostics bundle surfaces the failure without any payload
+    const reportOut = execFileSync(process.execPath, ['dist/remote-cli.js', 'agent', 'report', config], { encoding: 'utf8' });
+    const zipMatch = /Diagnostics saved:\s*(.+\.zip)/.exec(reportOut);
+    assert.ok(zipMatch, reportOut);
+    const zip = new PizZip(await readFile(zipMatch[1].trim()));
+    const reportJson = JSON.parse(zip.file('report.json').asText());
+    const bundledEvents = zip.file('client-events.jsonl').asText();
+    assert.ok(reportJson.checks.pendingResults.saveFailures >= 1);
+    assert.match(bundledEvents, /pending_result_save_failed/);
+    assert.equal(reportJson && JSON.stringify(reportJson).includes(secretMarker), false);
+    assert.equal(bundledEvents.includes(secretMarker), false);
+  } finally {
+    await chmod(pendingDir, 0o700).catch(() => {});
+    await client?.close();
+    await stop(agent);
+    await stop(gateway);
+    countingProxy.closeAllConnections();
+    countingProxy.close();
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('Agent --log-file omits command, argument, and result payloads on success, failure, and reconnect by default', { timeout: 35000 }, async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'rcm-log-privacy-e2e-'));
+  const db = join(temp, 'gateway.sqlite');
+  const ws = join(temp, 'ws');
+  const stateDir = join(temp, 'state');
+  const config = join(temp, 'agent.json');
+  const gwPort = await port();
+  const proxyPort = await port();
+  const gwOrigin = `http://127.0.0.1:${gwPort}`;
+  const proxyOrigin = `http://127.0.0.1:${proxyPort}`;
+
+  let failNextSync = false;
+  let failedOnce = false;
+  const proxy = httpCreateServer((req, res) => {
+    const chunks = [];
+    req.on('data', c => chunks.push(c));
+    req.on('end', () => {
+      const rawBody = Buffer.concat(chunks);
+      if (req.method === 'POST' && req.url === '/device/sync' && failNextSync) {
+        failNextSync = false;
+        failedOnce = true;
+        res.writeHead(502).end('transient outage');
+        return;
+      }
+      const upstream = httpRequest(gwOrigin + req.url, { method: req.method, headers: req.headers }, r => {
+        res.writeHead(r.statusCode, r.headers);
+        r.pipe(res);
+      });
+      upstream.on('error', () => { if (!res.headersSent) res.writeHead(503).end(); else res.end(); });
+      upstream.end(rawBody);
+    });
+  });
+
+  let gateway, agent, client;
+  try {
+    await proxy.listen(proxyPort, '127.0.0.1');
+    await once(proxy, 'listening');
+    await mkdir(ws);
+    await mkdir(stateDir, { mode: 0o700 });
+    await writeFile(join(ws, 'ok.txt'), 'E2E_RESULT_MARKER_39\n');
+    await writeFile(config, JSON.stringify({ gateway: proxyOrigin, workspace: ws, stateDir, allowInsecureLoopback: true }));
+
+    const seedStore = new Store(db);
+    const created = seedStore.createGoogleUser({
+      sub: 'e2e-log-privacy-sub',
+      email: 'log-privacy@example.com',
+      displayName: 'Log Privacy',
+      avatarUrl: null,
+      adminEmails: new Set()
+    });
+    assert.equal(created.status, 'ok');
+    const accessToken = secret();
+    seedStore.putAuth(accessToken, 'access', 3600000, { userId: created.user.id, scope: 'remote:use' });
+    const devCred = secret();
+    const dev = seedStore.pair(seedStore.invite('PrivacyBox', ['read', 'write', 'exec'], created.user.id, 'client'), devCred);
+    await writeFile(join(stateDir, 'identity.json'), JSON.stringify({ origin: proxyOrigin, id: dev.id, credential: devCred }), { mode: 0o600 });
+    seedStore.db.close();
+
+    const env = {
+      ...process.env,
+      STATE_DB: db,
+      PUBLIC_ORIGIN: proxyOrigin,
+      ALLOW_INSECURE_LOOPBACK: '1',
+      PORT: String(gwPort),
+      BIND_HOST: '127.0.0.1',
+      OWNER_KEY: secret(),
+      GOOGLE_CLIENT_ID: 'fixture-google-client',
+      GOOGLE_CLIENT_SECRET: 'fixture-google-secret',
+      RCM_SYNC_WAIT_MS: '15000',
+      RCM_LONG_POLL_MS: '1000'
+    };
+    const agentEnv = { ...env, RCM_AGENT_LONG_POLL_MS: '1000' };
+
+    gateway = start(['dist/gateway.js'], { env });
+    await until(async () => (await fetch(proxyOrigin + '/healthz')).ok);
+    agent = start(['dist/agent.js', 'run', config, '--log-file'], { env: agentEnv });
+
+    client = new Client({ name: 'log-privacy-client', version: '1.0.0' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(proxyOrigin + '/mcp'), { requestInit: { headers: jwt(accessToken) } }));
+    await until(async () => {
+      const devs = JSON.parse((await client.callTool({ name: 'list_devices', arguments: {} })).content[0].text);
+      return devs.find(d => d.id === dev.id)?.online;
+    });
+
+    // 1. Succeeded read with recognizable argument & result markers
+    const okRes = await client.callTool({
+      name: 'read_file',
+      arguments: { device_id: dev.id, path: join(ws, 'ok.txt') }
+    });
+    assert.equal(okRes.isError, undefined);
+    assert.match(okRes.content[0].text, /E2E_RESULT_MARKER_39/);
+
+    // 2. Succeeded write with recognizable argument marker
+    const writeRes = await client.callTool({
+      name: 'write_file',
+      arguments: { device_id: dev.id, path: join(ws, 'secret-write.txt'), content: 'E2E_ARG_MARKER_39', mode: 'rewrite' }
+    });
+    assert.equal(writeRes.isError, undefined);
+
+    // 3. Failed call with recognizable path/error marker
+    const failRes = await client.callTool({
+      name: 'read_file',
+      arguments: { device_id: dev.id, path: join(ws, 'E2E_FAIL_MARKER_39.txt') }
+    });
+    assert.equal(failRes.isError, true);
+
+    // 4. Succeeded command execution with recognizable command marker
+    const cmdRes = await client.callTool({
+      name: 'start_process',
+      arguments: { device_id: dev.id, command: `${JSON.stringify(process.execPath)} -e "console.log('E2E_CMD_MARKER_39')"`, timeout_ms: 8000 }
+    });
+    assert.equal(cmdRes.isError, undefined);
+
+    // 5. Simulate transient disconnect and wait for reconnect
+    failNextSync = true;
+    await until(() => failedOnce);
+    await until(async () => {
+      const files = await readdir(join(stateDir, 'logs')).catch(() => []);
+      if (!files.length) return false;
+      const text = await readFile(join(stateDir, 'logs', files.at(-1)), 'utf8');
+      return text.includes('Reconnected to Gateway');
+    });
+
+    const logFiles = (await readdir(join(stateDir, 'logs'))).filter(name => /^\d{8}-\d{4}\.log$/.test(name));
+    assert.ok(logFiles.length >= 1);
+    const logContent = (await Promise.all(logFiles.map(f => readFile(join(stateDir, 'logs', f), 'utf8')))).join('\n');
+
+    for (const marker of ['E2E_RESULT_MARKER_39', 'E2E_ARG_MARKER_39', 'E2E_FAIL_MARKER_39', 'E2E_CMD_MARKER_39', 'secret-write.txt']) {
+      assert.equal(logContent.includes(marker), false, `Default Agent log file must omit payload marker ${marker}`);
+    }
+    assert.match(logContent, /metadata-only \(previews off\)/);
+    assert.match(logContent, /taskId=[\da-f-]{36} tool=read_file status=succeeded/);
+    assert.match(logContent, /taskId=[\da-f-]{36} tool=write_file status=succeeded/);
+    assert.match(logContent, /taskId=[\da-f-]{36} tool=read_file status=failed/);
+    assert.match(logContent, /taskId=[\da-f-]{36} tool=start_process status=succeeded/);
+    assert.match(logContent, /Reconnected to Gateway/);
+  } finally {
+    await client?.close();
+    await stop(agent);
+    await stop(gateway);
+    proxy.closeAllConnections();
+    proxy.close();
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('Multi-tenant hardening: /mcp 413/429, Agent batch splitting, active-job long polling, and SIGTERM fast wake', { timeout: 60000 }, async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'rcm-hardening-e2e-'));
+  const db = join(temp, 'gateway.sqlite');
+  const ws = join(temp, 'ws');
+  const stateDir = join(temp, 'state');
+  const config = join(temp, 'agent.json');
+  const gwPort = await port();
+  const proxyPort = await port();
+  const gwOrigin = `http://127.0.0.1:${gwPort}`;
+  const proxyOrigin = `http://127.0.0.1:${proxyPort}`;
+
+  const syncRequests = [];
+  const proxy = httpCreateServer((req, res) => {
+    const chunks = [];
+    req.on('data', c => chunks.push(c));
+    req.on('end', () => {
+      const rawBody = Buffer.concat(chunks);
+      if (req.method === 'POST' && req.url === '/device/sync') {
+        let decoded = rawBody.toString('utf8');
+        if (String(req.headers['content-encoding'] ?? '').includes('gzip')) {
+          decoded = gunzipSync(rawBody).toString('utf8');
+        }
+        try {
+          const parsed = JSON.parse(decoded);
+          syncRequests.push({
+            at: Date.now(),
+            updates: Array.isArray(parsed.updates) ? parsed.updates.length : 0,
+            waitMs: parsed.waitMs ?? 0
+          });
+        } catch { /* ignore */ }
+      }
+      const upstream = httpRequest(gwOrigin + req.url, { method: req.method, headers: req.headers }, r => {
+        res.writeHead(r.statusCode, r.headers);
+        r.pipe(res);
+      });
+      upstream.on('error', () => { if (!res.headersSent) res.writeHead(503).end(); else res.end(); });
+      upstream.end(rawBody);
+    });
+  });
+
+  let gateway, agent, client1, client1b, client2;
+  try {
+    await proxy.listen(proxyPort, '127.0.0.1');
+    await once(proxy, 'listening');
+    await mkdir(ws);
+    await mkdir(stateDir, { mode: 0o700 });
+    await writeFile(config, JSON.stringify({ gateway: proxyOrigin, workspace: ws, stateDir, allowInsecureLoopback: true }));
+
+    const seedStore = new Store(db);
+    const u1Res = seedStore.createGoogleUser({ sub: 'e2e-h-u1', email: 'h1@example.com', displayName: 'H1', avatarUrl: null, adminEmails: new Set() });
+    assert.equal(u1Res.status, 'ok');
+    seedStore.setRegistrationMode('open');
+    const u2Res = seedStore.createGoogleUser({ sub: 'e2e-h-u2', email: 'h2@example.com', displayName: 'H2', avatarUrl: null, adminEmails: new Set() });
+    assert.equal(u2Res.status, 'ok');
+    const u1 = u1Res.user;
+    const u2 = u2Res.user;
+    const tok1 = secret(), tok2 = secret();
+    seedStore.putAuth(tok1, 'access', 3600000, { userId: u1.id, scope: 'remote:use' });
+    seedStore.putAuth(tok2, 'access', 3600000, { userId: u2.id, scope: 'remote:use' });
+    const devCred = secret();
+    const dev = seedStore.pair(seedStore.invite('HardeningBox', ['read', 'write', 'exec'], u1.id, 'client'), devCred);
+    await writeFile(join(stateDir, 'identity.json'), JSON.stringify({ origin: proxyOrigin, id: dev.id, credential: devCred }), { mode: 0o600 });
+    seedStore.db.close();
+
+    const env = {
+      ...process.env,
+      STATE_DB: db,
+      PUBLIC_ORIGIN: proxyOrigin,
+      ALLOW_INSECURE_LOOPBACK: '1',
+      PORT: String(gwPort),
+      BIND_HOST: '127.0.0.1',
+      OWNER_KEY: secret(),
+      GOOGLE_CLIENT_ID: 'fixture-google-client',
+      GOOGLE_CLIENT_SECRET: 'fixture-google-secret',
+      RCM_SYNC_WAIT_MS: '15000',
+      RCM_LONG_POLL_MS: '8000',
+      RCM_MCP_RATE_LIMIT_PER_MIN: '30'
+    };
+    const agentEnv = {
+      ...env,
+      RCM_AGENT_LONG_POLL_MS: '8000',
+      RCM_AGENT_LEASE_RENEW_MS: '15000',
+      RCM_SYNC_MAX_BATCH_BYTES: '4096'
+    };
+
+    gateway = start(['dist/gateway.js'], { env });
+    await until(async () => (await fetch(proxyOrigin + '/healthz')).ok);
+    agent = start(['dist/agent.js', 'run', config], { env: agentEnv });
+
+    client1 = new Client({ name: 'hardening-1', version: '1.0.0' });
+    client1b = new Client({ name: 'hardening-1b', version: '1.0.0' });
+    client2 = new Client({ name: 'hardening-2', version: '1.0.0' });
+    await Promise.all([
+      client1.connect(new StreamableHTTPClientTransport(new URL(proxyOrigin + '/mcp'), { requestInit: { headers: jwt(tok1) } })),
+      client1b.connect(new StreamableHTTPClientTransport(new URL(proxyOrigin + '/mcp'), { requestInit: { headers: jwt(tok1) } })),
+      client2.connect(new StreamableHTTPClientTransport(new URL(proxyOrigin + '/mcp'), { requestInit: { headers: jwt(tok2) } }))
+    ]);
+    await until(async () => {
+      const devs = JSON.parse((await client1.callTool({ name: 'list_devices', arguments: {} })).content[0].text);
+      return devs.find(d => d.id === dev.id)?.online;
+    });
+
+    // 1. /mcp > 2 MiB returns 413
+    const oversized = await fetch(proxyOrigin + '/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tok1 },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: { pad: 'x'.repeat(2_200_000) } })
+    });
+    assert.equal(oversized.status, 413);
+
+    // 2. Agent splits oversized multi-result batch (RCM_SYNC_MAX_BATCH_BYTES=4096) without losing results
+    const scriptSlowLarge = `${JSON.stringify(process.execPath)} -e "setTimeout(()=>console.log('B'.repeat(3000)), 500)"`;
+    syncRequests.length = 0;
+    const [b1, b2] = await Promise.all([
+      client1.callTool({ name: 'start_process', arguments: { device_id: dev.id, command: scriptSlowLarge, timeout_ms: 8000 } }),
+      client1.callTool({ name: 'start_process', arguments: { device_id: dev.id, command: scriptSlowLarge, timeout_ms: 8000 } })
+    ]);
+    assert.match(b1.content[0].text, /B{100,}/);
+    assert.match(b2.content[0].text, /B{100,}/);
+    const updateBatches = syncRequests.filter(s => s.updates > 0).map(s => s.updates);
+    assert.ok(updateBatches.length >= 2 && updateBatches.every(n => n <= 2));
+
+    // 3. Active-job long polling stays open while task is running and wakes immediately on cancel
+    syncRequests.length = 0;
+    const longCmd = `${JSON.stringify(process.execPath)} -e "setTimeout(()=>{}, 12000)"`;
+    const runningPromise = client1.callTool({ name: 'start_process', arguments: { device_id: dev.id, command: longCmd, timeout_ms: 14000 } });
+    await until(() => syncRequests.some(s => s.waitMs >= 5000));
+    const countBeforeQuiet = syncRequests.length;
+    await delay(1000);
+    assert.ok(syncRequests.length - countBeforeQuiet <= 2, 'Active job must maintain long polling instead of 700ms short polling');
+
+    const calls = JSON.parse((await client1b.callTool({ name: 'list_remote_tool_calls', arguments: {} })).content[0].text);
+    // Find currently running task via dashboard API or tasks query
+    const seedCheck = new Store(db);
+    const liveTask = seedCheck.recentTaskSummaries(10, dev.id, u1.id).find(t => t.status === 'running' || t.status === 'dispatched');
+    seedCheck.db.close();
+    assert.ok(liveTask, `Expected active task; calls=${calls.length}`);
+
+    const cancelStarted = performance.now();
+    await client1b.callTool({ name: 'cancel_tool_call', arguments: { call_id: liveTask.id } });
+    const cancelledOutcome = await runningPromise;
+    assert.ok(performance.now() - cancelStarted < 3000);
+    assert.ok(cancelledOutcome.content[0].text.includes('cancelled') || cancelledOutcome.content[0].text.includes('Cancellation'));
+
+    // 4. Per-user /mcp rate limiting isolates tenant 2 (30/min configured) while tenant 1 remains unaffected
+    const u2Who = await client2.callTool({ name: 'who_am_i', arguments: {} });
+    assert.equal(u2Who.isError, undefined);
+    let saw429 = false;
+    for (let i = 0; i < 35; i++) {
+      const r = await fetch(proxyOrigin + '/mcp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tok2 },
+        body: '{}'
+      });
+      if (r.status === 429) {
+        assert.ok(Number(r.headers.get('retry-after')) >= 1);
+        saw429 = true;
+        break;
+      }
+    }
+    assert.equal(saw429, true);
+    const u1Who = await client1.callTool({ name: 'who_am_i', arguments: {} });
+    assert.equal(u1Who.isError, undefined);
+
+    // 5. Gateway SIGTERM wakes in-flight /mcp wait immediately (< 3s instead of 15s wait)
+    const waitingPromise = client1.callTool({ name: 'start_process', arguments: { device_id: dev.id, command: longCmd, timeout_ms: 14000 } });
+    await delay(800);
+    const termAt = performance.now();
+    const stopGateway = stop(gateway);
+    const inFlightRes = await waitingPromise;
+    assert.ok(performance.now() - termAt < 3000, 'SIGTERM should wake in-flight /mcp wait immediately');
+    await stopGateway;
+    const inFlightBody = JSON.parse(inFlightRes.content[0].text);
+    assert.ok(inFlightBody.call_id);
+  } finally {
+    await client1?.close();
+    await client1b?.close();
+    await client2?.close();
+    await stop(agent);
+    await stop(gateway);
+    proxy.closeAllConnections();
+    proxy.close();
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('Remote approval modes (smart without terminal) and live tightening cancelling local awaiting approval', { timeout: 60000 }, async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'rcm-e2e-approval33-'));
+  const db = join(temp, 'gateway.sqlite');
+  const ws = join(temp, 'ws');
+  const stateDir = join(temp, 'state');
+  const config = join(temp, 'agent.json');
+  const gwPort = await port();
+  const origin = `http://127.0.0.1:${gwPort}`;
+
+  let gateway, agent, client;
+  try {
+    await mkdir(ws);
+    await writeFile(join(ws, 'readme.txt'), 'hello-33', 'utf8');
+    await mkdir(stateDir, { mode: 0o700 });
+    await writeFile(config, JSON.stringify({ gateway: origin, workspace: ws, stateDir, allowInsecureLoopback: true }));
+
+    const seed = new Store(db);
+    const adminRes = seed.createGoogleUser({ sub: 'e2e-33-sub', email: 'e2e33@example.com', displayName: 'E2E 33', avatarUrl: null, adminEmails: new Set() });
+    assert.equal(adminRes.status, 'ok');
+    const user = adminRes.user;
+
+    const accessTok = secret(), dashTok = secret(), dashCsrf = secret();
+    seed.putAuth(accessTok, 'access', 3600_000, { userId: user.id, scope: 'remote:use' });
+    seed.putAuth(dashTok, 'dashboard', 3600_000, { userId: user.id, username: user.email, role: user.role, csrf: dashCsrf });
+
+    // Pair device in Smart remote approval mode + client local mode (headless service agent without TTY)
+    const inviteToken = seed.invite('smart-mac', ['read', 'write', 'exec'], user.id, 'client', 'smart');
+    const credential = secret();
+    const dev = seed.pair(inviteToken, credential);
+    await writeFile(join(stateDir, 'identity.json'), JSON.stringify({ origin, id: dev.id, credential }), { mode: 0o600 });
+    seed.db.close();
+
+    const env = {
+      ...process.env,
+      STATE_DB: db,
+      PUBLIC_ORIGIN: origin,
+      ALLOW_INSECURE_LOOPBACK: '1',
+      PORT: String(gwPort),
+      BIND_HOST: '127.0.0.1',
+      OWNER_KEY: secret(),
+      GOOGLE_CLIENT_ID: 'fixture-google-client',
+      GOOGLE_CLIENT_SECRET: 'fixture-google-secret',
+      RCM_LONG_POLL_MS: '5000',
+      RCM_SYNC_WAIT_MS: '5000',
+      RCM_AGENT_LONG_POLL_MS: '5000'
+    };
+
+    gateway = start(['dist/gateway.js'], { env });
+    await until(async () => (await fetch(origin + '/healthz')).ok);
+
+    agent = start(['dist/agent.js', 'run', config], { env });
+    const dashHeaders = { Cookie: `rcm_dashboard=${dashTok}`, 'X-CSRF-Token': dashCsrf, 'Content-Type': 'application/json', Origin: origin };
+    await until(async () => {
+      const ov = await (await fetch(origin + '/manage/api/overview', { headers: { Cookie: `rcm_dashboard=${dashTok}` } })).json();
+      const d = ov.devices?.find(x => x.id === dev.id);
+      return d?.online && d?.policySyncStatus === 'synced';
+    });
+
+    client = new Client({ name: 'e2e-33-client', version: '1.0.0' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(origin + '/mcp'), {
+      requestInit: { headers: jwt(accessTok) }
+    }));
+
+    // 1. Read runs automatically in Smart mode
+    const readRes = await client.callTool({ name: 'read_file', arguments: { device_id: dev.id, path: join(ws, 'readme.txt') } });
+    assert.equal(readRes.isError, undefined);
+    assert.match(readRes.content[0].text, /hello-33/);
+
+    // 2. Write returns awaiting_approval + approval_url without touching disk; deny leaves zero side effects
+    const denyTarget = join(ws, 'should-not-exist.txt');
+    const writePending1 = JSON.parse((await client.callTool({ name: 'write_file', arguments: { device_id: dev.id, path: denyTarget, content: 'nope' } })).content[0].text);
+    assert.equal(writePending1.status, 'awaiting_approval');
+    assert.equal(writePending1.approval_source, 'remote');
+    assert.equal(writePending1.approval_url, `${origin}/manage?approve=${writePending1.call_id}`);
+
+    const denyHttp = await fetch(`${origin}/manage/api/tasks/${writePending1.call_id}/deny`, {
+      method: 'POST', headers: dashHeaders, body: JSON.stringify({ digest: writePending1.args_digest })
+    });
+    assert.equal(denyHttp.status, 200);
+    const deniedOutcome = JSON.parse((await client.callTool({ name: 'get_tool_result', arguments: { call_id: writePending1.call_id } })).content[0].text);
+    assert.equal(deniedOutcome.status, 'denied');
+    await assert.rejects(readFile(denyTarget, 'utf8'));
+
+    // 3. Second write approved remotely via /manage/api/tasks/:id/approve wakes agent, executes once, and finishes
+    const approveTarget = join(ws, 'approved-once.txt');
+    const writePending2 = JSON.parse((await client.callTool({ name: 'write_file', arguments: { device_id: dev.id, path: approveTarget, content: 'approved-33' } })).content[0].text);
+    const appHttp = await fetch(`${origin}/manage/api/tasks/${writePending2.call_id}/approve`, {
+      method: 'POST', headers: dashHeaders, body: JSON.stringify({ digest: writePending2.args_digest })
+    });
+    assert.equal(appHttp.status, 200);
+    await until(async () => {
+      const check = await client.callTool({ name: 'get_tool_result', arguments: { call_id: writePending2.call_id } });
+      return check.content?.[0]?.text?.includes('Successfully wrote');
+    });
+    assert.equal(await readFile(approveTarget, 'utf8'), 'approved-33');
+
+    // 4. Enable local strict mode, trigger local awaiting_approval, then tighten device to read-only -> Agent cancels local approval and even calling decide approve cannot run it!
+    assert.equal((await fetch(`${origin}/manage/api/devices/${dev.id}/policy`, {
+      method: 'POST', headers: dashHeaders,
+      body: JSON.stringify({ capabilities: ['read', 'write', 'exec'], approvalMode: 'strict', remoteApprovalMode: 'full' })
+    })).status, 200);
+    await until(async () => {
+      const ov = await (await fetch(origin + '/manage/api/overview', { headers: { Cookie: `rcm_dashboard=${dashTok}` } })).json();
+      const d = ov.devices.find(x => x.id === dev.id);
+      return d?.approvalMode === 'strict' && d?.policySyncStatus === 'synced';
+    });
+
+    const tightenedTarget = join(ws, 'tightened.txt');
+    const localPending = JSON.parse((await client.callTool({
+      name: 'write_file', arguments: { device_id: dev.id, path: tightenedTarget, content: 'should-not-write' }
+    })).content[0].text);
+    assert.equal(localPending.status, 'awaiting_approval');
+
+    assert.equal((await fetch(`${origin}/manage/api/devices/${dev.id}/policy`, {
+      method: 'POST', headers: dashHeaders,
+      body: JSON.stringify({ capabilities: ['read'], approvalMode: 'strict', remoteApprovalMode: 'full' })
+    })).status, 200);
+
+    await until(async () => {
+      const r = await fetch(`${origin}/manage/api/tasks/${localPending.call_id}`, { headers: { Cookie: `rcm_dashboard=${dashTok}` } });
+      const b = await r.json();
+      return b.status === 'denied';
+    });
+    await assert.rejects(readFile(tightenedTarget, 'utf8'));
+  } finally {
+    await client?.close().catch(() => {});
+    await stop(agent);
     await stop(gateway);
     await rm(temp, { recursive: true, force: true });
   }

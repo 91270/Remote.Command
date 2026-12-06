@@ -29,6 +29,9 @@ test('RateLimiter enforces sliding window, Retry-After, clock recovery, reset, a
   assert.equal(blocked.allowed, false);
   assert.equal(blocked.remaining, 0);
   assert.equal(blocked.retryAfterSec, 10);
+  assert.equal(limiter.stats().totalHits, 1);
+  assert.equal(limiter.stats().buckets.login_failure, 1);
+  assert.equal(limiter.stats().buckets.mcp_user, 0);
 
   // Advance clock past window expiration -> window recovers
   now += 10_001;
@@ -125,6 +128,7 @@ test('OAuth /oauth/register and /oauth/authorize enforce rate limits with CORS a
     });
     const html = await (await fetch(authUrl)).text();
     assert.doesNotMatch(html, /type="password"/);
+    const until = String(Date.now() + 300000);
     const formParams = new URLSearchParams({
       client_id: client.client_id,
       redirect_uri: 'https://chatgpt.com/connector_platform_oauth_redirect',
@@ -134,7 +138,7 @@ test('OAuth /oauth/register and /oauth/authorize enforce rate limits with CORS a
       state: 'st-rl',
       resource: origin + '/mcp',
       scope: 'remote:use',
-      until: String(Date.now() + 300000),
+      until,
       proof: oauth.sign(JSON.stringify([[
         ['client_id', client.client_id],
         ['redirect_uri', 'https://chatgpt.com/connector_platform_oauth_redirect'],
@@ -144,7 +148,7 @@ test('OAuth /oauth/register and /oauth/authorize enforce rate limits with CORS a
         ['state', 'st-rl'],
         ['resource', origin + '/mcp'],
         ['scope', 'remote:use']
-      ], String(Date.now() + 300000)]))
+      ], until]))
     });
     const postAuth = () => fetch(origin + '/oauth/authorize', {
       method: 'POST',

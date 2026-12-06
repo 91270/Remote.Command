@@ -7,14 +7,15 @@ import { createInterface } from 'node:readline/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { runAgentCli } from './agent.js';
-import { isStableServiceCliPath, runService } from './agent-service.js';
+import { isStableServiceCliPath, readServiceStatus, runService } from './agent-service.js';
 import { loadConfig, resolveAgentConfig } from './agent-config.js';
 import { runUpgrade } from './agent-upgrade.js';
-import { endpoint, errorText } from './protocol.js';
+import { endpoint, errorText, projectVersion } from './protocol.js';
 import { deviceReport, identity, identityFile } from './client-commands.js';
 import { inside } from './workspace.js';
 
 const help = `Usage: remote-command remote [options]
+       remote-command status [--config PATH]
        remote-command upgrade [--config PATH] [--gateway URL] [--check] [--force]
        remote-command agent approvals|decide CONFIG [TASK approve|deny]
        remote-command service render|install|start|stop|status|remove CONFIG
@@ -25,13 +26,16 @@ const help = `Usage: remote-command remote [options]
   --no-persist-session  Pair for this run without saving credentials.
   --disable-no-sleep    Disable macOS keep-awake mode.
   -v, --verbose         Show expanded tool arguments and output previews.
-  --log-file            Write plain-text rotating logs under <stateDir>/logs.
+  --log-file            Write operational metadata logs under <stateDir>/logs (no task payloads by default).
+  --log-task-previews   Opt in to saving redacted tool previews in persistent logs.
+  --no-log-task-previews Disable saving task previews in persistent logs.
   --debug               Print executor recovery details.
   --no-browser          Print the pairing URL without opening a browser.
   --gateway URL         Preset the self-hosted Gateway HTTPS URL on first run.
   --workspace PATH      Preset the allowed workspace directory on first run.
   -y, --yes             Accept defaults for unspecified first-run prompts.
   --config PATH         Select the Agent JSON configuration file.
+  -V, --version         Print the installed Agent CLI version.
   -h, --help            Show this help.
 
 First run uses a safe default workspace (~/RemoteCommand-Workspace if needed) and opens browser pairing directly when --gateway or RCM_GATEWAY is set. Device permissions are configured on the Web Dashboard during pairing.`;
@@ -45,12 +49,15 @@ const options = {
   'disable-no-sleep': { type: 'boolean' },
   verbose: { type: 'boolean', short: 'v' },
   'log-file': { type: 'boolean' },
+  'log-task-previews': { type: 'boolean' },
+  'no-log-task-previews': { type: 'boolean' },
   debug: { type: 'boolean' },
   'no-browser': { type: 'boolean' },
   gateway: { type: 'string' },
   workspace: { type: 'string' },
   yes: { type: 'boolean', short: 'y' },
-  config: { type: 'string' }
+  config: { type: 'string' },
+  version: { type: 'boolean', short: 'V' }
 } as const;
 
 async function exists(filename: string) {
@@ -127,8 +134,12 @@ export type RemoteCliDeps = {
 export async function runRemoteCommand(args: string[], deps: RemoteCliDeps = {}) {
   const { values } = parseArgs({ args, options });
   if (values.help) { console.log(help); return; }
+  if (values.version) { console.log(projectVersion); return; }
 
   const installService = Boolean(values['install-service']);
+  if (values['log-task-previews'] && values['no-log-task-previews']) {
+    throw new Error('Cannot combine --log-task-previews and --no-log-task-previews.');
+  }
   const maintenance = values.logout ? 'logout' : values.report ? 'report' : 'connect';
   if (installService && values['no-persist-session']) {
     throw new Error('--install-service cannot be combined with --no-persist-session.');
@@ -179,8 +190,62 @@ export async function runRemoteCommand(args: string[], deps: RemoteCliDeps = {})
     return;
   }
 
-  const flags = ['no-persist-session', 'disable-no-sleep', 'verbose', 'log-file', 'debug', 'no-browser'] as const;
+  const flags = ['no-persist-session', 'disable-no-sleep', 'verbose', 'log-file', 'log-task-previews', 'no-log-task-previews', 'debug', 'no-browser'] as const;
   await (deps.runAgent ?? runAgentCli)([maintenance, file, ...flags.filter(flag => values[flag]).map(flag => '--' + flag)]);
+}
+
+export async function runStatusCommand(
+  args: string[],
+  deps: { homeDir?: string; platform?: string; env?: NodeJS.ProcessEnv; cliPath?: string; readServiceStatus?: typeof readServiceStatus; log?: (line: string) => void } = {}
+) {
+  const statusOptions = {
+    config: { type: 'string' },
+    help: { type: 'boolean', short: 'h' }
+  } as const;
+  const { values } = parseArgs({ args, options: statusOptions });
+  const log = deps.log ?? (line => console.log(line));
+  if (values.help) {
+    log('Usage: remote-command status [--config PATH]');
+    return;
+  }
+  const home = deps.homeDir ?? homedir();
+  const env = deps.env ?? process.env;
+  const platform = deps.platform ?? process.platform;
+  const baseDir = join(home, '.remote-command');
+  const explicit = values.config ?? env.RCM_AGENT_CONFIG;
+  const cfgFile = explicit ? resolve(explicit) : join(baseDir, 'agent.json');
+  const cliPath = deps.cliPath ?? await realpath(fileURLToPath(import.meta.url));
+  const fixedLauncher = join(baseDir, 'bin', platform === 'win32' ? 'remote-command.cmd' : 'remote-command');
+  const launcherReady = await exists(fixedLauncher);
+
+  log(`Remote.Command Agent v${projectVersion}`);
+  log(`CLI:      ${cliPath}`);
+  log(`Launcher: ${fixedLauncher} (${launcherReady ? 'ready' : 'not created'})`);
+
+  if (!await exists(cfgFile)) {
+    log(`Config:   ${cfgFile} (not configured yet)`);
+    return;
+  }
+  const cfg = await loadConfig(cfgFile);
+  log(`Config:   ${cfgFile}`);
+  log(`Gateway:  ${cfg.origin}`);
+  log(`Workspace:${' ' + cfg.workspace}`);
+
+  const rawIdentity = await readFile(identityFile(cfg), 'utf8').catch(() => '');
+  if (rawIdentity) {
+    try {
+      const parsed = identity.parse(JSON.parse(rawIdentity));
+      log(`Device:   ${parsed.id}`);
+    } catch {
+      log('Device:   invalid identity file');
+    }
+  } else {
+    log('Device:   not paired');
+  }
+
+  const svc = await (deps.readServiceStatus ?? readServiceStatus)(cfgFile, { platform, homeDir: home, env });
+  const svcState = !svc.installed ? 'not installed' : svc.running ? `running (${svc.detail ?? 'active'})` : `stopped (${svc.detail ?? 'inactive'})`;
+  log(`Service:  ${svc.backend} [${svc.label}] -> ${svcState}`);
 }
 
 async function main() {
@@ -189,6 +254,11 @@ async function main() {
     console.log(help);
     return;
   }
+  if (subcommand === '--version' || subcommand === '-V') {
+    console.log(projectVersion);
+    return;
+  }
+  if (subcommand === 'status') { await runStatusCommand(args); return; }
   if (subcommand === 'agent') { await runAgentCli(args); return; }
   if (subcommand === 'service') { await runService(args); return; }
   if (subcommand === 'upgrade') { await runUpgrade(args); return; }

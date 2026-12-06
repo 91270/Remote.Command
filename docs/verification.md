@@ -1,3 +1,5 @@
+[中文](verification.md) · [English](verification.en.md)
+
 # 验收记录
 
 2026-11-18 使用实际 Desktop Commander 0.3.3 发布类做了认证与 stdio 桥接探测，并运行独立客户端的测试。两个探针保留了上游程序逻辑，认证网络响应和遥测等外部依赖使用本机测试数据。[配对探针](client-probe-results.json) · [stdio 桥接探针](client-bridge-probe-results.json)
@@ -107,3 +109,30 @@ tar --no-xattrs --no-mac-metadata --exclude='._*' -cf - \
 | 最后连接时间 | 升级时从旧库现存的有效时间回填。离线、撤销和备份恢复后仍可查询。旧版本已清空的时间无法恢复。 |
 | 只读调用延迟 | 本机回环 HTTP，同一个 0.4.1 Gateway，分别运行 0.4.0 和 0.4.1 Agent。预热一次后，各串行读取同一份小文件 12 次。`read_file` 的 p50 从 1,609 ms 降至 810 ms，p95 从 1,816 ms 降至 1,010 ms。结果只用于比较本机回传等待。 |
 | 外部环境 | 真实 ChatGPT 网页账户、公开域名和 Windows 实机待验收。 |
+
+## Remote.Command 0.7.0
+
+| 检查 | 结果 |
+| --- | --- |
+| **发布包与部署自检（#34）** | `scripts/package-release.mjs` 与 `scripts/verify-deploy.mjs` 通过自动化校验；`compose.yaml` 默认绑定 `0.0.0.0:8787`（支持 `GATEWAY_BIND_IP=127.0.0.1` 收紧）与 `ADMIN_GOOGLE_EMAILS` / `GATEWAY_DATA_DIR` 透传验证通过。 |
+| **多租户底座加固（#42）** | `SQLite` WAL 参数、热点查询索引、`recentTaskSummaries` 免大载荷反序列化与 `awaiting_approval` 期间长轮询唤醒均通过 `store`、`sync-hub` 与 `e2e` 验证。 |
+| **控制台编辑保持与审批（#37 / #33）** | 控制台模块化重构、轮询保留表单编辑态、任务详情实时更新、设备三档远端审批（`full`/`smart`/`ask`）、网页端一键审批（`/manage?approve=<taskId>`）与无头 Chrome CDP 测试全部通过。 |
+| **断线结果恢复与确定性（#38）** | `pending-results` 落盘、重连补传去重与 `describeTaskOutcome`（区分已执行、未执行、不明确原因）通过 `store`、`dashboard` 与 `e2e` 自动化测试。 |
+| **持久日志脱敏边界（#39）** | 持久文件日志与后台服务模式默认不写任务参数和输出正文，`--log-task-previews` / `--no-log-task-previews` 与 `logTaskPreviews` 开关通过 `agent-ui`、`service` 与 `e2e` 测试。 |
+| **安装断点重试与升级回滚（#35）** | POSIX `install.sh` 与 Windows `install.ps1` 分阶段校验、`.install-complete`、固定入口 `~/.remote-command/bin/remote-command`、`remote-command status` 与升级失败自动回滚通过 `install-recovery` 与 `agent-upgrade` 测试。 |
+| **新设备精确跟踪与首次调用引导（#36）** | 预分配固定 `deviceId`、多设备 A/B 隔离、可跳过实时验证卡片与刷新持久化通过 `store`、`dashboard` 与无头 Chrome CDP 测试。 |
+| **`dev` / 发版 CI 与发布包全链路（#40）** | `.github/workflows/ci.yml` 已接入 `dev` 分支快速回归、按变更路径自动触发 `RCM_TEST_TLS=1 RCM_TEST_TTY=1` 与三平台安装验证（Ubuntu / macOS / Windows），并在 `compose` 作业通过 `scripts/verify-release-bundle.mjs` 从解压发布包启动客户端完成 HTTPS 配对、OAuth DCR/PKCE 与只读 `read_file` 调用。 |
+| **终端自检与系统健康面板（#17）** | `remote --report` 结构化 `[PASS]` / `[WARN]` / `[FAIL]` 终端自检与脱敏诊断包、`SyncHub` / `RateLimiter` / `Store` 运行时指标、事件循环延迟、`GET /manage/api/admin/health`（非管理员 `403`）以及控制台健康胶囊、离线排查与管理员系统健康卡片均通过 `service`、`sync-hub`、`rate-limit`、`store`、`dashboard` 与无头 Chrome CDP 测试。 |
+| **macOS 回归套件** | 在 macOS（Node.js 24+）开启 `RCM_TEST_TLS=1 RCM_TEST_TTY=1` 运行除 `dc-core.test.mjs`（依赖系统 `rg`）外的全量测试套件（95 项用例）全部通过，0 失败、0 跳过。 |
+| **外部环境待验收项** | 真实 ChatGPT 网页账户安装、生产公网域名 TLS 与 Windows 实机完整端到端回归仍按各自环境单独验收。 |
+
+### 真实 ChatGPT 登录与只读调用独立验收记录
+
+> **说明**：上方 `CI & Release` 使用模拟 OIDC 与标准 MCP SDK/HTTP 客户端在隔离环境中验证协议与打包产物；下方表格用于**独立记录合并 `main` 发版前在真实生产域名与真实 ChatGPT 网页账号下的实测结果**，两者严格区分、互不替代。
+
+| 验收项 | 目标说明 | 当前状态 | 测试时间 / 验收人 | 实测备注 / 证据 |
+| --- | --- | --- | --- | --- |
+| 生产 Gateway 公网 TLS | 公网域名启用正式受信任证书，`/readyz` 与 `/.well-known/oauth-*` 返回 HTTP 200 | 待生产实测 | — | 需在真实公网域名部署后复跑 `scripts/verify-deploy.mjs` |
+| 真实 ChatGPT OAuth DCR 登录 | 在 ChatGPT 设置中添加 Remote MCP URL 并完成动态客户端注册与 Google 授权回调 | 待生产实测 | — | 确认设置页「已授权 OAuth 客户端」展示活跃会话 |
+| 新增设备 B 精确配对与上线（#36） | 在设备 A 已在线情况下新增设备 B，验证向导与卡片仅推进 B 的配对与在线状态 | 待生产实测 | — | 验证 B 上线前不误报，刷新页面进度保留 |
+| ChatGPT 首次只读调用与审批（#33 / #36） | ChatGPT 调用 `list_devices` 与 `read_file` 成功读取工作区只读文件，且未授权写/命令保持拦截 | 待生产实测 | — | 确认验证卡片第三步变为「已成功」且记录对应工具名 |

@@ -150,6 +150,167 @@ export async function isServiceInstalled(
   }
 }
 
+export type ServiceStatus = {
+  installed: boolean;
+  running: boolean;
+  backend: string;
+  label: string;
+  cliPath: string | null;
+  detail?: string;
+};
+
+const unescapeXml = (value: string) => value
+  .replaceAll('&lt;', '<')
+  .replaceAll('&gt;', '>')
+  .replaceAll('&quot;', '"')
+  .replaceAll('&apos;', "'")
+  .replaceAll('&amp;', '&');
+
+/** Read the currently registered CLI script path from an installed background service definition. */
+export async function readInstalledServiceCliPath(
+  configFile: string,
+  options: { platform?: string; homeDir?: string; env?: NodeJS.ProcessEnv } = {}
+): Promise<string | null> {
+  const cfgPath = await realpath(resolve(configFile)).catch(() => resolve(configFile));
+  const platform = options.platform ?? process.platform;
+  const { label } = serviceMetadata(platform, cfgPath);
+
+  if (platform === 'win32') {
+    if (process.platform !== 'win32') return null;
+    const shell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const script = `$ErrorActionPreference = 'Stop'; $t = Get-ScheduledTask -TaskName ${powershell(label)} -ErrorAction SilentlyContinue; if ($t -and $t.Actions.Count -gt 0) { $t.Actions[0].Arguments }`;
+    const encoded = Buffer.from(script, 'utf16le').toString('base64');
+    try {
+      const out = execFileSync(shell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
+        encoding: 'utf8',
+        timeout: 15000,
+        windowsHide: true
+      }).trim();
+      const match = /"([^"]*remote-cli\.js)"/i.exec(out);
+      return match?.[1] ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  const file = serviceDefinitionPath(platform, label, options.homeDir, options.env);
+  if (!file) return null;
+  try {
+    const content = await readFile(file, 'utf8');
+    if (platform === 'darwin') {
+      const match = /<string>([^<]*remote-cli\.js)<\/string>/i.exec(content);
+      return match?.[1] ? unescapeXml(match[1]) : null;
+    }
+    const execLine = content.split(/\r?\n/).find(line => line.startsWith('ExecStart='));
+    if (!execLine) return null;
+    const match = /"([^"]*remote-cli\.js)"|([^\s"]*remote-cli\.js)/i.exec(execLine.slice('ExecStart='.length));
+    const rawPath = match?.[1] ?? match?.[2];
+    return rawPath ? rawPath.replace(/\\(.)/g, '$1').replaceAll('%%', '%').replaceAll('$$', '$') : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Query installation state, registered CLI path, and live running status of the Agent background service. */
+export async function readServiceStatus(
+  configFile: string,
+  options: { platform?: string; homeDir?: string; env?: NodeJS.ProcessEnv } = {}
+): Promise<ServiceStatus> {
+  const cfgPath = await realpath(resolve(configFile)).catch(() => resolve(configFile));
+  const platform = options.platform ?? process.platform;
+  const { label, backend } = serviceMetadata(platform, cfgPath);
+  const installed = await isServiceInstalled(cfgPath, options);
+  const cliPath = installed ? await readInstalledServiceCliPath(cfgPath, options) : null;
+  if (!installed) {
+    return { installed: false, running: false, backend, label, cliPath: null, detail: 'Service is not installed.' };
+  }
+
+  if (platform === 'win32') {
+    if (process.platform !== 'win32') {
+      return { installed: true, running: false, backend, label, cliPath, detail: 'Unable to query Windows task on non-Windows host.' };
+    }
+    const shell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const script = `$ErrorActionPreference = 'Stop'; $t = Get-ScheduledTask -TaskName ${powershell(label)} -ErrorAction SilentlyContinue; if ($t) { $t.State }`;
+    const encoded = Buffer.from(script, 'utf16le').toString('base64');
+    try {
+      const state = execFileSync(shell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
+        encoding: 'utf8',
+        timeout: 15000,
+        windowsHide: true
+      }).trim();
+      const running = state === 'Running';
+      return { installed: true, running, backend, label, cliPath, detail: state || 'Unknown' };
+    } catch (err) {
+      return { installed: true, running: false, backend, label, cliPath, detail: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  if (platform === 'darwin') {
+    if (process.platform !== 'darwin') {
+      return { installed: true, running: false, backend, label, cliPath, detail: 'LaunchAgent installed (inactive on non-macOS host).' };
+    }
+    try {
+      const target = `gui/${process.getuid!()}/${label}`;
+      const out = execFileSync('/bin/launchctl', ['print', target], {
+        encoding: 'utf8',
+        timeout: 10000,
+        stdio: ['ignore', 'pipe', 'pipe']
+      });
+      const running = /\bstate\s*=\s*running\b/i.test(out) || /\bpid\s*=\s*\d+/i.test(out);
+      const stateMatch = /\bstate\s*=\s*([^\n]+)/i.exec(out);
+      return { installed: true, running, backend, label, cliPath, detail: stateMatch?.[1]?.trim() ?? (running ? 'running' : 'stopped') };
+    } catch {
+      return { installed: true, running: false, backend, label, cliPath, detail: 'not loaded' };
+    }
+  }
+
+  if (process.platform !== 'linux') {
+    return { installed: true, running: false, backend, label, cliPath, detail: 'systemd unit installed (inactive on non-Linux host).' };
+  }
+  try {
+    const out = execFileSync('systemctl', ['--user', 'is-active', `${label}.service`], {
+      encoding: 'utf8',
+      timeout: 10000,
+      stdio: ['ignore', 'pipe', 'pipe']
+    }).trim();
+    const running = out === 'active';
+    return { installed: true, running, backend, label, cliPath, detail: out || 'inactive' };
+  } catch (err) {
+    const stdout = (err as { stdout?: unknown }).stdout;
+    const state = typeof stdout === 'string' && stdout.trim() ? stdout.trim() : 'inactive';
+    return { installed: true, running: false, backend, label, cliPath, detail: state };
+  }
+}
+
+/** Verify a restarted Agent background service starts and remains healthy across two checks. */
+export async function verifyServiceHealth(
+  configFile: string,
+  options: { timeoutMs?: number; intervalMs?: number; platform?: string; homeDir?: string; env?: NodeJS.ProcessEnv } = {}
+): Promise<{ healthy: boolean; detail: string }> {
+  const timeoutMs = Math.max(500, options.timeoutMs ?? 4000);
+  const intervalMs = Math.max(200, options.intervalMs ?? 700);
+  const deadline = Date.now() + timeoutMs;
+  let lastStatus: ServiceStatus = { installed: false, running: false, backend: '', label: '', cliPath: null, detail: 'Not checked' };
+
+  while (Date.now() < deadline) {
+    lastStatus = await readServiceStatus(configFile, options);
+    if (lastStatus.running) {
+      await new Promise(resolveDelay => setTimeout(resolveDelay, Math.min(intervalMs, Math.max(100, deadline - Date.now()))));
+      const recheck = await readServiceStatus(configFile, options);
+      if (recheck.running) {
+        return { healthy: true, detail: recheck.detail ?? 'running' };
+      }
+      lastStatus = recheck;
+    } else {
+      await new Promise(resolveDelay => setTimeout(resolveDelay, Math.min(intervalMs, Math.max(100, deadline - Date.now()))));
+    }
+  }
+  return {
+    healthy: false,
+    detail: lastStatus.detail ? `${lastStatus.backend} state: ${lastStatus.detail}` : 'Background service failed to stay running.'
+  };
+}
+
 /** Update an existing installed background service to run the upgraded CLI entrypoint and restart it. */
 export async function updateInstalledService(
   configFile: string,

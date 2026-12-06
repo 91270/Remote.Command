@@ -1,3 +1,6 @@
+> [!NOTE]
+> 本文档为 2026-11 对上游 `@wonderwhy-er/desktop-commander@0.3.4` 与早期自建 `0.4.0` 方案的**历史调研归档**；当前 `Remote.Command` 架构见 [系统架构与核心复用](architecture.md)。
+
 # Desktop Commander Remote 官方架构核对
 
 2026-11-23 再查 npm registry，稳定版 `latest` 指向 `0.3.4`，`alpha` 指向 `0.3.4-alpha.0`。本报告分析稳定版实际发布的客户端，并把托管服务公开接口与客户端推断分别标明。0.3.4 发布包对应 Git 修订 `9a101b17e44577f0baefa4c7120f087881c5cc56`，tarball 的 SHA-256 为 `7e2e219b5f8c595832af6d63fe11e51bccf2623cbad2885c5becd0f000f0010a`。[npm 发布标签](https://registry.npmjs.org/-/package/@wonderwhy-er%2fdesktop-commander/dist-tags) · [官方 Remote 仓库](https://github.com/desktop-commander/remote-desktop-commander)

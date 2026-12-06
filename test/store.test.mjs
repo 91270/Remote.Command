@@ -4,8 +4,8 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Store, evaluateMonthlySoftQuota } from '../dist/store.js';
-import { compareSemver, devicePolicy, endpoint, evaluateVersionStatus, hash, parseSemver, projectVersion, secret, syncReply } from '../dist/protocol.js';
+import { Store, describeTaskOutcome, evaluateMonthlySoftQuota } from '../dist/store.js';
+import { compareSemver, describeApprovalRuleCandidate, devicePolicy, endpoint, evaluateVersionStatus, extractSafeCommandPrefix, hash, parseSemver, projectVersion, secret, syncReply } from '../dist/protocol.js';
 
 test('store: invites, capability checks, lost responses, replacement, terminal acknowledgement and revocation', () => {
   const tmp = mkdtempSync(join(tmpdir(), 'rcm-store-'));
@@ -159,7 +159,7 @@ test('schema v1->v2 migration backfills duration_ms and desensitized usage_event
   const file = join(folder, 'gateway.sqlite');
   let store = new Store(file);
   try {
-    assert.equal(store.db.prepare('PRAGMA user_version').get().user_version, 4);
+    assert.equal(store.db.prepare('PRAGMA user_version').get().user_version, 5);
     const created = store.createGoogleUser({
       sub: 'sub-migrate-v2',
       email: 'migrate@example.com',
@@ -178,7 +178,7 @@ test('schema v1->v2 migration backfills duration_ms and desensitized usage_event
     store.db.close();
 
     store = new Store(file);
-    assert.equal(store.db.prepare('PRAGMA user_version').get().user_version, 4);
+    assert.equal(store.db.prepare('PRAGMA user_version').get().user_version, 5);
     const cols = store.db.prepare('PRAGMA table_info(usage_events)').all().map(c => c.name);
     assert.equal(cols.includes('args'), false);
     assert.equal(cols.includes('output'), false);
@@ -316,7 +316,7 @@ test('schema v2->v3 migration and short-lived relay payload purge preserve metad
     store.db.close();
 
     store = new Store(file);
-    assert.equal(store.db.prepare('PRAGMA user_version').get().user_version, 4);
+    assert.equal(store.db.prepare('PRAGMA user_version').get().user_version, 5);
 
     const now = Date.now();
     // Backdate expiredDone to 31m ago, freshDone to 5m ago, activeTask to 40m ago (with future deadline)
@@ -410,7 +410,7 @@ test('schema v3->v4 migration, billable monthly metering, redeem codes, idempote
     store.db.exec('DELETE FROM usage_monthly; PRAGMA user_version = 3;');
     store.db.close();
     store = new Store(file);
-    assert.equal(store.db.prepare('PRAGMA user_version').get().user_version, 4);
+    assert.equal(store.db.prepare('PRAGMA user_version').get().user_version, 5);
     assert.equal(store.billableMonthlyCalls(freeId), 2);
 
     // Next UTC month automatically resets billableMonthlyCalls to 0
@@ -794,5 +794,444 @@ test('semver helpers and store agentVersion persistence/fast-path compatibility'
   } finally {
     store.db.close();
     rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test('store: disconnect recovery, deduplication, uncertain outcomes, and non-recoverable boundaries', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'rcm-store-outcome-'));
+  const db = new Store(join(tmp, 'state.sqlite'), { limits: { taskLeaseMs: 1000, maxTaskLifetimeMs: 60000 } });
+  try {
+    const userRes = db.createGoogleUser({
+      sub: 'sub-outcome-user',
+      email: 'outcome@example.com',
+      displayName: 'Outcome User',
+      avatarUrl: null,
+      adminEmails: new Set()
+    });
+    assert.equal(userRes.status, 'ok');
+    const userId = userRes.user.id;
+    const dev = db.pair(db.invite('OutcomeBox', ['read', 'write'], userId), secret());
+    const boot1 = randomUUID();
+    db.sync(dev.id, boot1, 'linux', []);
+
+    // 1. Provisional disconnect ('disconnected') recovers when same or next boot delivers buffered terminal update
+    const tDisconnect = db.submit(dev.id, 'dc_call', { tool: 'write_file', arguments: { path: 'a.txt', content: '1' } }, userId);
+    db.sync(dev.id, boot1, 'linux', []);
+    db.markOffline(dev.id, boot1);
+    const offlineView = db.view(db.task(tDisconnect.id, userId));
+    assert.equal(offlineView.status, 'interrupted');
+    assert.equal(offlineView.outcome.certainty, 'uncertain');
+    assert.equal(offlineView.outcome.execution, 'unknown');
+    assert.equal(offlineView.outcome.recoverable, true);
+    assert.equal(offlineView.outcome.reason, 'disconnected');
+    assert.match(offlineView.outcome.advisory, /check the target file/i);
+
+    // 2. Provisional lease expiry ('lease_expired') also marks uncertain+recoverable and recovers without double billing
+    db.sync(dev.id, boot1, 'linux', []);
+    const tLease = db.submit(dev.id, 'dc_call', { tool: 'write_file', arguments: { path: 'b.txt', content: '2' } }, userId);
+    db.sync(dev.id, boot1, 'linux', []);
+    db.db.prepare('UPDATE tasks SET deadline=? WHERE id=?').run(Date.now() - 1000, tLease.id);
+    db.maintain();
+    const leaseView = db.view(db.task(tLease.id, userId));
+    assert.equal(leaseView.status, 'interrupted');
+    assert.equal(leaseView.outcome.certainty, 'uncertain');
+    assert.equal(leaseView.outcome.recoverable, true);
+    assert.equal(leaseView.outcome.reason, 'lease_expired');
+
+    // 3. Unbuffered task on restart stays uncertain & non-recoverable, and is NOT re-dispatched
+    const tLost = db.submit(dev.id, 'dc_call', { tool: 'write_file', arguments: { path: 'c.txt', content: '3' } }, userId);
+    db.sync(dev.id, boot1, 'linux', []);
+
+    // Restart with boot2 carrying ONLY tDisconnect (flushed on transition) and tLease (recovered on second sync!)
+    const boot2 = randomUUID();
+    const reply1 = db.sync(dev.id, boot2, 'linux', [
+      { id: tDisconnect.id, seq: 2, status: 'succeeded', boot: boot1, output: 'wrote a.txt', result: { content: [{ type: 'text', text: 'wrote a.txt' }] } }
+    ]);
+    assert.ok(reply1.ack.includes(tDisconnect.id));
+    assert.equal(reply1.jobs.length, 0);
+
+    const recovered1 = db.view(db.task(tDisconnect.id, userId));
+    assert.equal(recovered1.status, 'succeeded');
+    assert.equal(recovered1.outcome.certainty, 'known');
+    assert.equal(recovered1.outcome.execution, 'executed');
+    assert.equal(recovered1.outcome.recovered, true);
+
+    const lostView = db.view(db.task(tLost.id, userId));
+    assert.equal(lostView.status, 'interrupted');
+    assert.equal(lostView.outcome.certainty, 'uncertain');
+    assert.equal(lostView.outcome.recoverable, false);
+    assert.equal(lostView.outcome.reason, 'agent_restarted');
+    assert.match(lostView.outcome.advisory, /NOT replayed automatically/i);
+
+    // Second sync from boot2 recovers tLease from previous boot1 AND deduplicates replay of tDisconnect
+    const reply2 = db.sync(dev.id, boot2, 'linux', [
+      { id: tDisconnect.id, seq: 2, status: 'succeeded', boot: boot1, output: 'duplicate', result: { content: [{ type: 'text', text: 'duplicate' }] } },
+      { id: tLease.id, seq: 2, status: 'succeeded', boot: boot1, output: 'wrote b.txt', result: { content: [{ type: 'text', text: 'wrote b.txt' }] } }
+    ]);
+    assert.ok(reply2.ack.includes(tDisconnect.id));
+    assert.ok(reply2.ack.includes(tLease.id));
+    assert.equal(db.view(db.task(tDisconnect.id, userId)).output, 'wrote a.txt');
+    assert.equal(db.view(db.task(tLease.id, userId)).status, 'succeeded');
+    assert.equal(db.view(db.task(tLease.id, userId)).outcome.recovered, true);
+    assert.equal(db.getUserPlanStatus(userId).used, 2);
+
+    // Duplicate replay again does not increment billable_calls beyond 2
+    db.sync(dev.id, boot2, 'linux', [
+      { id: tLease.id, seq: 2, status: 'succeeded', boot: boot1, output: 'wrote b.txt' }
+    ]);
+    assert.equal(db.getUserPlanStatus(userId).used, 2);
+
+    // 4. Queued timeout, denial, and cancellation classify as known / not_executed
+    assert.deepEqual(describeTaskOutcome({ status: 'timed_out', output: 'Expired before dispatch.', outcome_reason: 'queued_expired', result_recovered: 0 }), {
+      certainty: 'known', execution: 'not_executed', recoverable: false, recovered: false, reason: 'queued_expired'
+    });
+    assert.deepEqual(describeTaskOutcome({ status: 'denied', output: 'Denied', outcome_reason: null, result_recovered: 0 }), {
+      certainty: 'known', execution: 'not_executed', recoverable: false, recovered: false
+    });
+
+    // 5. Revoked device tasks cannot be reconciled
+    const tRevoked = db.submit(dev.id, 'dc_call', { tool: 'write_file', arguments: { path: 'd.txt', content: '4' } }, userId);
+    db.sync(dev.id, boot2, 'linux', []);
+    db.revoke(dev.id, userId);
+    const revokedView = db.view(db.task(tRevoked.id, userId));
+    assert.equal(revokedView.outcome.certainty, 'uncertain');
+    assert.equal(revokedView.outcome.recoverable, false);
+    assert.equal(revokedView.outcome.reason, 'device_revoked');
+  } finally {
+    db.db.close();
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('store: WAL PRAGMAs, auth/task indexes, recentTaskSummaries without payload parsing, and batched maintain', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'rcm-store-perf-'));
+  const db = new Store(join(tmp, 'state.sqlite'));
+  try {
+    assert.equal(Number(db.db.prepare('PRAGMA synchronous').get().synchronous), 1);
+    assert.equal(Number(db.db.prepare('PRAGMA temp_store').get().temp_store), 2);
+    assert.equal(Number(db.db.prepare('PRAGMA journal_size_limit').get().journal_size_limit), 67108864);
+
+    const planAuthUser = db.db.prepare(
+      "EXPLAIN QUERY PLAN SELECT digest, kind, expires, data FROM auth WHERE kind IN ('access','refresh') AND expires>? AND json_extract(data,'$.userId')=?"
+    ).all(Date.now(), 'u1').map(r => String(r.detail)).join(' | ');
+    assert.match(planAuthUser, /USING INDEX auth_kind_user/);
+
+    const planAuthClient = db.db.prepare(
+      "EXPLAIN QUERY PLAN DELETE FROM auth WHERE kind IN ('access','code','refresh') AND json_extract(data,'$.userId')=? AND json_extract(data,'$.clientId')=?"
+    ).all('u1', 'c1').map(r => String(r.detail)).join(' | ');
+    assert.match(planAuthClient, /USING INDEX auth_kind_user_client/);
+
+    const planAuthSession = db.db.prepare(
+      "EXPLAIN QUERY PLAN SELECT digest,data FROM auth WHERE kind IN ('access','refresh') AND expires>? AND json_extract(data,'$.sessionId')=?"
+    ).all(Date.now(), 's1').map(r => String(r.detail)).join(' | ');
+    assert.match(planAuthSession, /USING INDEX auth_kind_session/);
+
+    const planTasksDeadline = db.db.prepare(
+      "EXPLAIN QUERY PLAN SELECT id,user_id,status FROM tasks WHERE status NOT IN ('succeeded','failed','denied','cancelled','timed_out','interrupted') AND deadline<? LIMIT 500"
+    ).all(Date.now()).map(r => String(r.detail)).join(' | ');
+    assert.match(planTasksDeadline, /USING INDEX tasks_active_deadline/);
+
+    const planTasksChanged = db.db.prepare(
+      "EXPLAIN QUERY PLAN SELECT rowid FROM tasks WHERE status IN ('succeeded','failed','denied','cancelled','timed_out','interrupted') AND changed<? LIMIT 500"
+    ).all(Date.now()).map(r => String(r.detail)).join(' | ');
+    assert.match(planTasksChanged, /USING INDEX tasks_done_changed/);
+
+    const user = db.createGoogleUser({
+      sub: 'sub-summary-test',
+      email: 'summary@example.com',
+      displayName: 'Summary User',
+      avatarUrl: null,
+      adminEmails: new Set()
+    });
+    assert.equal(user.status, 'ok');
+    const dev = db.pair(db.invite('SummaryBox', ['read', 'write'], user.user.id), secret());
+    const boot = randomUUID();
+    db.sync(dev.id, boot, 'linux', []);
+
+    const okTask = db.submit(dev.id, 'dc_call', { tool: 'read_file', arguments: { path: 'a.txt' } }, user.user.id);
+    db.sync(dev.id, boot, 'linux', []);
+    db.sync(dev.id, boot, 'linux', [{ id: okTask.id, seq: 2, status: 'succeeded', output: 'full text', result: { content: [{ type: 'text', text: 'full text' }] } }]);
+    // Corrupt mcp_result directly in SQLite to prove recentTaskSummaries never reads or JSON.parses mcp_result
+    db.db.prepare('UPDATE tasks SET mcp_result=? WHERE id=?').run('{corrupt-json', okTask.id);
+
+    const legacyInterrupted = db.submit(dev.id, 'dc_call', { tool: 'write_file', arguments: { path: 'b.txt', content: 'b' } }, user.user.id);
+    db.sync(dev.id, boot, 'linux', []);
+    db.db.prepare("UPDATE tasks SET status='interrupted', outcome_reason=NULL, output='Agent restarted mid-flight.' WHERE id=?").run(legacyInterrupted.id);
+
+    const summaries = db.recentTaskSummaries(20, dev.id, user.user.id);
+    const sOk = summaries.find(item => item.id === okTask.id);
+    const sLegacy = summaries.find(item => item.id === legacyInterrupted.id);
+    assert.ok(sOk);
+    assert.equal(sOk.output, undefined);
+    assert.equal(sOk.result, undefined);
+    assert.equal(sOk.outcome.certainty, 'known');
+    assert.ok(sLegacy);
+    assert.equal(sLegacy.output, undefined);
+    assert.equal(sLegacy.outcome.certainty, 'uncertain');
+    assert.equal(sLegacy.outcome.reason, 'agent_restarted');
+
+    // Batched maintain deletes 500 expired auth rows per tick without throwing
+    const past = Date.now() - 60_000;
+    const insertAuth = db.db.prepare("INSERT INTO auth(digest, kind, expires, data) VALUES(?, 'access', ?, '{}')");
+    db.tx(() => {
+      for (let i = 0; i < 650; i++) insertAuth.run(hash(`batch-tok-${i}`), past);
+    });
+    db.maintain(7, 90, 30, 210, 30);
+    assert.equal(Number(db.db.prepare('SELECT count(*) AS n FROM auth').get().n), 150);
+    db.maintain(7, 90, 30, 210, 30);
+    assert.equal(Number(db.db.prepare('SELECT count(*) AS n FROM auth').get().n), 0);
+  } finally {
+    db.db.close();
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('protocol: extractSafeCommandPrefix and describeApprovalRuleCandidate reject chaining and allow simple commands', () => {
+  assert.equal(extractSafeCommandPrefix('ls -la'), 'ls');
+  assert.equal(extractSafeCommandPrefix('git status -s'), 'git status');
+  assert.equal(extractSafeCommandPrefix('npm test -- --grep foo'), 'npm test');
+  assert.equal(extractSafeCommandPrefix('/usr/bin/python3 -m unittest'), '/usr/bin/python3');
+
+  // Shell metacharacters / chaining / redirection / subshells / quotes must be rejected
+  for (const unsafe of [
+    '',
+    '   ',
+    'npm test && rm -rf /',
+    'git status; id',
+    'ls | grep secret',
+    'cat a.txt > b.txt',
+    'echo $(whoami)',
+    'echo `id`',
+    'npm test\nrm -rf /',
+    'sh -c "rm -rf /"',
+    "python3 -c 'import os'"
+  ]) {
+    assert.equal(extractSafeCommandPrefix(unsafe), null, `Expected unsafe prefix null for: ${unsafe}`);
+  }
+
+  assert.deepEqual(describeApprovalRuleCandidate('dc_call', { tool: 'move_file', arguments: { source: 'a', destination: 'b' } }), {
+    kind: 'tool',
+    pattern: 'move_file',
+    label: '工具 move_file'
+  });
+  assert.deepEqual(describeApprovalRuleCandidate('dc_call', { tool: 'start_process', arguments: { command: 'npm test' } }), {
+    kind: 'command_prefix',
+    pattern: 'npm test',
+    label: '命令前缀 npm test'
+  });
+  assert.equal(describeApprovalRuleCandidate('dc_call', { tool: 'start_process', arguments: { command: 'npm test && whoami' } }), null);
+  assert.equal(describeApprovalRuleCandidate('dc_call', { tool: 'kill_process', arguments: { pid: 123 } }), null);
+  assert.equal(describeApprovalRuleCandidate('disconnect', {}), null);
+});
+
+test('store: remote approval modes (full/smart/ask), single-use binding, remembered rules, tightening rechecks, and offline sync status', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'rcm-store-approval-'));
+  const dbPath = join(tmp, 'gateway.sqlite');
+  let store = new Store(dbPath);
+  try {
+    const admin = store.createGoogleUser({ sub: 'sub-33-a', email: 'a33@example.com', displayName: 'A', avatarUrl: null, adminEmails: new Set() });
+    assert.equal(admin.status, 'ok');
+    const userId = admin.user.id;
+
+    // Pair device in full mode, start online and ack initial policy revision
+    const dev = store.pair(store.invite('mac-33', ['read', 'write', 'exec'], userId, 'client', 'full'), secret());
+    const otherDev = store.pair(store.invite('other-33', ['read', 'write'], userId, 'exec-only', 'smart'), secret());
+    const boot = randomUUID();
+    const r1 = store.sync(dev.id, boot, 'darwin', []);
+    assert.equal(r1.policyRevision, 1);
+    store.sync(dev.id, boot, 'darwin', [], undefined, true, undefined, undefined, r1.policyRevision);
+    assert.equal(store.devices(userId).find(d => d.id === dev.id)?.policySyncStatus, 'synced');
+
+    // Compare directory listing across all 3 modes: full/smart skip approval, ask requires approval
+    const readFull = store.submit(dev.id, 'dc_call', { tool: 'list_directory', arguments: { path: '.' } }, userId);
+    assert.equal(readFull.status, 'queued');
+    store.cancel(readFull.id, userId);
+
+    assert.equal(store.setDeviceRemoteApprovalMode(dev.id, 'smart', userId), true);
+    const readSmart = store.submit(dev.id, 'dc_call', { tool: 'list_directory', arguments: { path: '.' } }, userId);
+    assert.equal(readSmart.status, 'queued');
+    store.cancel(readSmart.id, userId);
+
+    // Smart requires approval for write/delete/exec and cannot execute before approval
+    const writeSmart = store.submit(dev.id, 'dc_call', { tool: 'move_file', arguments: { source: 'a.txt', destination: 'b.txt' } }, userId);
+    assert.equal(writeSmart.status, 'awaiting_approval');
+    assert.equal(writeSmart.approvalSource, 'remote');
+    assert.equal(store.sync(dev.id, boot, 'darwin', []).jobs.length, 0);
+
+    // Mismatched digest is rejected; valid approve queues once & prevents replay
+    assert.throws(() => store.decideRemoteApproval(writeSmart.id, 'approve', userId, { digest: 'wrong-digest' }), /do not match/);
+    const approved = store.decideRemoteApproval(writeSmart.id, 'approve', userId, {
+      digest: writeSmart.approvalDigest,
+      remember: true
+    });
+    assert.equal(approved.status, 'queued');
+    assert.throws(() => store.decideRemoteApproval(writeSmart.id, 'approve', userId), /already been resolved/);
+
+    // Subsequent move_file on smart mode reuses remembered rule
+    const secondWrite = store.submit(dev.id, 'dc_call', { tool: 'move_file', arguments: { source: 'c.txt', destination: 'd.txt' } }, userId);
+    assert.equal(secondWrite.status, 'queued');
+    store.cancel(secondWrite.id, userId);
+
+    // Remembered start_process prefix skips safe invocations while rejecting chained commands
+    const exec1 = store.submit(dev.id, 'dc_call', { tool: 'start_process', arguments: { command: 'npm test' } }, userId);
+    assert.equal(exec1.status, 'awaiting_approval');
+    store.decideRemoteApproval(exec1.id, 'approve', userId, { digest: exec1.approvalDigest, remember: true });
+    const exec2 = store.submit(dev.id, 'dc_call', { tool: 'start_process', arguments: { command: 'npm test -- --concurrency=1' } }, userId);
+    assert.equal(exec2.status, 'queued');
+    store.cancel(exec2.id, userId);
+    const execChained = store.submit(dev.id, 'dc_call', { tool: 'start_process', arguments: { command: 'npm test && id' } }, userId);
+    assert.equal(execChained.status, 'awaiting_approval');
+    const denied = store.decideRemoteApproval(execChained.id, 'deny', userId, { digest: execChained.approvalDigest });
+    assert.equal(denied.status, 'denied');
+    assert.equal(denied.outcome.execution, 'not_executed');
+
+    // Removing remembered rule restores prompting
+    const rules = store.devices(userId).find(d => d.id === dev.id)?.approvalRules ?? [];
+    assert.equal(rules.length, 2);
+    for (const rule of rules) assert.equal(store.deleteDeviceApprovalRule(dev.id, rule.id, userId), true);
+    const writeAfterDelete = store.submit(dev.id, 'dc_call', { tool: 'move_file', arguments: { source: 'e', destination: 'f' } }, userId);
+    assert.equal(writeAfterDelete.status, 'awaiting_approval');
+
+    // Ask mode prompts even for list_directory & verifies expiration handling
+    assert.equal(store.setDeviceRemoteApprovalMode(dev.id, 'ask', userId), true);
+    const readAsk = store.submit(dev.id, 'dc_call', { tool: 'list_directory', arguments: { path: '.' } }, userId);
+    assert.equal(readAsk.status, 'awaiting_approval');
+    store.db.prepare('UPDATE tasks SET approval_expires_at=? WHERE id=?').run(Date.now() - 1000, readAsk.id);
+    assert.throws(() => store.decideRemoteApproval(readAsk.id, 'approve', userId), /expired/);
+    assert.equal(store.task(readAsk.id)?.status, 'denied');
+
+    // Tightening to read-only immediately rejects queued/awaiting writes and leaves other device intact
+    const queuedExec = store.submit(dev.id, 'dc_call', { tool: 'start_process', arguments: { command: 'echo hi' } }, userId);
+    assert.equal(queuedExec.status, 'awaiting_approval');
+    assert.equal(store.setDevicePolicy(dev.id, ['read'], 'client', userId, 'full'), true);
+    assert.equal(store.task(writeAfterDelete.id)?.status, 'denied');
+    assert.equal(store.task(queuedExec.id)?.status, 'denied');
+    assert.throws(() => store.submit(dev.id, 'dc_call', { tool: 'write_file', arguments: { path: 'x', content: 'y' } }, userId), /not paired/);
+    assert.deepEqual(store.devices(userId).find(d => d.id === otherDev.id)?.capabilities, ['read', 'write']);
+
+    // Offline edit shows pending until reconnect sync acknowledges appliedPolicyRevision
+    store.markOffline(dev.id, boot);
+    assert.equal(store.setDevicePolicy(dev.id, ['read', 'write'], 'strict', userId, 'smart'), true);
+    const pendingView = store.devices(userId).find(d => d.id === dev.id);
+    assert.equal(pendingView?.policySyncStatus, 'pending');
+    const boot2 = randomUUID();
+    const reconn = store.sync(dev.id, boot2, 'darwin', []);
+    store.sync(dev.id, boot2, 'darwin', [], undefined, true, undefined, undefined, reconn.policyRevision);
+    assert.equal(store.devices(userId).find(d => d.id === dev.id)?.policySyncStatus, 'synced');
+
+    // Simulate v4 -> v5 upgrade retaining existing strict local approvalMode
+    store.db.exec('PRAGMA user_version = 4;');
+    store.db.close();
+    store = new Store(dbPath);
+    assert.equal(store.db.prepare('PRAGMA user_version').get().user_version, 5);
+    const migratedDev = store.devices(userId).find(d => d.id === dev.id);
+    assert.equal(migratedDev?.approvalMode, 'strict');
+    assert.equal(migratedDev?.remoteApprovalMode, 'smart');
+  } finally {
+    store.db.close();
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('store: pre-assigned paired device ID, pending enrollments, OAuth client count, and per-device onboarding summaries (#36)', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'rcm-onboarding-store-'));
+  const store = new Store(join(tmp, 'state.sqlite'));
+  try {
+    store.setRegistrationMode('open');
+    const alice = store.createGoogleUser({
+      sub: 'sub-onboard-alice',
+      email: 'alice-onboard@example.com',
+      displayName: 'Alice',
+      avatarUrl: null,
+      adminEmails: new Set()
+    }).user;
+    const bob = store.createGoogleUser({
+      sub: 'sub-onboard-bob',
+      email: 'bob-onboard@example.com',
+      displayName: 'Bob',
+      avatarUrl: null,
+      adminEmails: new Set()
+    }).user;
+
+    const fixedId = randomUUID();
+    const devA = store.pair(store.invite('Device A', ['read', 'write', 'exec'], alice.id), secret());
+    const devB = store.createPairedDevice('Device B', secret(), ['read', 'write', 'exec'], alice.id, 'client', 'full', fixedId);
+    assert.equal(devB.id, fixedId);
+
+    const bootA = randomUUID();
+    const bootB = randomUUID();
+    store.sync(devA.id, bootA, 'darwin', []);
+    store.sync(devB.id, bootB, 'linux', []);
+
+    // Succeeded call and disconnect on Device A must not affect Device B's onboarding summary
+    const taskA = store.submit(devA.id, 'dc_call', { tool: 'list_directory', arguments: { path: '.' } }, alice.id);
+    store.sync(devA.id, bootA, 'darwin', []);
+    store.sync(devA.id, bootA, 'darwin', [{ id: taskA.id, seq: 2, status: 'succeeded', boot: bootA, output: 'ok' }]);
+
+    const disconnectB = store.submit(devB.id, 'disconnect', {}, alice.id);
+    store.sync(devB.id, bootB, 'linux', []);
+    store.sync(devB.id, bootB, 'linux', [{ id: disconnectB.id, seq: 2, status: 'succeeded', boot: bootB, output: 'bye' }]);
+
+    let summaries = store.deviceCallSummaries(alice.id);
+    assert.ok(summaries[devA.id]?.firstSucceededAt);
+    assert.equal(summaries[devA.id]?.firstSucceededTool, 'list_directory');
+    assert.equal(summaries[devB.id], undefined);
+
+    // Failed call on Device B records sanitized first-line errorSummary without marking firstSucceededAt
+    const failB = store.submit(devB.id, 'dc_call', { tool: 'read_file', arguments: { path: 'missing.txt' } }, alice.id);
+    store.sync(devB.id, bootB, 'linux', []);
+    store.sync(devB.id, bootB, 'linux', [{ id: failB.id, seq: 2, status: 'failed', boot: bootB, output: 'ENOENT:\u0007 file not found\nstack trace line 2' }]);
+
+    summaries = store.deviceCallSummaries(alice.id);
+    assert.equal(summaries[devB.id]?.firstSucceededAt, null);
+    assert.equal(summaries[devB.id]?.lastCall?.status, 'failed');
+    assert.equal(summaries[devB.id]?.lastCall?.tool, 'read_file');
+    assert.equal(summaries[devB.id]?.lastCall?.errorSummary, 'ENOENT: file not found');
+
+    // Subsequent succeeded read-only call on Device B populates firstSucceededAt while tenant isolation holds
+    const okB = store.submit(devB.id, 'dc_call', { tool: 'read_file', arguments: { path: 'README.md' } }, alice.id);
+    store.sync(devB.id, bootB, 'linux', []);
+    store.sync(devB.id, bootB, 'linux', [{ id: okB.id, seq: 2, status: 'succeeded', boot: bootB, output: '# Readme' }]);
+
+    summaries = store.deviceCallSummaries(alice.id);
+    assert.ok(summaries[devB.id]?.firstSucceededAt);
+    assert.equal(summaries[devB.id]?.firstSucceededTool, 'read_file');
+    assert.equal(summaries[devB.id]?.lastCall?.status, 'succeeded');
+    assert.deepEqual(store.deviceCallSummaries(bob.id), {});
+
+    // OAuth client counting & pending approved enrollment scoping
+    assert.equal(store.countAuthorizedOAuthClients(alice.id), 0);
+    store.putAuth(secret(), 'access', 60_000, { userId: alice.id, clientId: 'c_alice_1', sessionId: 's1' });
+    store.putAuth(secret(), 'refresh', 60_000, { userId: alice.id, clientId: 'c_alice_1', sessionId: 's1' });
+    store.putAuth(secret(), 'access', 60_000, { userId: bob.id, clientId: 'c_bob_1', sessionId: 's2' });
+    assert.equal(store.countAuthorizedOAuthClients(alice.id), 1);
+    assert.equal(store.countAuthorizedOAuthClients(bob.id), 1);
+
+    const pendingId = randomUUID();
+    store.putAuth(secret(), 'device-enrollment', 60_000, {
+      code: 'ABCDE12345',
+      name: 'Pending B',
+      challenge: hash(secret()),
+      lastPoll: 0,
+      status: 'approved',
+      deviceId: pendingId,
+      userId: alice.id
+    });
+    const alicePending = store.listPendingDeviceEnrollments(alice.id);
+    assert.equal(alicePending.length, 1);
+    assert.equal(alicePending[0]?.deviceId, pendingId);
+    assert.equal(alicePending[0]?.deviceName, 'Pending B');
+    assert.equal(store.listPendingDeviceEnrollments(bob.id).length, 0);
+
+    // Storage watermark stats (#17)
+    const storage = store.storageStats();
+    assert.equal(storage.ok, true);
+    assert.equal(storage.journalMode, 'wal');
+    assert.ok(storage.dbBytes > 0);
+    assert.ok(storage.walBytes >= 0);
+    assert.equal(storage.totalBytes, storage.dbBytes + storage.walBytes + storage.shmBytes);
+  } finally {
+    store.db.close();
+    rmSync(tmp, { recursive: true, force: true });
   }
 });

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { realpathSync, existsSync } from 'node:fs';
+import { realpathSync, existsSync, watch } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { readFile, writeFile, unlink, readdir, rename, rm } from 'node:fs/promises';
@@ -15,9 +15,9 @@ import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { loadConfig, type AgentConfig } from './agent-config.js';
 import { readDevicePolicySummary, watchCoreConfig } from './agent-policy.js';
 import { createAgentUi, formatDuration } from './agent-ui.js';
-import { agentClientId, approvalMs, capability, catalog, coreResult, clip, defaultLongPollMs, errorText, evaluateVersionStatus, hash, maxActive, maxLongPollMs, needsLocalApproval, offlineMs, operations, projectVersion, secret, syncReply, terminal, update, uuid, work, type ApprovalMode, type Capability, type DevicePolicy, type Update, type Work, type Catalog } from './protocol.js';
+import { agentClientId, approvalMs, capability, catalog, coreResult, clip, defaultLongPollMs, errorText, evaluateVersionStatus, hash, maxActive, maxBody, maxLongPollMs, maxSyncBatchBytes, needsLocalApproval, offlineMs, operations, projectVersion, secret, syncReply, terminal, update, uuid, work, type ApprovalMode, type Capability, type DevicePolicy, type Update, type Work, type Catalog } from './protocol.js';
 import { programEnv } from './workspace.js';
-import { clientEvents } from './client-events.js';
+import { clientEvents, sanitizeDiagnosticCode } from './client-events.js';
 import { deviceLogin, deviceLogout, deviceReport, deviceStatus, agentLock, keepAwake, identity, identityFile, requireUnpaired, saveIdentity, withIdentityLock, revokeIdentity, type DeviceIdentity } from './client-commands.js';
 
 const token = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
@@ -45,18 +45,29 @@ async function removePendingTerminal(cfg: AgentConfig, id: string) {
     if (err.code !== 'ENOENT') throw err;
   });
 }
-async function savePendingTerminal(cfg: AgentConfig, deviceId: string, boot: string, st: Update) {
+async function savePendingTerminal(
+  cfg: AgentConfig,
+  deviceId: string,
+  boot: string,
+  st: Update
+): Promise<{ ok: true } | { ok: false; code: string }> {
   const target = pendingResultFile(cfg, st.id);
   const tmp = `${target}.${randomUUID()}.tmp`;
   const payload = JSON.stringify({ deviceId, origin: cfg.origin, boot, savedAt: Date.now(), update: st });
   try {
     await writeFile(tmp, payload, { flag: 'wx', mode: 0o600 });
     await rename(tmp, target);
-  } catch {
+    return { ok: true };
+  } catch (err) {
     await unlink(tmp).catch(() => {});
+    return { ok: false, code: sanitizeDiagnosticCode(err, 'WRITE_FAILED') };
   }
 }
-async function loadPendingTerminals(cfg: AgentConfig, deviceId: string): Promise<Map<string, Update>> {
+async function loadPendingTerminals(
+  cfg: AgentConfig,
+  deviceId: string,
+  hooks?: { onLoadFailed?: (taskId: string, code: string) => void }
+): Promise<Map<string, Update>> {
   const loaded: { savedAt: number; file: string; entry: Update }[] = [];
   const files = await readdir(cfg.pendingResults).catch(() => [] as string[]);
   const now = Date.now();
@@ -66,6 +77,7 @@ async function loadPendingTerminals(cfg: AgentConfig, deviceId: string): Promise
       if (file.endsWith('.tmp')) await unlink(path).catch(() => {});
       continue;
     }
+    const fileTaskId = file.slice(0, 36);
     try {
       const parsed = persistedTerminal.parse(JSON.parse(await readFile(path, 'utf8')));
       if (
@@ -78,7 +90,8 @@ async function loadPendingTerminals(cfg: AgentConfig, deviceId: string): Promise
         continue;
       }
       loaded.push({ savedAt: parsed.savedAt, file: path, entry: { ...parsed.update, boot: parsed.boot } });
-    } catch {
+    } catch (err) {
+      hooks?.onLoadFailed?.(fileTaskId, sanitizeDiagnosticCode(err, 'CORRUPT'));
       await unlink(path).catch(() => {});
     }
   }
@@ -167,6 +180,7 @@ type RunOptions = {
   verbose: boolean;
   serviceMode: boolean;
   logToFile: boolean;
+  logTaskPreviews: boolean;
   noSleepActive: boolean;
   sessionSource: 'persisted' | 'paired' | 'temporary';
   allowAutoRepair?: boolean;
@@ -176,7 +190,13 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
   if (process.platform !== 'darwin' && process.platform !== 'win32' && process.platform !== 'linux') throw new Error('Unsupported platform.');
   if (auth.origin !== cfg.origin) throw new Error('The pairing is bound to another Gateway.');
   const logDir = opts.logToFile ? join(cfg.stateDir, 'logs') : undefined;
-  const ui = createAgentUi({ verbose: opts.verbose, debug: opts.debug, serviceMode: opts.serviceMode, logDir });
+  const ui = createAgentUi({
+    verbose: opts.verbose,
+    debug: opts.debug,
+    serviceMode: opts.serviceMode,
+    logDir,
+    logTaskPreviews: opts.logTaskPreviews
+  });
   ui.banner();
   ui.debug(`Verbose mode: ${opts.verbose}, Debug mode: ${opts.debug}`);
   if (opts.noSleepActive) ui.info('☕ No sleep mode enabled (macOS caffeinate)');
@@ -191,6 +211,7 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
   const agentLongPollMs = agentIntEnv('RCM_AGENT_LONG_POLL_MS', defaultLongPollMs, 0, maxLongPollMs);
   const uploadTimeoutMs = agentIntEnv('RCM_AGENT_UPLOAD_TIMEOUT_MS', 30_000, 5_000, 120_000);
   const leaseRenewMs = agentIntEnv('RCM_AGENT_LEASE_RENEW_MS', 30_000, 200, 120_000);
+  const syncMaxBatchBytes = agentIntEnv('RCM_SYNC_MAX_BATCH_BYTES', maxSyncBatchBytes, 1024, maxBody);
   let gatewaySupportsGzip = true;
   const events = clientEvents(cfg.stateDir);
   events.record({ event: 'starting' });
@@ -201,6 +222,7 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
   let retryExecutorAt = 0;
   let executorFailures = 0;
   let completed = 0;
+  let startedRunning = 0;
   let dirtyVersion = 0;
   let wakeSync: AbortController | undefined;
   let inFlightLongPollAbort: AbortController | undefined;
@@ -217,10 +239,21 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
   let unreachableAttempts = 0;
   let autoRepairing = false;
   let notifiedGatewayVersion = '';
-  type Active = { state: Update; abort: AbortController; finished?: Promise<void> };
+  let appliedPolicyRevision = 0;
+  let lastSentPolicyRevision = 0;
+  type Active = { op: Work['op']; args: Work['args']; state: Update; abort: AbortController; deniedByPolicy?: boolean; finished?: Promise<void> };
   const jobs = new Map<string, Active>();
   const syncedSeq = new Map<string, number>();
-  const pendingTerminals = await loadPendingTerminals(cfg, auth.id);
+  const pendingTerminals = await loadPendingTerminals(cfg, auth.id, {
+    onLoadFailed: (taskId, code) => {
+      events.record({ event: 'pending_result_load_failed', taskId, code });
+      ui.pendingResultLoadFailed(taskId, code);
+    }
+  });
+  const recoveredPendingIds = new Set(pendingTerminals.keys());
+  if (pendingTerminals.size > 0) {
+    ui.pendingResultsLoaded(pendingTerminals.size);
+  }
   let dcClient: Client | undefined;
   let dcConnecting: Promise<Client> | undefined;
   let dcCatalog: Catalog | undefined;
@@ -348,7 +381,8 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
       const onAbort = () => rl.close();
       promptAbort.signal.addEventListener('abort', onAbort, { once: true });
       try {
-        ui.approvalPromptHeader(summarizeJob(job));
+        const approvalToolName = job.op === 'dc_call' ? String(job.args.tool ?? 'dc_call') : job.op;
+        ui.approvalPromptHeader(summarizeJob(job), job.id, approvalToolName);
         const answer = (await rl.question('Approve this operation? Type y to approve / n to deny [y/N]: ', { signal: promptAbort.signal })).trim().toLowerCase();
         const decision = answer === 'y' || answer === 'yes' ? 'approve' : 'deny';
         await writeFile(decisionFile, JSON.stringify({ decision, digest: hash(request) }), { flag: 'wx', mode: 0o600 }).catch(err => {
@@ -373,9 +407,13 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
     if (jobs.has(job.id) || pendingTerminals.has(job.id) || jobs.size >= maxActive) return;
     let initialCapability: Capability | undefined;
     try { initialCapability = capability(job.op, job.args); } catch { /* validated in task body */ }
-    const approvalOutput = 'Confirm on the device (press y/n in the Agent terminal or use the Agent CLI). Approval expires after five minutes.';
+    const approvalOutput = process.stdin.isTTY
+      ? 'Confirm on the device (press y/n in the Agent terminal or use the Agent CLI). Approval expires after five minutes.'
+      : 'Local terminal approval is enabled, but this Agent has no interactive terminal. Confirm with `remote-command agent decide`, cancel in /manage, or turn off local confirmation under Device Advanced Settings.';
     const requiresApproval = !cancel && initialCapability !== undefined && needsLocalApproval(approvalMode, initialCapability);
     const active: Active = {
+      op: job.op,
+      args: job.args,
       state: requiresApproval
         ? { id: job.id, status: 'awaiting_approval', seq: 1, output: approvalOutput }
         : { id: job.id, status: 'running', seq: 1 },
@@ -383,6 +421,7 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
     };
     jobs.set(job.id, active);
     if (requiresApproval) dirtyVersion++;
+    else startedRunning++;
     if (cancel) active.abort.abort();
     const startedAt = Date.now();
     const toolName = job.op === 'dc_call' ? String(job.args.tool ?? 'dc_call') : job.op;
@@ -416,9 +455,21 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
           state('awaiting_approval', approvalOutput);
           ui.toolAwaitingApproval(job.id, toolName);
           const cancelPrompt = enqueueForegroundApproval(job, request, pending, decision, signal);
+          let approvalDirty = false;
+          let wakeApproval: (() => void) | undefined;
+          let approvalWatcher: ReturnType<typeof watch> | undefined;
+          try {
+            approvalWatcher = watch(cfg.approvals, () => {
+              approvalDirty = true;
+              wakeApproval?.();
+            });
+          } catch {
+            approvalWatcher = undefined;
+          }
           try {
             for (;;) {
               signal.throwIfAborted();
+              approvalDirty = false;
               if (Date.now() >= req.expires) { state('denied', 'Local approval expired.'); return; }
               if (syncOnline || Date.now() - lastSync < offlineMs) {
                 const data = await readFile(decision, 'utf8').catch(e => {
@@ -432,14 +483,27 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
                   break;
                 }
               }
-              await delay(250, undefined, { signal });
+              if (approvalDirty) continue;
+              const waitAbort = new AbortController();
+              wakeApproval = () => waitAbort.abort();
+              if (!approvalDirty) {
+                const waitMs = Math.min(2000, Math.max(50, req.expires - Date.now()));
+                await delay(waitMs, undefined, { signal: AbortSignal.any([signal, waitAbort.signal]) }).catch(() => {});
+              }
+              wakeApproval = undefined;
             }
           } finally {
+            wakeApproval = undefined;
+            approvalWatcher?.close();
             cancelPrompt();
             await Promise.all([pending, decision].map(f => unlink(f).catch(() => {})));
           }
         }
         signal.throwIfAborted();
+        if (!grantedCapabilities.includes(effective)) {
+          state('denied', 'Permission restricted on this device before execution.');
+          return;
+        }
         state('running');
         if (job.op === 'disconnect') {
           state('succeeded', 'Remote Agent is disconnecting. Restart it locally to accept remote work again.');
@@ -464,6 +528,10 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
           state(result.isError ? 'failed' : 'succeeded', clip(output), result, false);
         }
       } catch (e) {
+        if (active.deniedByPolicy) {
+          state('denied', 'Permission restricted on this device before execution.', undefined, false);
+          return;
+        }
         const cancelled = signal.aborted;
         state(cancelled ? (effective === 'write' && active.state.status === 'running' ? 'interrupted' : 'cancelled') : 'failed',
           cancelled ? 'Cancellation received. If a write had already begun, check the workspace before retrying.' : clip(errorText(e)),
@@ -476,10 +544,17 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
             if (oldest) {
               pendingTerminals.delete(oldest);
               await removePendingTerminal(cfg, oldest);
+              events.record({ event: 'pending_result_evicted', taskId: oldest });
+              ui.warn(`⚠️ Buffered pending result limit reached; evicted oldest unsynced result (${oldest}).`);
             }
           }
           pendingTerminals.set(job.id, { ...active.state, boot });
-          await savePendingTerminal(cfg, auth.id, boot, active.state);
+          const saved = await savePendingTerminal(cfg, auth.id, boot, active.state);
+          if (!saved.ok) {
+            events.record({ event: 'pending_result_save_failed', taskId: job.id, code: saved.code });
+            await events.flush();
+            ui.pendingResultSaveFailed(job.id, saved.code);
+          }
         }
         ui.toolFinished(job.id, toolName, active.state.status, Date.now() - startedAt, active.state.output);
         completed++;
@@ -487,7 +562,7 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
       }
     })();
   }
-  async function poll(): Promise<{ ready: boolean; wokeLocally: boolean }> {
+  async function poll(): Promise<{ ready: boolean; wokeLocally: boolean; hasMoreUpdates: boolean; throttleNextPoll: boolean }> {
     const ready = !disconnectTask && !!dcClient;
     const catalogToSend = dcCatalog;
     const needsCatalog = !catalogSynced && !!catalogToSend;
@@ -497,34 +572,52 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
 
     const updatesToSend: Update[] = [];
     const queuedIds = new Set<string>();
+    let batchBytes = 0;
+    let hasMoreUpdates = false;
+    const tryPushUpdate = (entry: Update): boolean => {
+      if (updatesToSend.length >= 8) {
+        hasMoreUpdates = true;
+        return false;
+      }
+      const entryBytes = Buffer.byteLength(JSON.stringify(entry), 'utf8');
+      if (updatesToSend.length > 0 && batchBytes + entryBytes > syncMaxBatchBytes) {
+        hasMoreUpdates = true;
+        return false;
+      }
+      updatesToSend.push(entry);
+      queuedIds.add(entry.id);
+      batchBytes += entryBytes;
+      return true;
+    };
     for (const active of jobs.values()) {
-      if (updatesToSend.length >= 8) break;
       if (terminal.some(s => s === active.state.status)) {
-        updatesToSend.push(active.state);
-        queuedIds.add(active.state.id);
+        if (!tryPushUpdate(active.state)) break;
       }
     }
-    for (const buffered of pendingTerminals.values()) {
-      if (updatesToSend.length >= 8) break;
-      if (!queuedIds.has(buffered.id)) {
-        updatesToSend.push(buffered);
-        queuedIds.add(buffered.id);
+    if (!hasMoreUpdates) {
+      for (const buffered of pendingTerminals.values()) {
+        if (!queuedIds.has(buffered.id)) {
+          if (!tryPushUpdate(buffered)) break;
+        }
       }
     }
-    for (const active of jobs.values()) {
-      if (updatesToSend.length >= 8) break;
-      if (!queuedIds.has(active.state.id) && active.state.seq > (syncedSeq.get(active.state.id) ?? 0)) {
-        updatesToSend.push(active.state);
-        queuedIds.add(active.state.id);
+    if (!hasMoreUpdates) {
+      for (const active of jobs.values()) {
+        if (!queuedIds.has(active.state.id) && active.state.seq > (syncedSeq.get(active.state.id) ?? 0)) {
+          if (!tryPushUpdate(active.state)) break;
+        }
       }
     }
 
-    const hasUploadPayload = updatesToSend.length > 0 || needsCatalog || needsPolicy;
-    const canLongPoll = agentLongPollMs > 0 && ready && !disconnectTask && !hasUploadPayload && jobs.size === 0 && pendingTerminals.size === 0;
-    const lpAbort = canLongPoll ? new AbortController() : undefined;
+    const sentPolicyRevision = appliedPolicyRevision;
+    const needsPolicyRevisionAck = sentPolicyRevision > lastSentPolicyRevision;
+    const hasUploadPayload = updatesToSend.length > 0 || needsCatalog || needsPolicy || needsPolicyRevisionAck;
+    const canLongPoll = agentLongPollMs > 0 && ready && !disconnectTask && !hasUploadPayload && pendingTerminals.size === 0;
+    const pollWaitMs = jobs.size > 0 ? Math.min(agentLongPollMs, leaseRenewMs) : agentLongPollMs;
+    const lpAbort = canLongPoll && pollWaitMs > 0 ? new AbortController() : undefined;
     if (lpAbort) inFlightLongPollAbort = lpAbort;
     const signal = lpAbort ? AbortSignal.any([shutdown.signal, lpAbort.signal]) : shutdown.signal;
-    const timeoutMs = canLongPoll ? agentLongPollMs + 10_000 : hasUploadPayload ? uploadTimeoutMs : 10_000;
+    const timeoutMs = lpAbort ? pollWaitMs + 10_000 : hasUploadPayload ? uploadTimeoutMs : 10_000;
 
     let response: Response;
     let replyJson: unknown;
@@ -535,9 +628,10 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
         ready,
         updates: updatesToSend,
         agentVersion: projectVersion,
+        ...(sentPolicyRevision > 0 ? { appliedPolicyRevision: sentPolicyRevision } : {}),
         ...(needsCatalog ? { catalog: catalogToSend } : {}),
         ...(needsPolicy ? { policy: policyToSend } : {}),
-        ...(canLongPoll ? { waitMs: agentLongPollMs } : {})
+        ...(lpAbort ? { waitMs: pollWaitMs } : {})
       };
       let usedGzip = false;
       response = await fetchJson(cfg, '/device/sync', syncBody, auth.credential, {
@@ -572,7 +666,7 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
       replyJson = await response.json();
     } catch (err) {
       if (lpAbort?.signal.aborted && !shutdown.signal.aborted) {
-        return { ready, wokeLocally: true };
+        return { ready, wokeLocally: true, hasMoreUpdates: false, throttleNextPoll: false };
       }
       throw err;
     } finally {
@@ -583,6 +677,9 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
     hasSynced = true;
     syncOnline = true;
     lastSync = Date.now();
+    if (sentPolicyRevision > lastSentPolicyRevision) {
+      lastSentPolicyRevision = sentPolicyRevision;
+    }
     if (needsPolicy && policyJsonToSend) {
       lastSentPolicyJson = policyJsonToSend;
     }
@@ -608,12 +705,30 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
         grantedCapabilities = reply.capabilities;
         policyInputsChanged = true;
         if (hasPrintedReady) ui.info(`🛡️ Permissions synced: ${grantedCapabilities.join(', ')}`);
+        for (const active of jobs.values()) {
+          if (active.state.status === 'awaiting_approval') {
+            try {
+              const reqCap = capability(active.op, active.args);
+              if (!grantedCapabilities.includes(reqCap)) {
+                active.deniedByPolicy = true;
+                active.abort.abort();
+              }
+            } catch {
+              // ignored
+            }
+          }
+        }
       }
     }
     if (reply.approvalMode && reply.approvalMode !== approvalMode) {
       approvalMode = reply.approvalMode;
       policyInputsChanged = true;
       if (hasPrintedReady) ui.approvalModeChanged(approvalMode);
+    }
+    if (reply.policyRevision && reply.policyRevision > appliedPolicyRevision) {
+      appliedPolicyRevision = reply.policyRevision;
+      hasMoreUpdates = true;
+      dirtyVersion++;
     }
     if (policyInputsChanged) {
       void refreshPolicy(true);
@@ -624,15 +739,23 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
       if (jobs.has(id) && terminal.some(s => s === jobs.get(id)!.state.status)) jobs.delete(id);
       syncedSeq.delete(id);
       if (pendingTerminals.delete(id)) {
+        if (recoveredPendingIds.delete(id)) {
+          events.record({ event: 'pending_result_recovered', taskId: id });
+        }
         void removePendingTerminal(cfg, id);
       }
     }
+    const hasNewCancel = reply.cancel.some(id => {
+      const job = jobs.get(id);
+      return Boolean(job && !job.abort.signal.aborted);
+    });
     for (const id of reply.cancel) jobs.get(id)?.abort.abort();
     if (!shutdown.signal.aborted && !disconnectTask) {
       for (const job of reply.jobs) start(job, reply.cancel.includes(job.id));
       if (!ready) recoverExecutor();
     }
-    return { ready, wokeLocally: false };
+    const throttleNextPoll = reply.cancel.length > 0 && !hasNewCancel && reply.jobs.length === 0 && !hasUploadPayload;
+    return { ready, wokeLocally: false, hasMoreUpdates, throttleNextPoll };
   }
   await refreshPolicy(false);
   ensurePolicyWatcher();
@@ -641,14 +764,19 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
   try {
     while (!shutdown.signal.aborted) {
       const sentCompletion = completed;
+      const sentStarted = startedRunning;
       const sentDirty = dirtyVersion;
       let synced = false;
       let ready = false;
       let wokeLocally = false;
+      let hasMoreUpdates = false;
+      let throttleNextPoll = false;
       try {
         const outcome = await poll();
         ready = outcome.ready;
         wokeLocally = outcome.wokeLocally;
+        hasMoreUpdates = outcome.hasMoreUpdates;
+        throttleNextPoll = outcome.throttleNextPoll;
         synced = !wokeLocally;
         if (synced) {
           if (ready && !connected) {
@@ -667,6 +795,7 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
                 approvalMode,
                 version: projectVersion,
                 logDir,
+                logTaskPreviews: opts.logTaskPreviews,
                 coreToolsCount: dcCatalog?.tools.length
               });
             } else if (offlineSince > 0) {
@@ -698,12 +827,13 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
         retry = Math.min(7000, retry * 2);
         ui.gatewayUnreachable(errorText(e), retry, unreachableAttempts);
       }
-      if (wokeLocally || (synced && (completed !== sentCompletion || dirtyVersion !== sentDirty || pendingTerminals.size > 0 || (ready && !disconnectTask && jobs.size === 0 && agentLongPollMs > 0)))) {
+      const justStartedRunning = synced && startedRunning !== sentStarted && completed === sentCompletion && dirtyVersion === sentDirty && !hasMoreUpdates && pendingTerminals.size === 0;
+      if (wokeLocally || (synced && !justStartedRunning && (hasMoreUpdates || completed !== sentCompletion || dirtyVersion !== sentDirty || pendingTerminals.size > 0 || (ready && !disconnectTask && agentLongPollMs > 0 && !throttleNextPoll)))) {
         continue;
       }
       wakeSync = synced ? new AbortController() : undefined;
       const signal = wakeSync ? AbortSignal.any([shutdown.signal, wakeSync.signal]) : shutdown.signal;
-      await delay(retry + Math.round(Math.random() * 200), undefined, { signal }).catch(() => {});
+      await delay(justStartedRunning ? 150 : retry + Math.round(Math.random() * 200), undefined, { signal }).catch(() => {});
       wakeSync = undefined;
     }
   } finally {
@@ -731,7 +861,9 @@ connect pairs in a browser when no local identity exists and then starts the Age
   --no-persist-session    Pair for this run without saving credentials.
   --disable-no-sleep      Disable macOS keep-awake.
   -v, --verbose           Show expanded tool arguments and output previews.
-  --log-file              Write plain-text rotating logs under <stateDir>/logs.
+  --log-file              Write operational metadata logs under <stateDir>/logs (no task payloads by default).
+  --log-task-previews     Opt in to saving redacted tool argument/output previews in persistent logs.
+  --no-log-task-previews  Disable saving task previews in persistent logs (overrides agent.json).
   --debug                 Show executor recovery details.`;
 class EnrollmentEnded extends Error {
   readonly revokedOnStartup: boolean;
@@ -776,16 +908,22 @@ export async function runAgentCli(argv: string[]) {
       const verbose = args.includes('--verbose') || args.includes('-v');
       const serviceMode = args.includes('--service');
       const logToFile = cfg.logToFile || args.includes('--log-file');
+      if (args.includes('--log-task-previews') && args.includes('--no-log-task-previews')) {
+        throw new Error('Cannot combine --log-task-previews and --no-log-task-previews.');
+      }
+      const logTaskPreviews = args.includes('--no-log-task-previews')
+        ? false
+        : (args.includes('--log-task-previews') || cfg.logTaskPreviews);
       const allowAutoRepair = cmd === 'connect' && !serviceMode && !temporary && sessionSource === 'persisted';
       try {
-        await run(cfg, auth, { debug, verbose, serviceMode, logToFile, noSleepActive: awake.active, sessionSource, allowAutoRepair });
+        await run(cfg, auth, { debug, verbose, serviceMode, logToFile, logTaskPreviews, noSleepActive: awake.active, sessionSource, allowAutoRepair });
       } catch (error) {
         if (error instanceof EnrollmentEnded && error.revokedOnStartup && allowAutoRepair) {
           await withIdentityLock(cfg, () => unlink(identityFile(cfg)).catch((err: NodeJS.ErrnoException) => {
             if (err.code !== 'ENOENT') throw err;
           }));
           auth = await deviceLogin(cfg, !args.includes('--no-browser'));
-          await run(cfg, auth, { debug, verbose, serviceMode, logToFile, noSleepActive: awake.active, sessionSource: 'paired', allowAutoRepair: false });
+          await run(cfg, auth, { debug, verbose, serviceMode, logToFile, logTaskPreviews, noSleepActive: awake.active, sessionSource: 'paired', allowAutoRepair: false });
         } else if (!serviceMode || !(error instanceof EnrollmentEnded)) {
           throw error;
         } else {

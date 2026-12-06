@@ -1,13 +1,13 @@
 import { execFile as execFileCallback } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { access, chmod, mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, readFile, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { loadConfig } from './agent-config.js';
-import { isServiceInstalled, updateInstalledService } from './agent-service.js';
+import { isServiceInstalled, readInstalledServiceCliPath, updateInstalledService, verifyServiceHealth } from './agent-service.js';
 import { endpoint, evaluateVersionStatus, projectVersion, semverVersion } from './protocol.js';
 
 const execFileAsync = promisify(execFileCallback);
@@ -34,8 +34,11 @@ const upgradeOptions = {
 } as const;
 
 export type UpgradeResult = {
-  status: 'help' | 'checked' | 'up_to_date' | 'source_checkout' | 'upgraded';
+  status: 'help' | 'checked' | 'up_to_date' | 'source_checkout' | 'upgraded' | 'rolled_back';
   currentVersion: string;
+  activeVersion?: string;
+  rolledBackFrom?: string;
+  failureReason?: string;
   gatewayVersion?: string;
   installDir?: string;
   cliPath?: string;
@@ -47,12 +50,16 @@ export type UpgradeDeps = {
   execFile?: (file: string, args: string[], options: { cwd?: string; timeout?: number }) => Promise<{ stdout: string; stderr: string }>;
   homeDir?: string;
   cliPath?: string;
+  nodePath?: string;
   currentVersion?: string;
   platform?: string;
   env?: NodeJS.ProcessEnv;
   log?: (message: string) => void;
   isServiceInstalled?: typeof isServiceInstalled;
   updateInstalledService?: typeof updateInstalledService;
+  readInstalledServiceCliPath?: typeof readInstalledServiceCliPath;
+  verifyServiceHealth?: typeof verifyServiceHealth;
+  verifyCli?: (cliPath: string, expectedVersion: string) => Promise<string>;
 };
 
 async function fileExists(path: string): Promise<boolean> {
@@ -158,6 +165,51 @@ async function updateWindowsLauncherIfPresent(
   }
 }
 
+/** Keep fixed ~/.remote-command/current & bin/remote-command(.cmd) entrypoints aligned with active version. */
+export async function syncFixedLaunchers(
+  baseDir: string,
+  cliPath: string,
+  platform: string,
+  nodePath: string
+): Promise<void> {
+  const installDir = resolve(dirname(cliPath), '..');
+  const binDir = join(baseDir, 'bin');
+  await mkdir(binDir, { recursive: true, mode: 0o700 });
+
+  if (platform === 'win32') {
+    const fixedCmd = join(binDir, 'remote-command.cmd');
+    const content = `@echo off\r\n"${nodePath}" "${cliPath}" %*\r\n`;
+    await writeFile(fixedCmd, content, 'utf8');
+    await updateWindowsLauncherIfPresent(baseDir, cliPath, platform);
+    return;
+  }
+
+  const currentLink = join(baseDir, 'current');
+  const tmpLink = join(baseDir, `.current-${randomBytes(4).toString('hex')}`);
+  await symlink(installDir, tmpLink);
+  try {
+    await rename(tmpLink, currentLink);
+  } catch {
+    await unlink(currentLink).catch(() => {});
+    await rename(tmpLink, currentLink).catch(async () => {
+      await rm(tmpLink, { recursive: true, force: true }).catch(() => {});
+    });
+  }
+
+  const fixedSh = join(binDir, 'remote-command');
+  const shContent = `#!/usr/bin/env bash
+set -euo pipefail
+TARGET_CLI="\${HOME}/.remote-command/current/dist/remote-cli.js"
+if [ ! -f "$TARGET_CLI" ]; then
+  TARGET_CLI="${cliPath}"
+fi
+export PATH="${dirname(nodePath)}:\${PATH}"
+exec "${nodePath}" "$TARGET_CLI" "$@"
+`;
+  await writeFile(fixedSh, shContent, { mode: 0o755 });
+  await chmod(fixedSh, 0o755).catch(() => {});
+}
+
 /** Check for updates from the configured Gateway and atomically upgrade the local Agent client. */
 export async function runUpgrade(args: string[], deps: UpgradeDeps = {}): Promise<UpgradeResult> {
   const { values } = parseArgs({ args, options: upgradeOptions });
@@ -178,8 +230,22 @@ export async function runUpgrade(args: string[], deps: UpgradeDeps = {}): Promis
   const allowLoopback = env.RCM_ALLOW_INSECURE_LOOPBACK === '1';
   const fetchFn = deps.fetch ?? globalThis.fetch;
   const runExec = deps.execFile ?? ((file, cmdArgs, opts) => execFileAsync(file, cmdArgs, { ...opts, maxBuffer: 10 * 1024 * 1024 }));
+  const nodeBin = deps.nodePath ?? process.execPath;
   const checkServiceInstalled = deps.isServiceInstalled ?? isServiceInstalled;
   const migrateService = deps.updateInstalledService ?? updateInstalledService;
+  const readPrevCliPath = deps.readInstalledServiceCliPath ?? readInstalledServiceCliPath;
+  const checkServiceHealth = deps.verifyServiceHealth ?? verifyServiceHealth;
+  const verifyCliVersion = deps.verifyCli ?? (async (cliFile: string, expectedVersion: string) => {
+    const { stdout } = await runExec(nodeBin, [cliFile, '--version'], { timeout: 15_000 });
+    const parsed = stdout.trim();
+    if (!parsed) {
+      throw new Error(`Upgraded CLI at ${cliFile} returned empty version output.`);
+    }
+    if (expectedVersion && parsed !== expectedVersion) {
+      throw new Error(`Upgraded CLI version mismatch (expected ${expectedVersion}, got ${parsed}).`);
+    }
+    return parsed;
+  });
 
   const { origin, allowLoopback: effectiveAllowLoopback } = await resolveGatewayOrigin(values.gateway, configFile, allowLoopback, env);
   const { version: targetVersion, tgzUrl } = await fetchVersionMetadata(fetchFn, origin);
@@ -206,6 +272,11 @@ export async function runUpgrade(args: string[], deps: UpgradeDeps = {}): Promis
     return { status: 'source_checkout', currentVersion, gatewayVersion: targetVersion };
   }
 
+  const hasConfig = await fileExists(configFile);
+  const serviceInstalled = hasConfig && await checkServiceInstalled(configFile, { platform, homeDir: home, env });
+  const installedCliPath = serviceInstalled ? await readPrevCliPath(configFile, { platform, homeDir: home, env }) : null;
+  const previousCliPath = installedCliPath ?? currentCliPath;
+
   log(`⬇️ Downloading Remote.Command Agent v${targetVersion} from ${origin}...`);
   const tgzBuffer = await downloadTgzSafely(fetchFn, tgzUrl, effectiveAllowLoopback);
 
@@ -222,8 +293,13 @@ export async function runUpgrade(args: string[], deps: UpgradeDeps = {}): Promis
     await mkdir(extractDir, { recursive: true, mode: 0o755 });
     await writeFile(tgzPath, tgzBuffer, { mode: 0o600 });
 
-    const tarBin = platform === 'win32' ? 'tar.exe' : 'tar';
-    await runExec(tarBin, ['-xzf', tgzPath, '-C', extractDir, '--strip-components=1'], { timeout: 60_000 });
+    const sysTar = platform === 'win32'
+      ? join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe')
+      : '';
+    const tarBin = platform === 'win32'
+      ? (await fileExists(sysTar) ? sysTar : 'tar.exe')
+      : 'tar';
+    await runExec(tarBin, ['-xzf', 'agent.tgz', '-C', 'client', '--strip-components=1'], { cwd: stageRoot, timeout: 60_000 });
 
     const pkgJsonRaw = await readFile(join(extractDir, 'package.json'), 'utf8');
     const pkgJson = JSON.parse(pkgJsonRaw) as { name?: unknown; version?: unknown };
@@ -243,6 +319,10 @@ export async function runUpgrade(args: string[], deps: UpgradeDeps = {}): Promis
       await chmod(stagedCli, 0o755).catch(() => {});
     }
 
+    log(`🩺 Verifying staged Agent v${targetVersion} startup...`);
+    await verifyCliVersion(stagedCli, targetVersion);
+    await writeFile(join(extractDir, '.install-complete'), `${targetVersion}\n`, { mode: 0o644 });
+
     if (await fileExists(targetDir)) {
       await rename(targetDir, backupDir);
       movedExistingToBackup = true;
@@ -256,29 +336,70 @@ export async function runUpgrade(args: string[], deps: UpgradeDeps = {}): Promis
       }
       throw err;
     }
-    if (movedExistingToBackup) {
-      await rm(backupDir, { recursive: true, force: true }).catch(() => {});
-    }
   } finally {
     await rm(stageRoot, { recursive: true, force: true }).catch(() => {});
   }
 
-  await updateWindowsLauncherIfPresent(baseDir, targetCli, platform);
+  await syncFixedLaunchers(baseDir, targetCli, platform, nodeBin);
 
   let serviceUpdated = false;
-  if (await fileExists(configFile) && await checkServiceInstalled(configFile, { platform, homeDir: home, env })) {
-    log(`🔄 Updating registered background service to v${targetVersion}...`);
-    await migrateService(configFile, targetCli, { platform, homeDir: home, env });
-    serviceUpdated = true;
-    log(`✅ Upgraded to v${targetVersion} and restarted background service.`);
+  if (serviceInstalled) {
+    try {
+      log(`🔄 Updating registered background service to v${targetVersion}...`);
+      await migrateService(configFile, targetCli, { platform, homeDir: home, env });
+      const health = await checkServiceHealth(configFile, { platform, homeDir: home, env });
+      if (!health.healthy) {
+        throw new Error(`Upgraded background service failed health check (${health.detail}).`);
+      }
+      serviceUpdated = true;
+      log(`✅ Upgraded to v${targetVersion} and verified background service is running.`);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      log(`⚠️ Upgrade to v${targetVersion} failed after activation (${reason}). Rolling back to v${currentVersion}...`);
+
+      if (movedExistingToBackup && await fileExists(backupDir)) {
+        await rm(targetDir, { recursive: true, force: true }).catch(() => {});
+        await rename(backupDir, targetDir).catch(() => {});
+        movedExistingToBackup = false;
+      } else if (resolve(previousCliPath) !== resolve(targetCli)) {
+        await rm(targetDir, { recursive: true, force: true }).catch(() => {});
+      }
+
+      await syncFixedLaunchers(baseDir, previousCliPath, platform, nodeBin).catch(() => {});
+      await migrateService(configFile, previousCliPath, { platform, homeDir: home, env });
+
+      let restoredVersion = currentVersion;
+      try {
+        restoredVersion = await verifyCliVersion(previousCliPath, currentVersion);
+      } catch {
+        // Keep reported previousVersion when CLI probe is stubbed or unavailable
+      }
+      const fixedEntry = join(baseDir, 'bin', platform === 'win32' ? 'remote-command.cmd' : 'remote-command');
+      log(`↩️ Rolled back background service to v${restoredVersion}. Verify anytime with: ${fixedEntry} status`);
+      return {
+        status: 'rolled_back',
+        currentVersion: restoredVersion,
+        activeVersion: restoredVersion,
+        rolledBackFrom: targetVersion,
+        failureReason: reason,
+        gatewayVersion: targetVersion,
+        cliPath: previousCliPath,
+        serviceUpdated: false
+      };
+    }
   } else {
     log(`✅ Upgraded Agent to v${targetVersion} (${targetDir}).`);
-    log(`   Run with: "${process.execPath}" "${targetCli}" remote${explicitConfig ? ` --config "${configFile}"` : ''}`);
+    log(`   Active CLI: ${join(baseDir, 'bin', platform === 'win32' ? 'remote-command.cmd' : 'remote-command')} status`);
+  }
+
+  if (movedExistingToBackup) {
+    await rm(backupDir, { recursive: true, force: true }).catch(() => {});
   }
 
   return {
     status: 'upgraded',
-    currentVersion,
+    currentVersion: targetVersion,
+    activeVersion: targetVersion,
     gatewayVersion: targetVersion,
     installDir: targetDir,
     cliPath: targetCli,

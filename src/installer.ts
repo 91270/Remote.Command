@@ -1,6 +1,8 @@
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { json } from './http.js';
 import { projectVersion } from './protocol.js';
+import type { RateLimiter } from './rate-limit.js';
 
 const releaseRepo = '91270/Remote.Command';
 
@@ -42,12 +44,22 @@ ORIGIN="${origin}"
 VERSION="${version}"
 BASE_DIR="\${HOME}/.remote-command"
 CLIENT_DIR="\${BASE_DIR}/client-\${VERSION}"
+BIN_DIR="\${BASE_DIR}/bin"
+LAUNCHER_PATH="\${BIN_DIR}/remote-command"
 NODE_DIR="\${BASE_DIR}/node"
 NODE_VERSION="v24.11.1"
+STAGE_ROOT=""
+
+cleanup_stage() {
+  if [ -n "$STAGE_ROOT" ] && [ -e "$STAGE_ROOT" ]; then
+    rm -rf "$STAGE_ROOT"
+  fi
+}
+trap cleanup_stage EXIT
 
 check_node() {
   local bin="$1"
-  command -v "$bin" >/dev/null 2>&1 || return 1
+  [ -x "$bin" ] || command -v "$bin" >/dev/null 2>&1 || return 1
   local major
   major="$("$bin" -p "process.versions.node.split('.')[0]" 2>/dev/null || echo 0)"
   [ "$major" -ge 24 ] && [ "$major" -lt 27 ]
@@ -74,25 +86,69 @@ else
   pkg="node-\${NODE_VERSION}-\${node_os}-\${node_arch}.tar.gz"
   url="https://nodejs.org/dist/\${NODE_VERSION}/\${pkg}"
   echo "Downloading portable Node.js \${NODE_VERSION}..."
-  mkdir -p "\${NODE_DIR}"
-  tmp_tar="$(mktemp)"
-  curl -fsSL "$url" -o "$tmp_tar"
-  tar -xzf "$tmp_tar" -C "\${NODE_DIR}" --strip-components=1
-  rm -f "$tmp_tar"
+  mkdir -p "\${BASE_DIR}"
+  NODE_STAGE="\${BASE_DIR}/.node-staging-$$"
+  STAGE_ROOT="$NODE_STAGE"
+  rm -rf "$NODE_STAGE"
+  mkdir -p "$NODE_STAGE"
+  curl -fsSL "$url" -o "$NODE_STAGE/node.tar.gz"
+  tar -xzf "$NODE_STAGE/node.tar.gz" -C "$NODE_STAGE" --strip-components=1
+  rm -f "$NODE_STAGE/node.tar.gz"
+  if ! check_node "$NODE_STAGE/bin/node"; then
+    echo "Downloaded portable Node.js failed verification." >&2
+    exit 1
+  fi
+  rm -rf "\${NODE_DIR}"
+  mv "$NODE_STAGE" "\${NODE_DIR}"
+  STAGE_ROOT=""
   NODE_BIN="\${NODE_DIR}/bin/node"
 fi
 
 export PATH="$(dirname "$NODE_BIN"):\${PATH}"
 
-if [ ! -f "\${CLIENT_DIR}/dist/remote-cli.js" ]; then
+is_client_ready() {
+  [ -f "\${CLIENT_DIR}/.install-complete" ] &&
+    [ -f "\${CLIENT_DIR}/dist/remote-cli.js" ] &&
+    [ -d "\${CLIENT_DIR}/node_modules" ] &&
+    "$NODE_BIN" "\${CLIENT_DIR}/dist/remote-cli.js" --version >/dev/null 2>&1
+}
+
+if ! is_client_ready; then
   echo "Installing Remote.Command Agent v\${VERSION}..."
-  mkdir -p "\${CLIENT_DIR}"
-  tmp_tgz="$(mktemp)"
+  mkdir -p "\${BASE_DIR}"
+  CLIENT_STAGE="\${BASE_DIR}/.staging-\${VERSION}-$$"
+  STAGE_ROOT="$CLIENT_STAGE"
+  rm -rf "$CLIENT_STAGE"
+  mkdir -p "$CLIENT_STAGE"
+  tmp_tgz="$CLIENT_STAGE.tgz"
   curl -fsSL "\${ORIGIN}/install/agent.tgz" -o "$tmp_tgz"
-  tar -xzf "$tmp_tgz" -C "\${CLIENT_DIR}" --strip-components=1
+  tar -xzf "$tmp_tgz" -C "$CLIENT_STAGE" --strip-components=1
   rm -f "$tmp_tgz"
-  (cd "\${CLIENT_DIR}" && npm ci --omit=dev --ignore-scripts)
+  (cd "$CLIENT_STAGE" && npm ci --omit=dev --ignore-scripts)
+  if ! "$NODE_BIN" "$CLIENT_STAGE/dist/remote-cli.js" --version >/dev/null 2>&1; then
+    echo "Installed Agent v\${VERSION} failed startup check." >&2
+    exit 1
+  fi
+  printf '%s\n' "\${VERSION}" > "$CLIENT_STAGE/.install-complete"
+  rm -rf "\${CLIENT_DIR}"
+  mv "$CLIENT_STAGE" "\${CLIENT_DIR}"
+  STAGE_ROOT=""
 fi
+
+mkdir -p "\${BIN_DIR}"
+ln -sfn "\${CLIENT_DIR}" "\${BASE_DIR}/current"
+cat > "\${LAUNCHER_PATH}" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+TARGET_CLI="\\\${HOME}/.remote-command/current/dist/remote-cli.js"
+if [ ! -f "\\$TARGET_CLI" ]; then
+  TARGET_CLI="\${CLIENT_DIR}/dist/remote-cli.js"
+fi
+export PATH="$(dirname "\$NODE_BIN"):\\\${PATH}"
+exec "\$NODE_BIN" "\\$TARGET_CLI" "\\$@"
+EOF
+chmod 755 "\${LAUNCHER_PATH}"
+echo "Fixed launcher ready: \${LAUNCHER_PATH} (check status with: \${LAUNCHER_PATH} status)"
 
 INSTALL_SERVICE="${defaultInstallService}"
 if [ "\${RCM_INSTALL_SERVICE:-0}" = "1" ]; then
@@ -107,9 +163,9 @@ for arg in "$@"; do
 done
 
 if [ "$INSTALL_SERVICE" = "1" ] && [ "$HAS_INSTALL_SERVICE_FLAG" != "1" ]; then
-  exec "$NODE_BIN" "\${CLIENT_DIR}/dist/remote-cli.js" remote --gateway "\${ORIGIN}" --yes --install-service "$@"
+  exec "\${LAUNCHER_PATH}" remote --gateway "\${ORIGIN}" --yes --install-service "$@"
 fi
-exec "$NODE_BIN" "\${CLIENT_DIR}/dist/remote-cli.js" remote --gateway "\${ORIGIN}" --yes "$@"
+exec "\${LAUNCHER_PATH}" remote --gateway "\${ORIGIN}" --yes "$@"
 `;
 }
 
@@ -123,6 +179,8 @@ $Origin = '${origin}'
 $Version = '${version}'
 $BaseDir = Join-Path $env:USERPROFILE '.remote-command'
 $ClientDir = Join-Path $BaseDir ("client-" + $Version)
+$BinDir = Join-Path $BaseDir 'bin'
+$LauncherCmd = Join-Path $BinDir 'remote-command.cmd'
 $NodeDir = Join-Path $BaseDir 'node'
 $NodeVersion = 'v24.11.1'
 
@@ -158,12 +216,34 @@ function Ensure-DesktopShortcut($NodeBin, $CliPath, $Origin, $BaseDir) {
   }
 }
 
+function Ensure-FixedLauncher($NodeBin, $CliPath, $BinDir, $LauncherCmd) {
+  New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
+  $lines = @(
+    '@echo off',
+    ('"' + $NodeBin + '" "' + $CliPath + '" %*')
+  )
+  [System.IO.File]::WriteAllText($LauncherCmd, ($lines -join "\`r\`n") + "\`r\`n", [System.Text.Encoding]::ASCII)
+}
+
 function Test-NodeVersion($Bin) {
   if (-not (Get-Command $Bin -ErrorAction SilentlyContinue)) { return $false }
   try {
     $major = [int](& $Bin -p "process.versions.node.split('.')[0]")
     return ($major -ge 24 -and $major -lt 27)
   } catch { return $false }
+}
+
+function Test-ClientReady($NodeExe, $TargetDir) {
+  $marker = Join-Path $TargetDir '.install-complete'
+  $cli = Join-Path $TargetDir 'dist\\remote-cli.js'
+  $mods = Join-Path $TargetDir 'node_modules'
+  if (-not ((Test-Path $marker) -and (Test-Path $cli) -and (Test-Path $mods))) { return $false }
+  try {
+    & $NodeExe $cli --version | Out-Null
+    return ($LASTEXITCODE -eq 0)
+  } catch {
+    return $false
+  }
 }
 
 $NodeBin = $null
@@ -178,37 +258,61 @@ if (Test-NodeVersion 'node') {
   $url = "https://nodejs.org/dist/$NodeVersion/$pkg.zip"
   Write-Host "Downloading portable Node.js $NodeVersion..."
   New-Item -ItemType Directory -Force -Path $BaseDir | Out-Null
-  $zipPath = Join-Path $env:TEMP "$pkg.zip"
-  $extractPath = Join-Path $env:TEMP "$pkg-extract"
+  $zipPath = Join-Path $env:TEMP "$pkg-$PID.zip"
+  $extractPath = Join-Path $env:TEMP "$pkg-extract-$PID"
   if (Test-Path $extractPath) { Remove-Item -Recurse -Force $extractPath }
-  Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zipPath
-  Expand-Archive -Path $zipPath -DestinationPath $extractPath -Force
-  if (Test-Path $NodeDir) { Remove-Item -Recurse -Force $NodeDir }
-  Move-Item -Path (Join-Path $extractPath $pkg) -Destination $NodeDir
-  Remove-Item -Force $zipPath
-  Remove-Item -Recurse -Force $extractPath
+  try {
+    Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zipPath
+    Expand-Archive -Path $zipPath -DestinationPath $extractPath -Force
+    $candidateNode = Join-Path (Join-Path $extractPath $pkg) 'node.exe'
+    if (-not (Test-NodeVersion $candidateNode)) { throw "Downloaded Node.js failed verification." }
+    if (Test-Path $NodeDir) { Remove-Item -Recurse -Force $NodeDir }
+    Move-Item -Path (Join-Path $extractPath $pkg) -Destination $NodeDir
+  } finally {
+    if (Test-Path $zipPath) { Remove-Item -Force $zipPath -ErrorAction SilentlyContinue }
+    if (Test-Path $extractPath) { Remove-Item -Recurse -Force $extractPath -ErrorAction SilentlyContinue }
+  }
   $NodeBin = $BundledNode
 }
 
 $env:PATH = (Split-Path $NodeBin -Parent) + ";" + $env:PATH
 $CliPath = Join-Path $ClientDir 'dist\\remote-cli.js'
 
-if (-not (Test-Path $CliPath)) {
+if (-not (Test-ClientReady $NodeBin $ClientDir)) {
   Write-Host "Installing Remote.Command Agent v$Version..."
-  New-Item -ItemType Directory -Force -Path $ClientDir | Out-Null
-  $tgzPath = Join-Path $env:TEMP "remote-command-$Version.tgz"
-  Invoke-WebRequest -UseBasicParsing -Uri "$Origin/install/agent.tgz" -OutFile $tgzPath
-  tar.exe -xzf $tgzPath -C $ClientDir --strip-components=1
-  if ($LASTEXITCODE -ne 0) { throw "Failed to extract Agent package." }
-  Remove-Item -Force $tgzPath
-  Push-Location $ClientDir
+  New-Item -ItemType Directory -Force -Path $BaseDir | Out-Null
+  $stageDir = Join-Path $BaseDir (".staging-$Version-" + $PID)
+  $tgzPath = Join-Path $BaseDir (".agent-$Version-" + $PID + ".tgz")
+  if (Test-Path $stageDir) { Remove-Item -Recurse -Force $stageDir }
+  New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
   try {
-    & npm ci --omit=dev --ignore-scripts
-    if ($LASTEXITCODE -ne 0) { throw "npm ci failed." }
+    Invoke-WebRequest -UseBasicParsing -Uri "$Origin/install/agent.tgz" -OutFile $tgzPath
+    $TarBin = Join-Path $env:SystemRoot 'System32\\tar.exe'
+    if (-not (Test-Path $TarBin)) { $TarBin = 'tar.exe' }
+    & $TarBin -xzf $tgzPath -C $stageDir --strip-components=1
+    if ($LASTEXITCODE -ne 0) { throw "Failed to extract Agent package." }
+    Push-Location $stageDir
+    try {
+      & npm ci --omit=dev --ignore-scripts
+      if ($LASTEXITCODE -ne 0) { throw "npm ci failed." }
+    } finally {
+      Pop-Location
+    }
+    $stageCli = Join-Path $stageDir 'dist\\remote-cli.js'
+    if (-not (Test-Path $stageCli)) { throw "Extracted package missing dist/remote-cli.js." }
+    & $NodeBin $stageCli --version | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Installed Agent failed startup check." }
+    [System.IO.File]::WriteAllText((Join-Path $stageDir '.install-complete'), $Version, [System.Text.Encoding]::UTF8)
+    if (Test-Path $ClientDir) { Remove-Item -Recurse -Force $ClientDir }
+    Move-Item -Path $stageDir -Destination $ClientDir
   } finally {
-    Pop-Location
+    if (Test-Path $tgzPath) { Remove-Item -Force $tgzPath -ErrorAction SilentlyContinue }
+    if (Test-Path $stageDir) { Remove-Item -Recurse -Force $stageDir -ErrorAction SilentlyContinue }
   }
 }
+
+Ensure-FixedLauncher $NodeBin $CliPath $BinDir $LauncherCmd
+Write-Host "Fixed launcher ready: $LauncherCmd (check status with: \`"$LauncherCmd\`" status)"
 
 $CreateShortcut = ${defaultCreateShortcut}
 if ($env:RCM_DESKTOP_SHORTCUT -eq '1') { $CreateShortcut = $true }
@@ -217,9 +321,9 @@ if ($CreateShortcut) { Ensure-DesktopShortcut $NodeBin $CliPath $Origin $BaseDir
 $InstallService = ${defaultInstallService}
 if ($env:RCM_INSTALL_SERVICE -eq '1') { $InstallService = $true }
 if ($InstallService -and ($args -notcontains '--install-service')) {
-  & $NodeBin $CliPath remote --gateway $Origin --yes --install-service @args
+  & $LauncherCmd remote --gateway $Origin --yes --install-service @args
 } else {
-  & $NodeBin $CliPath remote --gateway $Origin --yes @args
+  & $LauncherCmd remote --gateway $Origin --yes @args
 }
 `;
 }
@@ -256,11 +360,28 @@ function renderWindowsCmdLauncher(origin: string, installService = false, create
   return lines.join('\r\n');
 }
 
+function assertSafeTgzUrl(rawUrl: string): string {
+  if (/[\u0000-\u001f\u007f]/.test(rawUrl)) {
+    throw new Error('INSTALL_TGZ_URL cannot contain control characters.');
+  }
+  const url = new URL(rawUrl);
+  if (url.username || url.password || (url.protocol !== 'https:' && url.protocol !== 'http:')) {
+    throw new Error('INSTALL_TGZ_URL must be an HTTP(S) URL without embedded credentials.');
+  }
+  return url.toString();
+}
+
 export class Installer {
   private readonly safeOrigin: string;
+  private readonly tgzUrl?: string;
+  private readonly rateLimiter?: RateLimiter;
+  private readonly bundledPath?: string;
 
-  constructor(origin: string) {
+  constructor(origin: string, options: { tgzUrl?: string; rateLimiter?: RateLimiter; bundledPath?: string } = {}) {
     this.safeOrigin = assertSafeOrigin(origin);
+    this.tgzUrl = options.tgzUrl ? assertSafeTgzUrl(options.tgzUrl) : undefined;
+    this.rateLimiter = options.rateLimiter;
+    this.bundledPath = options.bundledPath;
   }
 
   async route(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
@@ -296,10 +417,11 @@ export class Installer {
       return true;
     }
     if (url.pathname === '/install/version') {
+      const bundled = this.bundledPath && existsSync(this.bundledPath) ? this.bundledPath : findBundledAgentTgz();
       const body = JSON.stringify({
         version: projectVersion,
         tgzUrl: `${this.safeOrigin}/install/agent.tgz`,
-        bundled: Boolean(findBundledAgentTgz())
+        bundled: Boolean(!this.tgzUrl && bundled)
       });
       res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
@@ -309,8 +431,24 @@ export class Installer {
       return true;
     }
     if (url.pathname === '/install/agent.tgz') {
-      const bundled = findBundledAgentTgz();
+      if (this.tgzUrl) {
+        res.writeHead(302, {
+          Location: this.tgzUrl,
+          'X-Remote-Command-Version': projectVersion,
+          'Cache-Control': 'no-store'
+        }).end();
+        return true;
+      }
+      const bundled = this.bundledPath && existsSync(this.bundledPath) ? this.bundledPath : findBundledAgentTgz();
       if (bundled) {
+        if (this.rateLimiter) {
+          const ip = this.rateLimiter.clientIp(req);
+          const st = this.rateLimiter.consume('install_tgz', ip);
+          if (!st.allowed) {
+            json(res, 429, { error: `Too many installer downloads. Try again in ${st.retryAfterSec} seconds.` }, { 'Retry-After': String(st.retryAfterSec) });
+            return true;
+          }
+        }
         const size = statSync(bundled).size;
         res.writeHead(200, {
           'Content-Type': 'application/gzip',

@@ -34,6 +34,13 @@ test('SyncHub wakes device waiters on events, supersedes older waiters, and hand
   // Timeout works cleanly for short waitMs
   assert.equal(await hub.waitForDevice('dev-timeout', 'boot-t', true, 25), 'timeout');
 
+  // wakeDevice(id, 'offline') wakes waiter with 'offline' and clears active waiter state
+  const offlineWaiter = hub.waitForDevice('dev-offline', 'boot-o', true, 5000);
+  assert.equal(hub.hasActiveWaiter('dev-offline', 'boot-o'), true);
+  assert.equal(hub.wakeDevice('dev-offline', 'offline'), true);
+  assert.equal(await offlineWaiter, 'offline');
+  assert.equal(hub.hasActiveWaiter('dev-offline', 'boot-o'), false);
+
   // shutdown wakes remaining waiters immediately
   assert.equal(hub.wakeAll('shutdown'), 1);
   assert.equal(await newWaiter, 'shutdown');
@@ -78,4 +85,35 @@ test('SyncHub waitForTaskEvent notifies immediately and rejects cleanly on Abort
     () => hub.waitForTaskEvent('task-3', () => ({ id: 'task-3', status: 'queued' }), t => t.status === 'succeeded', 5000, ac.signal),
     { name: 'AbortError' }
   );
+
+  // wakeAll('shutdown') wakes waiting taskListeners as well as device waiters
+  let draining = false;
+  const shutdownStarted = performance.now();
+  const waitDevice = hub.waitForDevice('dev-shutdown', 'boot-s', true, 5000);
+  const waitTask = hub.waitForTaskEvent(
+    'task-shutdown',
+    () => ({ id: 'task-shutdown', status: 'running' }),
+    t => draining || t.status === 'succeeded',
+    5000
+  );
+  await delay(20);
+  draining = true;
+  assert.equal(hub.wakeAll('shutdown'), 1);
+  assert.equal(await waitDevice, 'shutdown');
+  const taskOnShutdown = await waitTask;
+  assert.equal(taskOnShutdown.status, 'running');
+  assert.ok(performance.now() - shutdownStarted < 500);
+  assert.deepEqual(hub.stats(), { activeLongPolls: 0, activeTaskWaiters: 0 });
+
+  // stats() tracks live activeLongPolls and activeTaskWaiters concurrently (#17)
+  const wA = hub.waitForDevice('dev-stats-1', 'boot-1', true, 5000);
+  const wB = hub.waitForDevice('dev-stats-2', 'boot-2', true, 5000);
+  let readyFlag = false;
+  const tWait = hub.waitForTaskEvent('task-stats-1', () => ({ ready: readyFlag }), v => v.ready, 5000);
+  assert.deepEqual(hub.stats(), { activeLongPolls: 2, activeTaskWaiters: 1 });
+  readyFlag = true;
+  hub.notifyTask('task-stats-1');
+  hub.wakeAll('shutdown');
+  await Promise.all([wA, wB, tWait]);
+  assert.deepEqual(hub.stats(), { activeLongPolls: 0, activeTaskWaiters: 0 });
 });

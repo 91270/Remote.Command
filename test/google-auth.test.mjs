@@ -290,3 +290,82 @@ test('ADMIN_GOOGLE_EMAILS restricts first admin claim on fresh deployment', asyn
     await rm(temp, { recursive: true, force: true });
   }
 });
+
+test('GoogleAuth surfaces actionable diagnostics for missing cookie, redirect_uri_mismatch, and invalid_client', async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'rcm-google-errors-'));
+  const store = new Store(join(temp, 'gateway.sqlite'));
+  let tokenBehavior = { status: 401, body: { error: 'invalid_client' } };
+
+  const oidcServer = createServer((req, res) => {
+    const url = new URL(req.url, oidcOrigin);
+    if (url.pathname === '/.well-known/openid-configuration') {
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+        issuer: oidcOrigin,
+        authorization_endpoint: oidcOrigin + '/authorize',
+        token_endpoint: oidcOrigin + '/token',
+        jwks_uri: oidcOrigin + '/jwks'
+      }));
+      return;
+    }
+    if (url.pathname === '/token' && req.method === 'POST') {
+      res.writeHead(tokenBehavior.status, { 'Content-Type': 'application/json' }).end(JSON.stringify(tokenBehavior.body));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  oidcServer.listen(0, '127.0.0.1');
+  await once(oidcServer, 'listening');
+  const oidcOrigin = 'http://127.0.0.1:' + oidcServer.address().port;
+
+  let googleAuth;
+  const appServer = createServer(async (req, res) => {
+    const url = new URL(req.url, appOrigin);
+    if (await googleAuth.route(req, res, url)) return;
+    res.writeHead(404).end();
+  });
+  appServer.listen(0, '127.0.0.1');
+  await once(appServer, 'listening');
+  const appOrigin = 'http://127.0.0.1:' + appServer.address().port;
+
+  googleAuth = new GoogleAuth(store, {
+    origin: appOrigin,
+    clientId: 'cid-diag',
+    clientSecret: 'super-secret-do-not-leak',
+    discoveryUrl: oidcOrigin + '/.well-known/openid-configuration'
+  });
+
+  try {
+    // 1. Missing OIDC cookie mentions PUBLIC_ORIGIN / HTTPS
+    const noCookie = await fetch(appOrigin + '/auth/google/callback?code=abc&state=st');
+    assert.equal(noCookie.status, 400);
+    const noCookieHtml = await noCookie.text();
+    assert.match(noCookieHtml, /Cookie/);
+    assert.match(noCookieHtml, /PUBLIC_ORIGIN/);
+
+    // 2. redirect_uri_mismatch mentions exact callback URL
+    const mismatch = await fetch(appOrigin + '/auth/google/callback?error=redirect_uri_mismatch');
+    assert.equal(mismatch.status, 400);
+    const mismatchHtml = await mismatch.text();
+    assert.match(mismatchHtml, /redirect_uri_mismatch/);
+    assert.match(mismatchHtml, new RegExp(appOrigin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '/auth/google/callback'));
+
+    // 3. Token exchange invalid_client points to GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET without leaking secret
+    const startRes = await fetch(appOrigin + '/auth/google/start', { redirect: 'manual' });
+    const state = new URL(startRes.headers.get('location')).searchParams.get('state');
+    const oidcCookie = extractCookies(startRes).get('rcm_oidc');
+    tokenBehavior = { status: 401, body: { error: 'invalid_client' } };
+    const badClientRes = await fetch(appOrigin + `/auth/google/callback?code=abc&state=${encodeURIComponent(state)}`, {
+      headers: { Cookie: `rcm_oidc=${oidcCookie}` }
+    });
+    assert.equal(badClientRes.status, 502);
+    const badClientHtml = await badClientRes.text();
+    assert.match(badClientHtml, /GOOGLE_CLIENT_ID/);
+    assert.match(badClientHtml, /GOOGLE_CLIENT_SECRET/);
+    assert.doesNotMatch(badClientHtml, /super-secret-do-not-leak/);
+  } finally {
+    await new Promise(r => appServer.close(r));
+    await new Promise(r => oidcServer.close(r));
+    store.db.close();
+    await rm(temp, { recursive: true, force: true });
+  }
+});

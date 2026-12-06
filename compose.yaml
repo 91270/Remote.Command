@@ -2,33 +2,47 @@ name: remote-command
 
 services:
   gateway:
-    image: ghcr.io/91270/remote.command:0.6.0
+    image: ghcr.io/91270/remote.command:0.7.0
     init: true
     restart: unless-stopped
     stop_grace_period: 25s
     environment:
-      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-https://remote.mcp.592.la}
-      # 必填：Google OAuth 凭据（回调地址配置为 ${PUBLIC_ORIGIN}/auth/google/callback）
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-}
+      # 必填 / Required: Google OAuth 凭据（回调地址配置为 ${PUBLIC_ORIGIN}/auth/google/callback）
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
-      # 可选：限定首个管理员 Google 邮箱（留空则首个通过 Google 登录的用户自动成为管理员）
-      # ADMIN_GOOGLE_EMAILS: you@gmail.com
-      # 部署在宿主机 Nginx 等反向代理后时建议开启，用于限流识别真实客户端 IP
+      # 强烈建议 / Recommended: 限定首个管理员 Google 邮箱（多个用英文逗号分隔；留空则首个通过 Google 登录的用户成为管理员）
+      ADMIN_GOOGLE_EMAILS: ${ADMIN_GOOGLE_EMAILS:-}
+      # 部署在宿主机 Nginx 等反向代理后时建议开启，用于限流识别真实客户端 IP / Enable behind a trusted reverse proxy
       TRUST_PROXY: ${TRUST_PROXY:-}
-      # 可选：月度软配额告警阈值（正整数；达到 80% 时在控制台与 who_am_i 发出非阻断提醒，留空或 0 表示关闭）
-      # RCM_MONTHLY_SOFT_QUOTA: 10000
-      # 可选：终态任务正文短时保留时长（分钟，默认 30；设为 0 则跟随任务元数据 7 天清理周期）
-      # RCM_RESULT_TTL_MINUTES: 30
+      # 可选：数据保留策略 / Optional retention policies
+      RCM_TASK_RETENTION_DAYS: ${RCM_TASK_RETENTION_DAYS:-}
+      RCM_AUDIT_RETENTION_DAYS: ${RCM_AUDIT_RETENTION_DAYS:-}
+      RCM_DCR_CLIENT_TTL_DAYS: ${RCM_DCR_CLIENT_TTL_DAYS:-}
+      RCM_RESULT_TTL_MINUTES: ${RCM_RESULT_TTL_MINUTES:-}
+      # 可选：月度软配额告警阈值 / Optional monthly soft quota alert threshold (0 or empty disables)
+      RCM_MONTHLY_SOFT_QUOTA: ${RCM_MONTHLY_SOFT_QUOTA:-}
+      # 可选：HTTP Long Polling、同步等待与多租户背压控制 / Optional long-poll & backpressure tuning
+      RCM_LONG_POLL_MS: ${RCM_LONG_POLL_MS:-}
+      RCM_SYNC_WAIT_MS: ${RCM_SYNC_WAIT_MS:-}
+      RCM_MAX_USER_ACTIVE: ${RCM_MAX_USER_ACTIVE:-}
+      RCM_MAX_USER_WAITING: ${RCM_MAX_USER_WAITING:-}
+      RCM_TASK_LEASE_MS: ${RCM_TASK_LEASE_MS:-}
+      # 可选：安装包外链分流与单用户接口限流 / Optional external tgz offload & per-user rate limits
+      INSTALL_TGZ_URL: ${INSTALL_TGZ_URL:-}
+      RCM_MCP_RATE_LIMIT_PER_MIN: ${RCM_MCP_RATE_LIMIT_PER_MIN:-}
+      RCM_DASHBOARD_RATE_LIMIT_PER_MIN: ${RCM_DASHBOARD_RATE_LIMIT_PER_MIN:-}
       # OAuth 客户端与回调地址已通过 DCR (/oauth/register) 自动发现并注册，无需手动配置
       # 如需限制额外回调域名，可按需配置 OAUTH_ALLOWED_REDIRECT_HOSTS: chatgpt.com,platform.openai.com
+      OAUTH_ALLOWED_REDIRECT_HOSTS: ${OAUTH_ALLOWED_REDIRECT_HOSTS:-}
     volumes:
       - type: bind
-        source: ./data
+        source: ${GATEWAY_DATA_DIR:-./data}
         target: /data
         bind:
           create_host_path: false
     ports:
-      - "8787:8787"
+      - "${GATEWAY_BIND_IP:-0.0.0.0}:${GATEWAY_PORT:-8787}:8787"
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]

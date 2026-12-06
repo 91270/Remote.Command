@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
+import { gunzipSync } from 'node:zlib';
 import { Dashboard } from '../dist/dashboard.js';
 import { OAuth } from '../dist/oauth.js';
 import { RateLimiter } from '../dist/rate-limit.js';
@@ -94,16 +95,29 @@ test('management dashboard Google session auth, CSRF, pairing, rename, tasks, au
     assert.equal(dashboardCss.includes('grid-template-columns: minmax(0, 1fr)'), true);
     assert.equal(dashboardCss.includes('overflow-wrap: anywhere'), true);
     assert.equal(dashboardCss.includes('.audit-details'), true);
-    const dashboardJsRes = await request('/assets/dashboard.js');
-    assert.equal(dashboardJsRes.status, 200);
-    const dashboardJs = await dashboardJsRes.text();
+    const jsPaths = [
+      '/assets/dashboard.js',
+      '/assets/dashboard/state.js',
+      '/assets/dashboard/core.js',
+      '/assets/dashboard/devices.js',
+      '/assets/dashboard/usage.js',
+      '/assets/dashboard/tasks.js',
+      '/assets/dashboard/admin.js'
+    ];
+    let combinedJs = '';
+    for (const jsPath of jsPaths) {
+      const modRes = await request(jsPath);
+      assert.equal(modRes.status, 200, `${jsPath} should return 200`);
+      assert.match(modRes.headers.get('content-type') || '', /javascript/);
+      combinedJs += '\n' + await modRes.text();
+    }
     for (const key of ['renderPromptLibrary', 'inspect', 'files', 'debug', 'ops', 'updateDeviceStartCommands', '--install-service', 'install.ps1?service=1', 'download-device-cmd', '/install/remote-windows.cmd', 'renderDevicePolicyDrawer', 'expandedPolicyDevices', 'allowedDirectories', 'blockedCommands', 'evaluateDeviceVersion', 'version-outdated', 'remote-command upgrade']) {
-      assert.equal(dashboardJs.includes(key), true, `dashboard.js missing ${key}`);
+      assert.equal(combinedJs.includes(key), true, `dashboard modules missing ${key}`);
     }
     assert.equal(dashboardCss.includes('.device-upgrade-bar'), true);
     assert.equal(dashboardCss.includes('.version-outdated'), true);
-    assert.equal(dashboardJs.includes('innerHTML'), false);
-    assert.equal(dashboardJs.includes('/manage/api/login'), false);
+    assert.equal(combinedJs.includes('innerHTML'), false);
+    assert.equal(combinedJs.includes('/manage/api/login'), false);
     const authConfig = await (await request('/api/auth-config')).json();
     assert.deepEqual(authConfig, {
       googleEnabled: true,
@@ -1096,6 +1110,353 @@ test('dashboard /manage/api/admin/* strictly enforces 403 for regular users and 
     for (const ev of ['admin_user_status_updated', 'admin_user_force_logout', 'admin_user_plan_updated', 'admin_device_revoked', 'admin_system_policies_updated']) {
       assert.equal(audit.records.some(r => r.event === ev), true, `Missing audit event ${ev}`);
     }
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    store.db.close();
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('dashboard tasks API and web assets distinguish known, recovered, and uncertain task outcomes', async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'rcm-dashboard-outcome-'));
+  const store = new Store(join(temp, 'gateway.sqlite'));
+  const created = store.createGoogleUser({
+    sub: 'sub-outcome-dash',
+    email: 'dash-outcome@example.com',
+    displayName: 'Dash Outcome',
+    avatarUrl: null,
+    adminEmails: new Set()
+  });
+  assert.equal(created.status, 'ok');
+  const user = created.user;
+  const token = secret();
+  const csrf = secret();
+  store.putAuth(token, 'dashboard', 3600000, { csrf, userId: user.id, username: user.email, role: user.role });
+
+  const server = createServer(async (req, res) => {
+    try {
+      const origin = 'http://127.0.0.1:' + server.address().port;
+      const d = new Dashboard(store, { origin });
+      if (!await d.route(req, res, new URL(req.url, origin))) res.writeHead(404).end();
+    } catch { res.writeHead(500).end('Internal failure'); }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const origin = 'http://127.0.0.1:' + server.address().port;
+
+  try {
+    const dev = store.pair(store.invite('Outcome-Mac', ['read', 'write'], user.id), secret());
+    const boot1 = randomUUID();
+    store.sync(dev.id, boot1, 'darwin', []);
+
+    const tDisconnect = store.submit(dev.id, 'dc_call', { tool: 'write_file', arguments: { path: 'x.txt', content: 'x' } }, user.id);
+    const tRecovered = store.submit(dev.id, 'dc_call', { tool: 'write_file', arguments: { path: 'y.txt', content: 'y' } }, user.id);
+    store.sync(dev.id, boot1, 'darwin', []);
+    store.markOffline(dev.id, boot1);
+
+    const beforeRestartList = await (await fetch(origin + '/manage/api/tasks', { headers: { Cookie: `rcm_dashboard=${token}` } })).json();
+    const beforeUncertain = beforeRestartList.tasks.find(t => t.id === tDisconnect.id);
+    assert.equal(beforeUncertain.outcome.certainty, 'uncertain');
+    assert.equal(beforeUncertain.outcome.recoverable, true);
+    assert.equal(beforeUncertain.outcome.reason, 'disconnected');
+
+    // Reconnect on boot2: recover tRecovered and submit a fresh task that is interrupted by a crash/restart (boot3)
+    const boot2 = randomUUID();
+    store.sync(dev.id, boot2, 'darwin', [
+      { id: tRecovered.id, seq: 2, status: 'succeeded', boot: boot1, output: 'recovered y' }
+    ]);
+    const tUncertain = store.submit(dev.id, 'dc_call', { tool: 'write_file', arguments: { path: 'z.txt', content: 'z' } }, user.id);
+    store.sync(dev.id, boot2, 'darwin', []);
+    const boot3 = randomUUID();
+    store.sync(dev.id, boot3, 'darwin', []);
+
+    const listRes = await (await fetch(origin + '/manage/api/tasks', { headers: { Cookie: `rcm_dashboard=${token}` } })).json();
+    const itemUncertain = listRes.tasks.find(t => t.id === tUncertain.id);
+    const itemRecovered = listRes.tasks.find(t => t.id === tRecovered.id);
+    assert.equal(itemUncertain.outcome.certainty, 'uncertain');
+    assert.equal(itemUncertain.outcome.recoverable, false);
+    assert.equal(itemUncertain.outcome.reason, 'agent_restarted');
+    assert.equal(itemRecovered.outcome.certainty, 'known');
+    assert.equal(itemRecovered.outcome.recovered, true);
+
+    const detailUncertain = await (await fetch(origin + `/manage/api/tasks/${tUncertain.id}`, {
+      headers: { Cookie: `rcm_dashboard=${token}` }
+    })).json();
+    assert.equal(detailUncertain.outcome.certainty, 'uncertain');
+    assert.match(detailUncertain.outcome.advisory, /Check the target file/i);
+
+    const [indexHtml, dashJs, tasksJs, dashCss] = await Promise.all([
+      readFile('web/index.html', 'utf8'),
+      readFile('web/dashboard.js', 'utf8'),
+      readFile('web/dashboard/tasks.js', 'utf8'),
+      readFile('web/dashboard.css', 'utf8')
+    ]);
+    const combinedTaskUiJs = dashJs + '\n' + tasksJs;
+    assert.match(indexHtml, /id="task-outcome-notice"/);
+    assert.match(indexHtml, /id="refresh-task-detail"/);
+    assert.match(indexHtml, /id="remote-approval-dialog"/);
+    assert.match(indexHtml, /id="verify-workspace"/);
+    assert.match(indexHtml, /三种审批模式和本机确认分别是什么机制/);
+    assert.match(combinedTaskUiJs, /renderTaskStatusCell/);
+    assert.match(combinedTaskUiJs, /结果未确认/);
+    assert.match(combinedTaskUiJs, /结果无法确认/);
+    assert.match(combinedTaskUiJs, /结果已恢复/);
+    assert.match(dashCss, /\.pill\.uncertain/);
+    assert.match(dashCss, /\.pill\.recovered/);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    store.db.close();
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('dashboard caches static assets with ETag/304/gzip and isolates per-tenant dashboard_user rate limits', async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'rcm-dash-cache-rl-'));
+  const store = new Store(join(temp, 'gateway.sqlite'));
+  const u1Res = store.createGoogleUser({ sub: 'sub-d-1', email: 'u1@example.com', displayName: 'U1', avatarUrl: null, adminEmails: new Set() });
+  assert.equal(u1Res.status, 'ok');
+  store.setRegistrationMode('open');
+  const u2Res = store.createGoogleUser({ sub: 'sub-d-2', email: 'u2@example.com', displayName: 'U2', avatarUrl: null, adminEmails: new Set() });
+  assert.equal(u2Res.status, 'ok');
+  const u1 = u1Res.user;
+  const u2 = u2Res.user;
+  const tok1 = secret(), tok2 = secret();
+  store.putAuth(tok1, 'dashboard', 3600000, { csrf: secret(), userId: u1.id, username: u1.email, role: u1.role });
+  store.putAuth(tok2, 'dashboard', 3600000, { csrf: secret(), userId: u2.id, username: u2.email, role: u2.role });
+  const limiter = new RateLimiter({ rules: { dashboard_user: { max: 2, windowMs: 60_000 } } });
+
+  let origin = '';
+  let dash;
+  const server = createServer(async (req, res) => {
+    try {
+      if (!await dash.route(req, res, new URL(req.url, origin))) res.writeHead(404).end();
+    } catch { res.writeHead(500).end('Internal failure'); }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  origin = 'http://127.0.0.1:' + server.address().port;
+  dash = new Dashboard(store, { origin, rateLimiter: limiter });
+
+  try {
+    const jsRes = await fetch(origin + '/manage/assets/dashboard.js');
+    assert.equal(jsRes.status, 200);
+    const etag = jsRes.headers.get('etag');
+    assert.ok(etag);
+    assert.equal(jsRes.headers.get('cache-control'), 'public, no-cache');
+    assert.match(jsRes.headers.get('vary') ?? '', /Accept-Encoding/);
+    const rawJs = await jsRes.text();
+
+    const notModified = await fetch(origin + '/manage/assets/dashboard.js', { headers: { 'If-None-Match': etag } });
+    assert.equal(notModified.status, 304);
+    await notModified.body?.cancel();
+
+    const { request } = await import('node:http');
+    const gzBytes = await new Promise((resolve, reject) => {
+      const r = request(origin + '/manage/assets/dashboard.js', { headers: { 'Accept-Encoding': 'gzip' } }, resp => {
+        assert.equal(resp.statusCode, 200);
+        assert.equal(resp.headers['content-encoding'], 'gzip');
+        const chunks = [];
+        resp.on('data', c => chunks.push(c));
+        resp.on('end', () => resolve(Buffer.concat(chunks)));
+      });
+      r.on('error', reject);
+      r.end();
+    });
+    assert.equal(gunzipSync(gzBytes).toString('utf8'), rawJs);
+
+    assert.equal((await fetch(origin + '/manage/api/overview', { headers: { Cookie: `rcm_dashboard=${tok1}` } })).status, 200);
+    assert.equal((await fetch(origin + '/manage/api/overview', { headers: { Cookie: `rcm_dashboard=${tok1}` } })).status, 200);
+    const limited = await fetch(origin + '/manage/api/overview', { headers: { Cookie: `rcm_dashboard=${tok1}` } });
+    assert.equal(limited.status, 429);
+    assert.ok(Number(limited.headers.get('retry-after')) >= 1);
+
+    assert.equal((await fetch(origin + '/manage/api/overview', { headers: { Cookie: `rcm_dashboard=${tok2}` } })).status, 200);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    store.db.close();
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('dashboard remote approval API, orthogonal mode switching, rule deletion, and /device/start workspace preview', async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'rcm-dash-remote-approval-'));
+  const store = new Store(join(temp, 'gateway.sqlite'));
+  const aliceRes = store.createGoogleUser({ sub: 'sub-ra-alice', email: 'ra-alice@example.com', displayName: 'Alice', avatarUrl: null, adminEmails: new Set() });
+  assert.equal(aliceRes.status, 'ok');
+  store.setRegistrationMode('open');
+  const bobRes = store.createGoogleUser({ sub: 'sub-ra-bob', email: 'ra-bob@example.com', displayName: 'Bob', avatarUrl: null, adminEmails: new Set() });
+  assert.equal(bobRes.status, 'ok');
+  const alice = aliceRes.user;
+  const bob = bobRes.user;
+
+  const aliceTok = secret(), aliceCsrf = secret();
+  const bobTok = secret(), bobCsrf = secret();
+  store.putAuth(aliceTok, 'dashboard', 3600_000, { csrf: aliceCsrf, userId: alice.id, username: alice.email, role: alice.role });
+  store.putAuth(bobTok, 'dashboard', 3600_000, { csrf: bobCsrf, userId: bob.id, username: bob.email, role: bob.role });
+
+  const { DeviceFlow } = await import('../dist/device-flow.js');
+  let serverOrigin = '';
+  const deviceFlow = new DeviceFlow(store, 'http://127.0.0.1');
+  let dash;
+  const server = createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url, serverOrigin);
+      if (await deviceFlow.route(req, res, url)) return;
+      if (!await dash.route(req, res, url)) res.writeHead(404).end();
+    } catch {
+      res.writeHead(500).end('Internal error');
+    }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  serverOrigin = 'http://127.0.0.1:' + server.address().port;
+  dash = new Dashboard(store, { origin: serverOrigin }, deviceFlow);
+
+  const asAlice = (path, body, extra = {}) => fetch(serverOrigin + '/manage' + path, {
+    ...(body !== undefined ? { method: 'POST', body: JSON.stringify(body) } : {}),
+    headers: {
+      ...(body !== undefined ? { Origin: serverOrigin, 'Content-Type': 'application/json', 'X-CSRF-Token': aliceCsrf } : {}),
+      Cookie: `rcm_dashboard=${aliceTok}`,
+      ...extra
+    }
+  });
+  const asBob = (path, body) => fetch(serverOrigin + '/manage' + path, {
+    ...(body !== undefined ? { method: 'POST', body: JSON.stringify(body) } : {}),
+    headers: {
+      ...(body !== undefined ? { Origin: serverOrigin, 'Content-Type': 'application/json', 'X-CSRF-Token': bobCsrf } : {}),
+      Cookie: `rcm_dashboard=${bobTok}`
+    }
+  });
+
+  try {
+    // 1. /device/start propagates workspace into /manage/api/device-preview
+    const started = await (await fetch(serverOrigin + '/device/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        client_id: 'remote-command-agent',
+        device_name: 'Workstation',
+        code_challenge: secret(),
+        code_challenge_method: 'S256',
+        workspace: '/Users/alice/Project'
+      })
+    })).json();
+    const previewRes = await asAlice('/api/device-preview', { user_code: started.user_code });
+    assert.equal(previewRes.status, 200);
+    assert.equal((await previewRes.json()).workspace, '/Users/alice/Project');
+
+    // 2. Switching remoteApprovalMode on a read-only device never expands capabilities
+    const roDev = store.pair(store.invite('RO Box', ['read'], alice.id, 'client', 'ask'), secret());
+    const boot = randomUUID();
+    store.sync(roDev.id, boot, 'linux', []);
+    const swRes = await asAlice(`/api/devices/${roDev.id}/remote-approval-mode`, { remoteApprovalMode: 'full' });
+    assert.equal(swRes.status, 200);
+    assert.equal(store.devices(alice.id).find(d => d.id === roDev.id)?.remoteApprovalMode, 'full');
+    assert.deepEqual(store.devices(alice.id).find(d => d.id === roDev.id)?.capabilities, ['read']);
+
+    // 3. Full device in smart mode creates awaiting remote approval task; enforces 401/403/404 and single-use remember flow
+    const dev = store.pair(store.invite('Smart Box', ['read', 'write', 'exec'], alice.id, 'client', 'smart'), secret());
+    store.sync(dev.id, randomUUID(), 'darwin', []);
+    const pendingTask = store.submit(dev.id, 'dc_call', { tool: 'write_file', arguments: { path: 'a.txt', content: 'hi' } }, alice.id);
+    assert.equal(pendingTask.status, 'awaiting_approval');
+    assert.equal(pendingTask.approvalSource, 'remote');
+    assert.ok(pendingTask.approvalDigest);
+    assert.equal(pendingTask.approvalRememberCandidate?.pattern, 'write_file');
+
+    // Auth / CSRF / tenant boundaries
+    assert.equal((await fetch(`${serverOrigin}/manage/api/tasks/${pendingTask.id}/approve`, {
+      method: 'POST', headers: { Origin: serverOrigin, 'Content-Type': 'application/json' }, body: '{}'
+    })).status, 401);
+    assert.equal((await asAlice(`/api/tasks/${pendingTask.id}/approve`, {}, { 'X-CSRF-Token': secret() })).status, 403);
+    assert.equal((await asBob(`/api/tasks/${pendingTask.id}/approve`, {})).status, 404);
+
+    // Approve + remember succeeds once and cannot be replayed
+    const approveRes = await asAlice(`/api/tasks/${pendingTask.id}/approve`, { digest: pendingTask.approvalDigest, remember: true });
+    assert.equal(approveRes.status, 200);
+    const approvedBody = await approveRes.json();
+    assert.equal(approvedBody.status, 'queued');
+    assert.equal((await asAlice(`/api/tasks/${pendingTask.id}/approve`, { digest: pendingTask.approvalDigest })).status, 409);
+
+    // Remembered rule is listed and can be deleted cleanly (and cross-tenant delete returns 404)
+    const rules = store.devices(alice.id).find(d => d.id === dev.id)?.approvalRules ?? [];
+    assert.equal(rules.length, 1);
+    assert.equal(rules[0].pattern, 'write_file');
+    assert.equal((await asBob(`/api/devices/${dev.id}/approval-rules/${rules[0].id}/delete`, {})).status, 404);
+    assert.equal((await asAlice(`/api/devices/${dev.id}/approval-rules/${rules[0].id}/delete`, {})).status, 200);
+    assert.equal(store.devices(alice.id).find(d => d.id === dev.id)?.approvalRules.length, 0);
+
+    // Deny leaves zero side effects
+    const pendingDeny = store.submit(dev.id, 'dc_call', { tool: 'write_file', arguments: { path: 'b.txt', content: 'no' } }, alice.id);
+    const denyRes = await asAlice(`/api/tasks/${pendingDeny.id}/deny`, { digest: pendingDeny.approvalDigest });
+    assert.equal(denyRes.status, 200);
+    assert.equal((await denyRes.json()).status, 'denied');
+
+    // 4 (#36). device-verify returns pre-assigned deviceId on approve, omits on deny,
+    // exposes pendingEnrollments in /manage/api/overview until polled, and isolates deviceOnboarding
+    const proofDeny = secret();
+    const denyStart = await (await fetch(serverOrigin + '/device/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ client_id: 'remote-command-agent', device_name: 'Declined Box', code_challenge: hash(proofDeny), code_challenge_method: 'S256' })
+    })).json();
+    const denyVerify = await (await asAlice('/api/device-verify', {
+      user_code: denyStart.user_code,
+      capabilities: ['read'],
+      approve: false
+    })).json();
+    assert.equal(denyVerify.status, 'denied');
+    assert.equal(denyVerify.deviceId, undefined);
+
+    const proofB = secret(), credB = secret();
+    const bStart = await (await fetch(serverOrigin + '/device/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ client_id: 'remote-command-agent', device_name: 'Device B', code_challenge: hash(proofB), code_challenge_method: 'S256' })
+    })).json();
+    const bVerify = await (await asAlice('/api/device-verify', {
+      user_code: bStart.user_code,
+      capabilities: ['read'],
+      approve: true,
+      remoteApprovalMode: 'full'
+    })).json();
+    assert.equal(bVerify.status, 'approved');
+    assert.match(bVerify.deviceId, /^[0-9a-f-]{36}$/);
+
+    // Overview lists B in pendingEnrollments for Alice (and not Bob) before poll
+    const ovAlice1 = await (await asAlice('/api/overview')).json();
+    const ovBob1 = await (await asBob('/api/overview')).json();
+    assert.equal(ovAlice1.oauthClientCount, 0);
+    assert.ok(ovAlice1.pendingEnrollments.some(e => e.deviceId === bVerify.deviceId && e.deviceName === 'Device B'));
+    assert.equal(ovBob1.pendingEnrollments.length, 0);
+
+    // Poll creates Device B with the exact pre-assigned deviceId and clears pendingEnrollments
+    const pollRes = await (await fetch(serverOrigin + '/device/poll', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ client_id: 'remote-command-agent', device_code: bStart.device_code, code_verifier: proofB, credential: credB })
+    })).json();
+    assert.equal(pollRes.device_id, bVerify.deviceId);
+    const ovAlice2 = await (await asAlice('/api/overview')).json();
+    assert.equal(ovAlice2.pendingEnrollments.some(e => e.deviceId === bVerify.deviceId), false);
+    assert.ok(ovAlice2.devices.some(d => d.id === bVerify.deviceId && d.online === false));
+
+    // 5 (#17). Overview exposes minimal gatewayHealth without internal metrics;
+    // /manage/api/admin/health rejects regular users with 403 and serves runtime telemetry to admin.
+    assert.equal(ovAlice2.gatewayHealth?.status, 'ok');
+    assert.equal(ovAlice2.gatewayHealth?.dbOk, true);
+    assert.equal(typeof ovAlice2.gatewayHealth?.uptimeSec, 'number');
+    assert.equal(ovAlice2.gatewayHealth?.sqlite, undefined);
+    assert.equal(ovBob1.gatewayHealth?.status, 'ok');
+    assert.equal((await asBob('/api/admin/health')).status, 403);
+    const adminHealth = await (await asAlice('/api/admin/health')).json();
+    assert.equal(adminHealth.status, 'ok');
+    assert.equal(adminHealth.sqlite.ok, true);
+    assert.ok(adminHealth.sqlite.dbBytes > 0);
+    assert.equal(typeof adminHealth.syncHub.activeLongPolls, 'number');
+    assert.equal(typeof adminHealth.eventLoop.p99Ms, 'number');
+    assert.equal(typeof adminHealth.rateLimiter.totalHits, 'number');
+    const adminOv = await (await asAlice('/api/admin/overview')).json();
+    assert.equal(adminOv.health?.sqlite?.ok, true);
   } finally {
     await new Promise(resolve => server.close(resolve));
     store.db.close();

@@ -1,8 +1,8 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { z } from 'zod';
 import { readJson, json, bearer } from './http.js';
-import { agentClientId, hash, match, secret, uuid, type ApprovalMode, type Capability } from './protocol.js';
+import { agentClientId, hash, match, secret, uuid, type ApprovalMode, type RemoteApprovalMode, type Capability } from './protocol.js';
 import { ipDigest, type RateLimiter } from './rate-limit.js';
 import type { Store } from './store.js';
 
@@ -11,23 +11,26 @@ const verifier = z.string().regex(/^[A-Za-z0-9._~-]{43,128}$/);
 const normalizeCode = (code: string) => code.trim().toUpperCase().replace(/[- ]/g, '');
 type Enrollment = {
   code: string; name: string; challenge: string; lastPoll: number; status: 'pending' | 'approved' | 'denied' | 'issued';
+  workspace?: string;
   userId?: string;
   deviceId?: string; credentialDigest?: string;
   caps?: Capability[];
   approvalMode?: ApprovalMode;
+  remoteApprovalMode?: RemoteApprovalMode;
 };
 
 export class DeviceFlow {
   constructor(private store: Store, private origin: string, private rateLimiter?: RateLimiter) {}
 
-  start(name: string, challenge: string) {
+  start(name: string, challenge: string, workspace?: string) {
     return this.store.tx(() => {
       const deviceCode = secret();
       let userCode: string;
       do { userCode = randomBytes(5).toString('hex').toUpperCase(); }
       while (this.findUserCode(userCode));
       this.store.putAuth(deviceCode, 'device-enrollment', 600000, {
-        code: userCode, name, challenge, lastPoll: 0, status: 'pending'
+        code: userCode, name, challenge, lastPoll: 0, status: 'pending',
+        ...(workspace ? { workspace } : {})
       } satisfies Enrollment);
       return {
         device_code: deviceCode,
@@ -48,10 +51,24 @@ export class DeviceFlow {
     const row = this.findUserCode(code);
     if (!row) return;
     const enrollment = row.data as unknown as Enrollment;
-    if (enrollment.status === 'pending') return { deviceName: enrollment.name, expiresAt: new Date(row.expires).toISOString() };
+    if (enrollment.status === 'pending') {
+      return {
+        deviceName: enrollment.name,
+        expiresAt: new Date(row.expires).toISOString(),
+        ...(enrollment.workspace ? { workspace: enrollment.workspace } : {})
+      };
+    }
   }
 
-  verify(code: string, name: string | undefined, caps: Capability[], approve: boolean, userId?: string, approvalMode: ApprovalMode = 'client') {
+  verify(
+    code: string,
+    name: string | undefined,
+    caps: Capability[],
+    approve: boolean,
+    userId?: string,
+    approvalMode: ApprovalMode = 'client',
+    remoteApprovalMode: RemoteApprovalMode = 'full'
+  ) {
     return this.store.tx(() => {
       const row = this.findUserCode(code);
       if (!row) throw new Error('Unknown or expired device code.');
@@ -61,10 +78,16 @@ export class DeviceFlow {
       enrollment.name = name ?? enrollment.name;
       enrollment.caps = caps;
       enrollment.approvalMode = approvalMode;
+      enrollment.remoteApprovalMode = remoteApprovalMode;
+      if (approve) enrollment.deviceId = randomUUID();
       if (userId) enrollment.userId = userId;
       this.store.updateAuthDataByDigest(row.digest, enrollment as unknown as Record<string, unknown>);
-      this.store.audit(approve ? 'device_pairing_approved' : 'device_pairing_denied', { name: enrollment.name, caps, approvalMode }, userId);
-      return { status: enrollment.status, deviceName: enrollment.name };
+      this.store.audit(
+        approve ? 'device_pairing_approved' : 'device_pairing_denied',
+        { name: enrollment.name, ...(enrollment.deviceId ? { device: enrollment.deviceId } : {}), caps, approvalMode, remoteApprovalMode },
+        userId
+      );
+      return { status: enrollment.status, deviceName: enrollment.name, ...(enrollment.deviceId ? { deviceId: enrollment.deviceId } : {}) };
     });
   }
 
@@ -86,7 +109,15 @@ export class DeviceFlow {
         if (enrollment.credentialDigest !== hash(credential)) return { error: 'invalid_grant' };
         return { device_id: enrollment.deviceId!, name: enrollment.name };
       }
-      const created = this.store.createPairedDevice(enrollment.name, credential, enrollment.caps ?? ['read'], enrollment.userId, enrollment.approvalMode ?? 'client');
+      const created = this.store.createPairedDevice(
+        enrollment.name,
+        credential,
+        enrollment.caps ?? ['read'],
+        enrollment.userId,
+        enrollment.approvalMode ?? 'client',
+        enrollment.remoteApprovalMode ?? 'full',
+        enrollment.deviceId
+      );
       enrollment.status = 'issued';
       enrollment.deviceId = created.id;
       enrollment.credentialDigest = hash(credential);
@@ -113,9 +144,10 @@ export class DeviceFlow {
         client_id: z.literal(agentClientId),
         device_name: z.string().min(1).max(80).refine(name => !/[\u0000-\u001f\u007f]/.test(name)),
         code_challenge: opaque,
-        code_challenge_method: z.literal('S256')
+        code_challenge_method: z.literal('S256'),
+        workspace: z.string().min(1).max(512).optional()
       }).parse(await readJson(req, 8192));
-      json(res, 200, this.start(args.device_name, args.code_challenge));
+      json(res, 200, this.start(args.device_name, args.code_challenge, args.workspace));
       return true;
     }
     if (url.pathname === '/device/poll') {

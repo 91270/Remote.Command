@@ -6,8 +6,10 @@ import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { formatServiceCommands, isStableServiceCliPath, serviceDefinition, serviceMetadata } from '../dist/agent-service.js';
+import { loadConfig } from '../dist/agent-config.js';
 import { configureAgent, runRemoteCommand } from '../dist/remote-cli.js';
-import { approvalModes, needsLocalApproval } from '../dist/protocol.js';
+import { deviceReport } from '../dist/client-commands.js';
+import { approvalModes, needsLocalApproval, secret } from '../dist/protocol.js';
 
 test('service manifests preserve paths and supervise the Agent as a regular user', () => {
   const unit = serviceDefinition('linux', 'test-unit', '/opt/node', '/opt/rcm cli.js', '/Users/sample %t/$HOME/agent.json');
@@ -176,7 +178,8 @@ test('remote CLI --install-service validates conflicting flags, rejects _npx, an
         pendingResults: join(fakeStateDir, 'pending-results'),
         allowInsecureLoopback: false,
         noSleep: true,
-        logToFile: false
+        logToFile: false,
+        logTaskPreviews: false
       }),
       runAgent: async (argv) => { calls.push(['agent', ...argv]); },
       runService: async (argv) => { calls.push(['service', ...argv]); }
@@ -207,7 +210,8 @@ test('remote CLI --install-service validates conflicting flags, rejects _npx, an
         pendingResults: join(fakeStateDir, 'pending-results'),
         allowInsecureLoopback: false,
         noSleep: true,
-        logToFile: false
+        logToFile: false,
+        logTaskPreviews: false
       }),
       runAgent: async (argv) => { pairedCalls.push(['agent', ...argv]); },
       runService: async (argv) => { pairedCalls.push(['service', ...argv]); }
@@ -217,5 +221,127 @@ test('remote CLI --install-service validates conflicting flags, rejects _npx, an
     ]);
   } finally {
     rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('remote CLI defaults logTaskPreviews to false, forwards opt-in/opt-out flags, and rejects conflicts', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'rcm-cli-log-flags-'));
+  try {
+    const configPath = join(home, '.remote-command', 'agent.json');
+    const ws = join(home, 'ws');
+    const stateDir = join(home, 'state');
+    mkdirSync(join(home, '.remote-command'), { recursive: true, mode: 0o700 });
+    mkdirSync(ws, { recursive: true });
+    mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+    writeFileSync(configPath, JSON.stringify({ gateway: 'https://mcp.example.com', workspace: ws, stateDir }));
+
+    const parsed = await loadConfig(configPath);
+    assert.equal(parsed.logTaskPreviews, false);
+    assert.equal(parsed.logToFile, false);
+
+    const forwarded = [];
+    await runRemoteCommand(['--log-file', '--log-task-previews'], {
+      homeDir: home,
+      exists: async () => true,
+      runAgent: async (argv) => { forwarded.push(argv); }
+    });
+    await runRemoteCommand(['--log-file', '--no-log-task-previews'], {
+      homeDir: home,
+      exists: async () => true,
+      runAgent: async (argv) => { forwarded.push(argv); }
+    });
+    assert.deepEqual(forwarded, [
+      ['connect', configPath, '--log-file', '--log-task-previews'],
+      ['connect', configPath, '--log-file', '--no-log-task-previews']
+    ]);
+
+    await assert.rejects(
+      () => runRemoteCommand(['--log-task-previews', '--no-log-task-previews'], { homeDir: home, exists: async () => true }),
+      /Cannot combine --log-task-previews and --no-log-task-previews/
+    );
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('deviceReport prints readable self-check summary and remediation hints without exposing secrets (#17)', async () => {
+  const temp = mkdtempSync(join(tmpdir(), 'rcm-report-summary-'));
+  try {
+    const ws = join(temp, 'ws');
+    const stateDir = join(temp, 'state');
+    const approvals = join(stateDir, 'approvals');
+    const pendingResults = join(stateDir, 'pending-results');
+    mkdirSync(ws, { recursive: true });
+    mkdirSync(approvals, { recursive: true, mode: 0o700 });
+    mkdirSync(pendingResults, { recursive: true, mode: 0o700 });
+
+    const devId = '11111111-1111-4111-8111-111111111111';
+    const cred = secret();
+    writeFileSync(join(stateDir, 'identity.json'), JSON.stringify({
+      id: devId,
+      origin: 'https://mcp.example.com',
+      credential: cred
+    }), { mode: 0o600 });
+
+    const cfg = {
+      gateway: 'https://mcp.example.com',
+      origin: 'https://mcp.example.com',
+      workspace: ws,
+      stateDir,
+      approvals,
+      pendingResults,
+      allowInsecureLoopback: false,
+      noSleep: true,
+      logToFile: false,
+      logTaskPreviews: false
+    };
+
+    // 1. Healthy run prints [PASS] lines and excludes secrets
+    const passLogs = [];
+    const okRes = await deviceReport(cfg, {
+      log: line => passLogs.push(line),
+      dnsLookup: async () => ({ address: '203.0.113.10', family: 4 }),
+      fetchFn: async () => new Response(JSON.stringify({ ok: true }), { status: 200 })
+    });
+    const passText = passLogs.join('\n');
+    assert.match(passText, /Remote\.Command Self-Check Summary/);
+    assert.match(passText, /\[PASS\] Node\.js Runtime/);
+    assert.match(passText, /\[PASS\] Device Pairing: Paired \(11111111-1111-4111-8111-111111111111\)/);
+    assert.match(passText, /\[PASS\] DNS Resolution: Resolved mcp\.example\.com \(IPv4/);
+    assert.match(passText, /\[PASS\] Gateway \/healthz & TLS: HTTP 200/);
+    assert.match(passText, /\[PASS\] Local Executor Core/);
+    assert.match(passText, /Diagnostics saved:/);
+    assert.equal(passText.includes(cred), false);
+    assert.ok(Array.isArray(okRes.report.summary) && okRes.report.summary.length >= 6);
+
+    const { default: Zip } = await import('pizzip');
+    const okZip = new Zip(readFileSync(okRes.output));
+    assert.match(okZip.file('report.txt').asText(), /Remote\.Command Self-Check Summary/);
+    assert.equal(okZip.file('report.txt').asText().includes(cred), false);
+
+    // 2. TLS certificate failure & DNS failure surface [FAIL] diagnostics with actionable fixes
+    const failLogs = [];
+    const failRes = await deviceReport(cfg, {
+      log: line => failLogs.push(line),
+      dnsLookup: async () => {
+        const err = new Error('getaddrinfo ENOTFOUND mcp.example.com');
+        err.code = 'ENOTFOUND';
+        throw err;
+      },
+      fetchFn: async () => {
+        const err = new Error('fetch failed');
+        err.cause = Object.assign(new Error('unable to verify the first certificate'), { code: 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' });
+        throw err;
+      }
+    });
+    const failText = failLogs.join('\n');
+    assert.match(failText, /\[FAIL\] DNS Resolution: Failed to resolve mcp\.example\.com \(ENOTFOUND\)/);
+    assert.match(failText, /\[FAIL\] Gateway \/healthz & TLS: TLS verification failed \(UNABLE_TO_VERIFY_LEAF_SIGNATURE\)/);
+    assert.match(failText, /Recommended Actions:/);
+    assert.match(failText, /NODE_EXTRA_CA_CERTS/);
+    assert.equal(failText.includes(cred), false);
+    assert.ok(failRes.items.some(i => i.id === 'gateway' && i.level === 'fail' && /TLS/.test(i.detail)));
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
   }
 });

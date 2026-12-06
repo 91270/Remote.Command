@@ -13,11 +13,11 @@ Remote.Command 本机内置了两层软/应用级边界：
 | 边界机制 | 生效范围 | 定位与限制 |
 | :--- | :--- | :--- |
 | **`workspace` 与 `allowedDirectories`** | 文件读写、目录枚举、全文搜索 | 由本机 `dc-core.ts` 与文件工具强制校验，确保文件工具不越出工作区；**但无法限制已授权的 `exec` Shell 进程**。 |
-| **`blockedCommands` 与 `approvalMode`** | 终端命令拦截与本机 `y/n` 审批 | 防止误执行高危系统命令；但一旦在 `client` 模式放行自定义脚本，进程仍以宿主机当前用户权限运行。 |
-| **Docker 容器强隔离（本模板）** | **所有文件与终端进程** | 利用 Linux 挂载命名空间、非 root 用户、丢弃全部内核能力与只读根文件系统，从操作系统层面封死宿主机未挂载目录，即使执行任意 Shell 命令也无法触及宿主机私有数据。 |
+| **`blockedCommands` 与审批模式** | 终端命令拦截与控制台/本机确认 | 防止误执行高危系统命令；但一旦在远端「完全访问」且本机 `client` 模式下放行自定义脚本，进程仍以宿主机当前用户权限运行。 |
+| **Docker 容器强隔离（本模板）** | **所有文件与终端进程** | 利用 Linux 挂载命名空间、非 root 用户、丢弃全部内核能力与只读根文件系统，从操作系统层面隔离宿主机未挂载目录，即使执行任意 Shell 命令也无法访问宿主机其他路径。 |
 
 > [!TIP]
-> 仅需“只读浏览代码”时，直接将控制台权限模式设为 **「仅读取」** 即可；若需要让 AI 在项目里跑测试、编译或执行脚本（`exec`），强烈建议启用本容器强隔离模板。
+> 只读浏览代码时，在控制台将权限设为 **「仅读取」** 即可；需要让 AI 在项目里跑测试、编译或执行脚本（`exec`）时，建议启用本容器模板。
 
 ---
 
@@ -28,7 +28,7 @@ Remote.Command 本机内置了两层软/应用级边界：
 - **非 root 运行（`USER node`）**：容器内进程以普通用户 `node`（UID/GID `1000`）运行，不拥有宿主机或容器 root 权限。
 - **最小挂载面**：
   - `/workspace`：仅挂载你显式指定的单一宿主机项目目录（**严禁挂载 `/` 或 `$HOME`**）。支持通过 `AGENT_WORKSPACE_MODE=ro` 在宿主机内核层面强制只读。
-  - `/state`：独立 Docker 命名卷 `agent-state`，存放 `agent.json`、`identity.json`、`core/config.json` 与断点结果，与 `/workspace` 物理隔离，容器内文件工具无法读写 `/state`。
+  - `/state`：独立 Docker 命名卷 `agent-state`，存放 `agent.json`、`identity.json`、`core/config.json` 与断点结果，与 `/workspace` 分开挂载，容器内文件工具无法读写 `/state`。
 - **只读根文件系统（`read_only: true`）**：容器根文件系统不可写（`/tmp` 使用带 `nosuid,nodev` 的内存 `tmpfs`），防止被篡改运行代码或系统工具。
 - **最小权限与进程限制**：`cap_drop: [ALL]`、`security_opt: [no-new-privileges:true]`、`init: true`（内置 `tini` 回收僵尸进程）、`pids_limit: 256`、`mem_limit: 1g`，且**不挂载 Docker Socket**。
 
@@ -83,7 +83,7 @@ docker compose -f deploy/agent/compose.yaml logs -f agent
 ```
 
 1. 打开上述配对链接（或在 `/manage` 点击 **「输入配对码」** 填入 `ABCDE-12345`）。
-2. 为该设备选择合适的权限模式（**完全访问** / **安全模式** / **仅读取**）并点击 **「授权设备」**。
+2. 为该设备选择合适的能力范围（**仅读取** / **读写文件** / **完整能力**）与审批模式（**完全访问** / **帮我审批** / **请求批准**），点击 **「授权设备」**。
 3. 几秒后日志出现 `Device marked as online` 与就绪横幅，即完成上线；配对凭证自动持久化在 `agent-state` 卷中，后续重启容器无需重新配对。
 
 ---
@@ -94,7 +94,7 @@ docker compose -f deploy/agent/compose.yaml logs -f agent
    - 在 `deploy/agent/.env` 设置 `AGENT_WORKSPACE_MODE=ro` 并重建容器；
    - 同时在 `/manage` 设备列表将该设备切换为 **「仅读取」**。即使容器内出现任意异常，宿主机目录在内核层面也绝对只读。
 2. **开发联调 / 需要本机确认**：
-   - 在 `/manage` 将设备切换为 **「安全模式」**（`exec-only`）。
+   - 若希望在控制台逐次审批，将设备设为 **「帮我审批」** 或 **「请求批准」**；若需要在目标容器终端执行本地 `y/n` 或 CLI 审批，请在 `/manage` 设备高级设置中将本机终端确认设为 `exec-only` 或 `strict`：
    - 当 AI 发起命令执行时，任务会挂起为 `awaiting_approval`，在宿主机通过 `docker compose exec` 完成确认或拒绝：
      ```sh
      # 查看待审批调用及完整参数

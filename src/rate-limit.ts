@@ -18,7 +18,10 @@ export type RateLimitBucket =
   | 'google_activate'
   | 'device_start'
   | 'device_pair'
-  | 'redeem_code';
+  | 'redeem_code'
+  | 'mcp_user'
+  | 'dashboard_user'
+  | 'install_tgz';
 
 export type RateLimitConfig = {
   trustProxy?: boolean;
@@ -33,7 +36,10 @@ const defaultRules: Record<RateLimitBucket, RateLimitRule> = {
   google_activate: { max: 10, windowMs: 15 * 60_000 },
   device_start: { max: 20, windowMs: 15 * 60_000 },
   device_pair: { max: 20, windowMs: 15 * 60_000 },
-  redeem_code: { max: 10, windowMs: 15 * 60_000 }
+  redeem_code: { max: 10, windowMs: 15 * 60_000 },
+  mcp_user: { max: 600, windowMs: 60_000 },
+  dashboard_user: { max: 180, windowMs: 60_000 },
+  install_tgz: { max: 20, windowMs: 15 * 60_000 }
 };
 
 function normalizeIp(raw: string | undefined): string {
@@ -77,6 +83,13 @@ export function ipDigest(ip: string): string {
 
 type WindowEntry = { timestamps: number[]; lastTouched: number };
 
+export type RateLimiterStats = {
+  totalHits: number;
+  activeKeys: number;
+  maxKeys: number;
+  buckets: Record<RateLimitBucket, number>;
+};
+
 export class RateLimiter {
   readonly trustProxy: boolean;
   private readonly maxKeys: number;
@@ -84,6 +97,7 @@ export class RateLimiter {
   private readonly rules: Record<RateLimitBucket, RateLimitRule>;
   private readonly entries = new Map<string, WindowEntry>();
   private readonly auditMarks = new Map<string, number>();
+  private readonly hits = new Map<RateLimitBucket, number>();
 
   constructor(config: RateLimitConfig = {}) {
     this.trustProxy = !!config.trustProxy;
@@ -165,6 +179,7 @@ export class RateLimiter {
     if (entry.timestamps.length >= max) {
       entry.lastTouched = now;
       this.entries.set(ck, entry);
+      this.hits.set(bucket, (this.hits.get(bucket) ?? 0) + 1);
       const oldest = entry.timestamps[0]!;
       const retryAfterSec = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
       return { allowed: false, remaining: 0, retryAfterSec };
@@ -201,5 +216,21 @@ export class RateLimiter {
 
   size(): number {
     return this.entries.size;
+  }
+
+  stats(): RateLimiterStats {
+    const buckets = {} as Record<RateLimitBucket, number>;
+    let totalHits = 0;
+    for (const bucket of Object.keys(defaultRules) as RateLimitBucket[]) {
+      const count = this.hits.get(bucket) ?? 0;
+      buckets[bucket] = count;
+      totalHits += count;
+    }
+    return {
+      totalHits,
+      activeKeys: this.entries.size,
+      maxKeys: this.maxKeys,
+      buckets
+    };
   }
 }

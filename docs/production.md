@@ -36,21 +36,40 @@ Gateway 已统一采用 **Google OIDC** 鉴权，不再使用本地账号密码�
 
 ### 1.3 准备部署目录、环境变量与启动 Gateway
 
-1. 在服务器创建专用部署目录，并保存仓库中的 [compose.yaml](../compose.yaml)（包含独立 `remote-command-<版本>-compose.yaml` 的 Release 也可直接下载重命名为 `compose.yaml`）。若 GHCR 镜像包为私有，先用具备 `read:packages` 权限的账号执行 `docker login ghcr.io`。
+1. 在服务器创建部署目录，解压官方发布包 `remote-command-<版本>-deploy.tar.gz`（内含 `compose.yaml`、`deploy/production.env.example`、`deploy/nginx/remote-command.conf`、`scripts/verify-deploy.mjs`；也可直接从仓库保存这些文件）。若 GHCR 镜像为私有，先用具备 `read:packages` 权限的账号执行 `docker login ghcr.io`：
 
-2. 参考模板 [deploy/production.env.example](../deploy/production.env.example)，在与 `compose.yaml` 同目录创建受保护的 `.env` 文件（Docker Compose 会自动读取，**切勿将真实密钥直接硬编码进版本控制中的 YAML 或提交到 Git**）：
+```sh
+mkdir -p remote-command && cd remote-command
+tar -xzf /path/to/remote-command-<version>-deploy.tar.gz --strip-components=1
+```
+
+2. 复制模板 [deploy/production.env.example](../deploy/production.env.example) 为同目录下的受保护 `.env` 文件（Docker Compose 会自动读取，**切勿将真实密钥直接硬编码进版本控制中的 YAML 或提交到 Git**）：
 
 ```sh
 cp deploy/production.env.example .env && chmod 600 .env
 # 编辑 .env，填入生产 PUBLIC_ORIGIN、GOOGLE_CLIENT_ID、GOOGLE_CLIENT_SECRET、ADMIN_GOOGLE_EMAILS 与 TRUST_PROXY=1
 ```
 
-   - **`ADMIN_GOOGLE_EMAILS`（强烈建议填写）**：指定首个允许初始化注册为管理员的 Google 邮箱（多个用英文逗号分隔）。若留空，空库状态下第一个完成 Google 登录的人将成为管理员。
+   - **`ADMIN_GOOGLE_EMAILS`（强烈建议填写）**：指定允许初始化注册首个管理员的 Google 邮箱（多个用英文逗号分隔）。配置后，空库状态下其他 Google 账号登录将被 `403` 拦截，无法抢注成为管理员；若留空，则首个完成 Google 登录的人成为管理员。
    - **`TRUST_PROXY=1`**：容器运行在宿主机 Nginx 反向代理之后时开启，确保速率限制器依据 `X-Forwarded-For` / `X-Real-IP` 识别真实来源 IP。
-   - **端口映射安全建议**：默认 `compose.yaml` 使用 `"8787:8787"`；若宿主机已通过本机 Nginx 终止 TLS，建议改为 `"127.0.0.1:8787:8787"`，避免公网绕过 HTTPS 直线访问 `8787`。
+   - **`GATEWAY_DATA_DIR`（可选）**：默认挂载当前目录下的 `./data`；如需存放到独立磁盘路径，可在 `.env` 中指定（如 `GATEWAY_DATA_DIR=/srv/remote-command/data`）。
+   - **端口绑定与网络布局覆盖**：
+     - 默认 `compose.yaml` 使用 `"${GATEWAY_BIND_IP:-0.0.0.0}:${GATEWAY_PORT:-8787}:8787"`（监听 `0.0.0.0:8787`），以开箱兼容跨机反代、面板与容器网络；**务必通过宿主机防火墙或云安全组限制 `8787` 端口对公网直接访问**。
+     - **同机 Nginx / 内网 IP 收紧**：可在 `.env` 中取消注释 `GATEWAY_BIND_IP=127.0.0.1`（仅本机回环访问），或设为特定内网 / Tailscale IP（如 `GATEWAY_BIND_IP=10.0.0.5`）。
+     - **同机容器化反代（Caddy / Traefik / Nginx Proxy Manager 共享 Docker 网络）**：在同一目录新建 `compose.override.yaml` 关闭宿主机端口暴露并接入反代网络（反代上游指向 `http://gateway:8787`）：
+       ```yaml
+       services:
+         gateway:
+           ports: !reset []
+           networks:
+             - proxy_net
+       networks:
+         proxy_net:
+           external: true
+       ```
    - **OAuth DCR**：ChatGPT 与 Codex 会通过 `/.well-known/oauth-*` 与 `/oauth/register` 自动完成动态客户端注册，无需再手动配置静态 `OAUTH_CLIENT_ID` 或 `OAUTH_REDIRECT_URIS`。
 
-3. 准备宿主机数据目录。Gateway 容器默认以 UID/GID `1000:1000` 运行，必须确保该目录权限正确（命令以默认 `./data` 为例）：
+3. 准备宿主机数据目录。Gateway 容器默认以 UID/GID `1000:1000` 运行，必须确保该目录权限正确（命令以默认 `./data` 为例；若设置了 `GATEWAY_DATA_DIR`，请替换为对应路径）：
 
 ```sh
 sudo install -d -m 0700 -o 1000 -g 1000 ./data
@@ -96,13 +115,19 @@ sudo nginx -t && sudo systemctl reload nginx
 
 ### 1.5 首次初始化与生产验收
 
-1. 本机与公网连通性验证：
+1. **运行部署自检脚本（推荐）**：若宿主机已安装 Node.js 24+，可直接在部署目录执行 [scripts/verify-deploy.mjs](../scripts/verify-deploy.mjs)，依次检查配置、端口绑定、公网 HTTPS 入口、OAuth 自动发现与 Google 登录回调路由；若任一步失败，脚本会指出具体出错步骤与修复建议：
+   ```sh
+   node scripts/verify-deploy.mjs
+   # 若在 .env 中设置了 GATEWAY_BIND_IP=127.0.0.1，可附加 --require-loopback 强制校验回环绑定
+   node scripts/verify-deploy.mjs --require-loopback
+   ```
+2. 本机与公网连通性手动验证：
    - 宿主机：`curl -fsS http://127.0.0.1:8787/readyz`
    - 公网客户端：`curl -fsS https://mcp.example.com/readyz`
    - 确认 `https://mcp.example.com/.well-known/oauth-protected-resource/mcp` 返回的 `resource` 为 `https://mcp.example.com/mcp`。
-2. **完成首个管理员登录**：浏览器打开 `https://mcp.example.com/manage`，点击 **使用 Google 账号继续**，使用 `ADMIN_GOOGLE_EMAILS` 指定的 Google 账号完成注册与登录。
-3. **确认注册策略**：进入控制台 **成员与邀请**，按需设置新用户注册模式（默认 `invite` 仅凭管理员生成的邀请码注册，也可改为 `closed` 关闭或 `open` 开放）。
-4. **接入设备与 ChatGPT**：按 [README 快速开始](../README.md#第二步在目标电脑启动-agent) 在目标电脑安装同版本 Agent 并配对，然后在 ChatGPT 添加 `https://mcp.example.com/mcp`（OAuth 自动发现接入）。
+3. **完成首个管理员登录**：浏览器打开 `https://mcp.example.com/manage`，点击 **使用 Google 账号继续**，使用 `ADMIN_GOOGLE_EMAILS` 指定的 Google 账号完成注册与登录（未在白名单中的账号会被 `403` 拒绝）。
+4. **确认注册策略**：进入控制台 **成员与邀请**，按需设置新用户注册模式（默认 `invite_only` 仅凭管理员生成的邀请码注册，也可改为 `closed` 关闭或 `open` 开放）。
+5. **接入设备与 ChatGPT**：按 [README 快速开始](../README.md#第二步在目标电脑启动-agent) 在目标电脑安装同版本 Agent 并配对，然后在 ChatGPT 添加 `https://mcp.example.com/mcp`（OAuth 自动发现接入）。
 
 ---
 
@@ -207,15 +232,22 @@ node "$rcm_client/dist/remote-cli.js" service install "$HOME/.remote-command/age
 | **Linux** | `systemd` 用户服务 | 可用的 `systemd --user` 会话 |
 | **Windows** | Task Scheduler（当前用户登录触发） | 桌面版 PowerShell 与当前用户任务写入权限 |
 
-- **服务子命令**：`service` 支持 `install`、`render`、`status`、`start`、`stop`、`remove`，均需传入安装时使用的配置文件路径。
-- **平滑升级**：将新版 `.tgz` 解包到新目录并 `npm ci` 后，先 `remove` 旧服务，再用新目录 CLI 指向原配置文件执行 `service install`（旧目录可保留作回退）。
+- **服务子命令与固定入口**：`service` 支持 `install`、`render`、`status`、`start`、`stop`、`remove`，均需传入安装时使用的配置文件路径；同时安装器会维护固定启动入口（macOS / Linux 为 `~/.remote-command/bin/remote-command`，Windows 为 `%USERPROFILE%\.remote-command\bin\remote-command.cmd`），可执行 `~/.remote-command/bin/remote-command status` 或 `remote-command --version` 查看实际运行版本与服务状态。安装失败中断时直接重跑原安装命令即可保留配对、工作区和本机策略继续完成。
+- **平滑升级与失败回滚**：已安装的客户端可直接执行 `~/.remote-command/bin/remote-command upgrade`（或先 `--check` 检查），升级会在暂存目录完成 `npm ci` 与启动自检后再替换并重启服务；若新版启动失败或服务健康检查不通过，会自动回滚服务、固定入口与运行版本并保留所有配对与本机策略。
 - **安全与运行说明**：后台服务的身份、日志与敏感操作审批均归属当前操作系统用户，并遵循系统睡眠设置；退出配对或撤销设备后后台 Agent 会自动停止。
+
+### 本机日志、预览开关与清理
+
+- **默认只记录运行信息**：交互式前台终端会显示脱敏后的参数与输出预览；但启用 `--log-file`（或配置 `"logToFile": true`）写入磁盘日志，以及使用 `--service` 后台常驻运行（输出可能进入系统日志如 `systemd` journal）时，**默认仅保存时间戳、`taskId`、工具名、终态状态、耗时及断线重连等排障元数据**，不将命令正文、参数或执行结果写入持久日志，避免本机日志保留时间长于 Gateway 的 30 分钟正文清理周期。
+- **显式开启与关闭预览落盘**：确需在持久日志中保存脱敏任务预览时，可在启动命令附加 `--log-task-previews`，或在 `agent.json` 中设置 `"logTaskPreviews": true`；要恢复默认不记正文，去掉该配置项、设为 `false`，或直接附加 `--no-log-task-previews`（命令行优先覆盖配置）。
+- **日志位置与轮转**：开启 `--log-file` 时，轮转日志保存在配置 `stateDir` 下的 `logs/YYYYMMDD-HHmm.log`（默认 `~/.remote-command/device/logs/`），权限 `0600`，单文件上限 10 MiB、最多保留 5 个分片。
+- **手动清理**：如需立即清空历史文件日志，停止 Agent 后删除 `<stateDir>/logs/*.log` 即可（仅包含事件与指标的 `client-events.jsonl` 同样不含任务正文，位于 `<stateDir>/`）。
 
 ---
 
 ## 6. 在线备份与恢复演练
 
-备份文件包含用户、设备配对、审计历史以及尚未过期的近期工具结果，请仅限管理员读写，并在异机保留加密副本。Gateway 默认在任务结束 **30 分钟**（`RCM_RESULT_TTL_MINUTES`）后自动清空任务正文（`args` / `output` / `mcp_result`），有效缩短敏感正文在备份中的暴露窗口。SQLite 快照之外，还需单独备份 `.env`、`data/.owner_key`、Compose 和 Nginx 配置。
+备份文件包含用户、设备配对、审计历史以及尚未过期的近期工具结果，请仅限管理员读写，并在异机保留加密副本。Gateway 默认在任务结束 **30 分钟**（`RCM_RESULT_TTL_MINUTES`）后自动清空任务正文（`args` / `output` / `mcp_result`），缩短正文在备份中的保留时间。SQLite 快照之外，还需单独备份 `.env`、`data/.owner_key`、Compose 和 Nginx 配置。
 
 ### 在线备份与校验
 
@@ -258,14 +290,15 @@ docker compose up -d --wait gateway
 
 | 检查项 | 验证方式与说明 |
 | --- | --- |
-| **服务健康** | `/healthz`（存活）与 `/readyz`（数据库可访问）均返回 `200`。 |
+| **服务健康** | `/healthz`（存活）与 `/readyz`（数据库可访问）均返回 `200`。`/manage` 设备页顶部展示公开的 Gateway 健康状态胶囊；管理员可在「管理后台 → 系统健康」卡片或 `GET /manage/api/admin/health`（非管理员返回 `403`）查看事件循环延迟（p50/p99）、在线设备与长轮询等待连接数、进程内存、SQLite 主库/WAL 体积及限流拦截命中计数。 |
 | **HTTPS 与 OAuth** | 确认 TLS 证书有效，`/.well-known/oauth-protected-resource/mcp` 指向你的 HTTPS Gateway，且 `/auth/google/start` 能正常重定向到 Google 授权页。 |
 | **日志与磁盘** | 执行 `docker compose logs --tail 100 gateway`，查看限流或上游 OIDC 错误；检查宿主机 Nginx 日志与备份磁盘空间。 |
 | **数据保留策略** | 终态任务正文（`args` / `output` / `mcp_result`）默认保留 **30 分钟**（`RCM_RESULT_TTL_MINUTES`，设为 `0` 可关闭提前清理），到期后仅保留任务元数据（默认 **7 天**，`RCM_TASK_RETENTION_DAYS`）；脱敏用量元数据（`usage_events`，不含参数与输出正文）默认保留 **210 天**以支撑近 6 个月趋势统计，审计日志默认保留 **90 天**（`RCM_AUDIT_RETENTION_DAYS`），DCR 注册客户端默认保留 **30 天**（`RCM_DCR_CLIENT_TTL_DAYS`），均可在环境配置中调整。 |
 | **长轮询与背压策略** | `/device/sync` 默认启用 **HTTP Long Polling**（`RCM_LONG_POLL_MS=25000`，兼容旧版短轮询 Agent），Gateway 同步等待窗口默认 **15 秒**（`RCM_SYNC_WAIT_MS=15000`），长任务执行租约默认 **6 分钟**并由 Agent 自动续期（`RCM_TASK_LEASE_MS=360000`）；多租户按用户默认并发上限 `RCM_MAX_USER_ACTIVE=8`、排队上限 `RCM_MAX_USER_WAITING=128`。 |
+| **租户限流与安装包分流** | Gateway 按用户限制 `/mcp`（`RCM_MCP_RATE_LIMIT_PER_MIN=600`）和 `/manage/api/*`（`RCM_DASHBOARD_RATE_LIMIT_PER_MIN=180`）每分钟请求数，超限返回 `429 Retry-After`。设置 `INSTALL_TGZ_URL` 后 `/install/agent.tgz` 直接返回 `302` 跳转到外部 CDN/对象存储，不占业务带宽。 |
 | **月度软配额告警** | 可选配置 `RCM_MONTHLY_SOFT_QUOTA`（正整数；未配置或 `0` 表示关闭）。当月调用量达到 **80%** 阈值时，`/manage` 控制台与 `who_am_i` 工具将返回非阻断软告警（默认不阻断任何自建工具调用）。 |
 | **Free / Pro 套餐与兑换码** | 普通用户默认为 **Free（10,000 次有效设备调用/月，每月 1 日 00:00 UTC 重置）**；到达设备并完成执行的工具/资源调用计 1 次，控制工具与失败超时不计次。达 80% 返回提醒，达 100% 暂停新设备调用（保持设备配对不断开，`who_am_i` / `list_devices` 仍可用）。用户可在 `/manage`「套餐与计费」输入 **Pro 兑换码**（月卡/季卡/年卡/永久卡）自助升级，限时 Pro 到期自动降级回 Free。 |
 | **管理员后台治理** | `role = admin` 账号登录 `/manage` 后可使用专属「管理后台」分组（全站概览、用户与套餐、邀请码与兑换码、全站设备与审计、系统策略），支持用户启停、强制踢下线、一键调整套餐/单用户配额、批量生成与作废邀请码/Pro 兑换码、跨租户紧急撤销设备以及在线调整注册策略、Free 默认配额与正文保留时长（所有 `/manage/api/admin/*` 接口对非管理员返回 `403`）。 |
-| **紧急撤销与诊断** | 控制台 `/manage` 可按用户撤销单台设备、全部设备或 OAuth 授权，管理员还可停用异常成员账号；客户端可使用 `remote --report` 导出脱敏诊断包。 |
+| **紧急撤销与诊断** | 控制台 `/manage` 可按用户撤销单台设备、全部设备或 OAuth 授权，管理员还可停用异常成员账号；离线设备卡片内置排查指引（含 `remote-command status` 与 `remote-command remote --report` 复制命令），客户端执行 `remote --report` 会输出 `[PASS]` / `[WARN]` / `[FAIL]` 终端自检摘要与修复建议，并同步导出脱敏诊断包。 |
 
 真实域名生产验收建议覆盖：外网 TLS 证书、真实 Google OIDC 管理员与邀请用户登录、真实 ChatGPT 账号接入、一次读操作、一次本机审批操作、一次后台任务查询及一次备份恢复演练。当前已验证环境与待测项见 [验收记录](verification.md)。

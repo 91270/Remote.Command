@@ -1,9 +1,10 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { readFile } from 'node:fs/promises';
+import { gzipSync } from 'node:zlib';
 import { z } from 'zod';
 import { handleAdminApi } from './admin-api.js';
 import { HttpError, json, readJson } from './http.js';
-import { approvalModes, capabilities, match, projectVersion, secret, terminal, uuid, type ApprovalMode, type Capability } from './protocol.js';
+import { approvalModes, remoteApprovalModes, capabilities, hash, match, projectVersion, secret, terminal, uuid, type ApprovalMode, type RemoteApprovalMode, type Capability } from './protocol.js';
 import { ipDigest, type RateLimiter } from './rate-limit.js';
 import { evaluateMonthlySoftQuota, type Store, type UserRecord } from './store.js';
 
@@ -16,21 +17,79 @@ const redeemCodeInput = z.string().trim().min(4).max(64).regex(/^[A-Za-z0-9-]+$/
 const assets = new Map([
   ['/manage/assets/dashboard.css', ['dashboard.css', 'text/css; charset=utf-8']],
   ['/manage/assets/dashboard.js', ['dashboard.js', 'text/javascript; charset=utf-8']],
+  ['/manage/assets/dashboard/state.js', ['dashboard/state.js', 'text/javascript; charset=utf-8']],
+  ['/manage/assets/dashboard/core.js', ['dashboard/core.js', 'text/javascript; charset=utf-8']],
+  ['/manage/assets/dashboard/devices.js', ['dashboard/devices.js', 'text/javascript; charset=utf-8']],
+  ['/manage/assets/dashboard/usage.js', ['dashboard/usage.js', 'text/javascript; charset=utf-8']],
+  ['/manage/assets/dashboard/tasks.js', ['dashboard/tasks.js', 'text/javascript; charset=utf-8']],
+  ['/manage/assets/dashboard/admin.js', ['dashboard/admin.js', 'text/javascript; charset=utf-8']],
   ['/assets/landing.css', ['landing.css', 'text/css; charset=utf-8']],
   ['/assets/landing.js', ['landing.js', 'text/javascript; charset=utf-8']]
 ]);
 
-type DashboardConfig = { origin: string; googleEnabled?: boolean; rateLimiter?: RateLimiter; monthlySoftQuota?: number | null; defaultResultTtlMinutes?: number };
+export type PublicGatewayHealth = {
+  status: 'ok' | 'degraded';
+  version: string;
+  uptimeSec: number;
+  dbOk: boolean;
+};
+
+export type SystemHealthSnapshot = {
+  status: 'ok' | 'degraded';
+  gatewayVersion: string;
+  nodeVersion: string;
+  startedAt: string;
+  uptimeSec: number;
+  memory: { rssBytes: number; heapUsedBytes: number; heapTotalBytes: number };
+  eventLoop: { p50Ms: number; p99Ms: number; maxMs: number };
+  syncHub: { activeLongPolls: number; activeTaskWaiters: number };
+  sqlite: { ok: boolean; dbBytes: number; walBytes: number; shmBytes: number; totalBytes: number; journalMode: string };
+  rateLimiter: { totalHits: number; activeKeys: number; maxKeys: number; buckets: Record<string, number> };
+};
+
+type DashboardConfig = {
+  origin: string;
+  googleEnabled?: boolean;
+  rateLimiter?: RateLimiter;
+  monthlySoftQuota?: number | null;
+  defaultResultTtlMinutes?: number;
+  getSystemHealth?: () => SystemHealthSnapshot;
+};
 type Session = { digest: string; csrf: string; user: UserRecord };
 type DeviceVerification = {
-  preview(code: string): { deviceName: string; expiresAt: string } | undefined;
-  verify(code: string, name: string | undefined, caps: Capability[], approve: boolean, userId?: string, approvalMode?: ApprovalMode): { status: string; deviceName: string };
+  preview(code: string): { deviceName: string; expiresAt: string; workspace?: string } | undefined;
+  verify(code: string, name: string | undefined, caps: Capability[], approve: boolean, userId?: string, approvalMode?: ApprovalMode, remoteApprovalMode?: RemoteApprovalMode): { status: string; deviceName: string; deviceId?: string };
 };
 
 export class Dashboard {
   private readonly cookieName: string;
+  private readonly startedAt = Date.now();
+  private readonly assetCache = new Map<string, { raw: Buffer; gzip: Buffer; etag: string }>();
   constructor(private readonly store: Store, private readonly config: DashboardConfig, private readonly deviceFlow?: DeviceVerification) {
     this.cookieName = config.origin.startsWith('https:') ? '__Host-rcm_dashboard' : 'rcm_dashboard';
+  }
+
+  private systemHealth(): SystemHealthSnapshot {
+    if (this.config.getSystemHealth) return this.config.getSystemHealth();
+    const sqlite = this.store.storageStats();
+    const mem = process.memoryUsage();
+    const rl = this.config.rateLimiter?.stats() ?? { totalHits: 0, activeKeys: 0, maxKeys: 0, buckets: {} };
+    return {
+      status: sqlite.ok ? 'ok' : 'degraded',
+      gatewayVersion: projectVersion,
+      nodeVersion: process.version,
+      startedAt: new Date(this.startedAt).toISOString(),
+      uptimeSec: Math.max(0, Math.floor((Date.now() - this.startedAt) / 1000)),
+      memory: {
+        rssBytes: mem.rss,
+        heapUsedBytes: mem.heapUsed,
+        heapTotalBytes: mem.heapTotal
+      },
+      eventLoop: { p50Ms: 0, p99Ms: 0, maxMs: 0 },
+      syncHub: { activeLongPolls: 0, activeTaskWaiters: 0 },
+      sqlite,
+      rateLimiter: rl
+    };
   }
 
   private cookie(token: string, seconds: number) {
@@ -63,6 +122,36 @@ export class Dashboard {
     }).end(content);
   }
 
+  private async serveAsset(req: IncomingMessage, res: ServerResponse, filename: string, contentType: string) {
+    let cached = this.assetCache.get(filename);
+    if (!cached) {
+      const raw = await readFile(new URL('../web/' + filename, import.meta.url));
+      const gzip = gzipSync(raw);
+      const etag = `"${hash(raw.toString('base64url')).slice(0, 22)}"`;
+      cached = { raw, gzip, etag };
+      this.assetCache.set(filename, cached);
+    }
+    const baseHeaders: Record<string, string> = {
+      'Content-Type': contentType,
+      'Cache-Control': 'public, no-cache',
+      ETag: cached.etag,
+      Vary: 'Accept-Encoding',
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+      'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' https:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+    };
+    if (req.headers['if-none-match'] === cached.etag) {
+      res.writeHead(304, baseHeaders).end();
+      return;
+    }
+    const acceptsGzip = /\bgzip\b/i.test(String(req.headers['accept-encoding'] ?? ''));
+    if (acceptsGzip && cached.gzip.length < cached.raw.length) {
+      res.writeHead(200, { ...baseHeaders, 'Content-Encoding': 'gzip' }).end(cached.gzip);
+      return;
+    }
+    res.writeHead(200, baseHeaders).end(cached.raw);
+  }
+
   async route(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
     if (req.method === 'GET' && url.pathname === '/') {
       await this.page(res, 'landing.html', 'text/html; charset=utf-8');
@@ -70,7 +159,7 @@ export class Dashboard {
     }
     if (req.method === 'GET' && (url.pathname === '/assets/landing.css' || url.pathname === '/assets/landing.js')) {
       const asset = assets.get(url.pathname)!;
-      await this.page(res, asset[0]!, asset[1]!);
+      await this.serveAsset(req, res, asset[0]!, asset[1]!);
       return true;
     }
     if (url.pathname !== '/manage' && !url.pathname.startsWith('/manage/')) return false;
@@ -82,7 +171,7 @@ export class Dashboard {
       }
       const asset = assets.get(url.pathname);
       if (req.method === 'GET' && asset) {
-        await this.page(res, asset[0]!, asset[1]!);
+        await this.serveAsset(req, res, asset[0]!, asset[1]!);
         return true;
       }
       if (!url.pathname.startsWith('/manage/api/')) throw new HttpError(404, 'Not found.');
@@ -100,6 +189,16 @@ export class Dashboard {
 
       const session = this.session(req);
       if (!session) throw new HttpError(401, 'Sign in to manage this Gateway.');
+      if (this.config.rateLimiter) {
+        const rl = this.config.rateLimiter.consume('dashboard_user', session.user.id);
+        if (!rl.allowed) {
+          if (this.config.rateLimiter.shouldAudit('dashboard_user', session.user.id)) {
+            this.store.audit('rate_limited', { bucket: 'dashboard_user', route: url.pathname }, session.user.id);
+          }
+          json(res, 429, { error: `Too many dashboard requests. Try again in ${rl.retryAfterSec} seconds.` }, { 'Retry-After': String(rl.retryAfterSec) });
+          return true;
+        }
+      }
       if (req.method === 'POST' && (!key.safeParse(req.headers['x-csrf-token']).success || !match(String(req.headers['x-csrf-token']), session.csrf)))
         throw new HttpError(403, 'CSRF token is missing or invalid.');
 
@@ -110,7 +209,8 @@ export class Dashboard {
         return await handleAdminApi(req, res, url, {
           store: this.store,
           actor: session.user,
-          defaultResultTtlMinutes: this.config.defaultResultTtlMinutes ?? 30
+          defaultResultTtlMinutes: this.config.defaultResultTtlMinutes ?? 30,
+          getSystemHealth: () => this.systemHealth()
         });
       }
 
@@ -137,6 +237,13 @@ export class Dashboard {
         const monthlyCalls = this.store.monthlyCalls(userId);
         const softQuota = evaluateMonthlySoftQuota(monthlyCalls, this.config.monthlySoftQuota);
         const planQuota = this.store.getUserPlanStatus(userId);
+        const health = this.systemHealth();
+        const gatewayHealth: PublicGatewayHealth = {
+          status: health.status,
+          version: projectVersion,
+          uptimeSec: health.uptimeSec,
+          dbOk: health.sqlite.ok
+        };
         json(res, 200, {
           devices,
           taskCounts,
@@ -145,6 +252,10 @@ export class Dashboard {
           softQuota,
           planQuota,
           activeTasks: Object.entries(taskCounts).filter(([status]) => !terminal.some(value => value === status)).reduce((sum, [, count]) => sum + count, 0),
+          oauthClientCount: this.store.countAuthorizedOAuthClients(userId),
+          pendingEnrollments: this.store.listPendingDeviceEnrollments(userId),
+          deviceOnboarding: this.store.deviceCallSummaries(userId),
+          gatewayHealth,
           mcpUrl: this.config.origin + '/mcp',
           gatewayVersion: projectVersion,
           serverTime: new Date().toISOString()
@@ -215,8 +326,7 @@ export class Dashboard {
       if (req.method === 'GET' && url.pathname === '/manage/api/tasks') {
         const selected = url.searchParams.get('device');
         if (selected) uuid.parse(selected);
-        const tasks = this.store.recentTasks(60, selected ?? undefined, userId)
-          .map(task => ({ ...task, output: undefined, result: undefined }));
+        const tasks = this.store.recentTaskSummaries(60, selected ?? undefined, userId);
         json(res, 200, { tasks });
         return true;
       }
@@ -229,12 +339,14 @@ export class Dashboard {
         const input = z.strictObject({
           name: deviceName,
           capabilities: z.array(z.enum(capabilities)).min(1).max(3),
-          approvalMode: z.enum(approvalModes).optional()
+          approvalMode: z.enum(approvalModes).optional(),
+          remoteApprovalMode: z.enum(remoteApprovalModes).optional()
         }).parse(await readJson(req, 4096));
         if (new Set(input.capabilities).size !== input.capabilities.length) throw new HttpError(400, 'Duplicate capability.');
         const approvalMode = input.approvalMode ?? 'client';
-        const token = this.store.invite(input.name, input.capabilities, userId, approvalMode);
-        json(res, 201, { token, expiresAt: new Date(Date.now() + 600000).toISOString(), capabilities: input.capabilities, approvalMode });
+        const remoteApprovalMode = input.remoteApprovalMode ?? 'full';
+        const token = this.store.invite(input.name, input.capabilities, userId, approvalMode, remoteApprovalMode);
+        json(res, 201, { token, expiresAt: new Date(Date.now() + 600000).toISOString(), capabilities: input.capabilities, approvalMode, remoteApprovalMode });
         return true;
       }
       if (req.method === 'POST' && url.pathname === '/manage/api/device-preview') {
@@ -252,11 +364,12 @@ export class Dashboard {
           name: deviceName.optional(),
           capabilities: z.array(z.enum(capabilities)).min(1).max(3),
           approve: z.boolean(),
-          approvalMode: z.enum(approvalModes).optional()
+          approvalMode: z.enum(approvalModes).optional(),
+          remoteApprovalMode: z.enum(remoteApprovalModes).optional()
         }).parse(await readJson(req, 4096));
         if (new Set(input.capabilities).size !== input.capabilities.length) throw new HttpError(400, 'Duplicate capability.');
         let result;
-        try { result = this.deviceFlow.verify(input.user_code, input.name, input.capabilities, input.approve, userId, input.approvalMode ?? 'client'); }
+        try { result = this.deviceFlow.verify(input.user_code, input.name, input.capabilities, input.approve, userId, input.approvalMode ?? 'client', input.remoteApprovalMode ?? 'full'); }
         catch (error) { throw new HttpError(400, error instanceof Error ? error.message : 'Device pairing failed.'); }
         json(res, 200, result);
         return true;
@@ -271,7 +384,18 @@ export class Dashboard {
         json(res, 200, { ok: true, ...this.store.clearRevokedDevices(userId) });
         return true;
       }
-      const deviceAction = /^\/manage\/api\/devices\/([^/]+)\/(rename|revoke|delete|approval-mode|policy)$/.exec(url.pathname);
+      const deleteRuleAction = /^\/manage\/api\/devices\/([^/]+)\/approval-rules\/([^/]+)\/delete$/.exec(url.pathname);
+      if (req.method === 'POST' && deleteRuleAction) {
+        const deviceId = uuid.parse(deleteRuleAction[1]);
+        const ruleId = uuid.parse(deleteRuleAction[2]);
+        z.strictObject({}).parse(await readJson(req, 4096));
+        if (!this.store.deleteDeviceApprovalRule(deviceId, ruleId, userId)) {
+          throw new HttpError(404, 'Approval rule not found.');
+        }
+        json(res, 200, { ok: true });
+        return true;
+      }
+      const deviceAction = /^\/manage\/api\/devices\/([^/]+)\/(rename|revoke|delete|approval-mode|remote-approval-mode|policy)$/.exec(url.pathname);
       if (req.method === 'POST' && deviceAction) {
         const id = uuid.parse(deviceAction[1]);
         if (deviceAction[2] === 'revoke') {
@@ -283,11 +407,21 @@ export class Dashboard {
         } else if (deviceAction[2] === 'policy') {
           const input = z.strictObject({
             capabilities: z.array(z.enum(capabilities)).min(1).max(3),
-            approvalMode: z.enum(approvalModes)
+            approvalMode: z.enum(approvalModes),
+            remoteApprovalMode: z.enum(remoteApprovalModes).optional()
           }).parse(await readJson(req, 4096));
           if (new Set(input.capabilities).size !== input.capabilities.length) throw new HttpError(400, 'Duplicate capability.');
-          if (!this.store.setDevicePolicy(id, input.capabilities, input.approvalMode, userId)) throw new HttpError(404, 'Device is unknown or revoked.');
-          json(res, 200, { ok: true, capabilities: input.capabilities, approvalMode: input.approvalMode });
+          if (!this.store.setDevicePolicy(id, input.capabilities, input.approvalMode, userId, input.remoteApprovalMode)) {
+            throw new HttpError(404, 'Device is unknown or revoked.');
+          }
+          json(res, 200, { ok: true, capabilities: input.capabilities, approvalMode: input.approvalMode, ...(input.remoteApprovalMode ? { remoteApprovalMode: input.remoteApprovalMode } : {}) });
+          return true;
+        } else if (deviceAction[2] === 'remote-approval-mode') {
+          const input = z.strictObject({ remoteApprovalMode: z.enum(remoteApprovalModes) }).parse(await readJson(req, 4096));
+          if (!this.store.setDeviceRemoteApprovalMode(id, input.remoteApprovalMode, userId)) {
+            throw new HttpError(404, 'Device is unknown or revoked.');
+          }
+          json(res, 200, { ok: true, remoteApprovalMode: input.remoteApprovalMode });
           return true;
         } else if (deviceAction[2] === 'approval-mode') {
           const input = z.strictObject({ approvalMode: z.enum(approvalModes) }).parse(await readJson(req, 4096));
@@ -301,15 +435,33 @@ export class Dashboard {
         json(res, 200, { ok: true });
         return true;
       }
-      const taskAction = /^\/manage\/api\/tasks\/([^/]+)(\/cancel)?$/.exec(url.pathname);
+      const taskAction = /^\/manage\/api\/tasks\/([^/]+)(?:\/(cancel|approve|deny))?$/.exec(url.pathname);
       if (taskAction && (req.method === 'GET' && !taskAction[2] || req.method === 'POST' && taskAction[2])) {
         const id = uuid.parse(taskAction[1]);
         const task = this.store.task(id, userId);
         if (!task) throw new HttpError(404, 'Task is unknown or expired.');
         if (req.method === 'POST') {
-          z.strictObject({}).parse(await readJson(req, 4096));
-          json(res, 200, this.store.cancel(id, userId));
-        } else json(res, 200, this.store.view(task));
+          if (taskAction[2] === 'approve' || taskAction[2] === 'deny') {
+            const input = z.strictObject({
+              digest: z.string().min(1).max(128).optional(),
+              remember: z.boolean().optional()
+            }).parse(await readJson(req, 4096));
+            try {
+              const updated = this.store.decideRemoteApproval(id, taskAction[2], userId, input);
+              json(res, 200, updated);
+            } catch (error) {
+              const status = typeof (error as { statusCode?: unknown }).statusCode === 'number'
+                ? (error as { statusCode: number }).statusCode
+                : 400;
+              throw new HttpError(status, error instanceof Error ? error.message : 'Approval request failed.');
+            }
+          } else {
+            z.strictObject({}).parse(await readJson(req, 4096));
+            json(res, 200, this.store.cancel(id, userId));
+          }
+        } else {
+          json(res, 200, this.store.view(task));
+        }
         return true;
       }
       if (req.method === 'GET' && url.pathname === '/manage/api/oauth/clients') {

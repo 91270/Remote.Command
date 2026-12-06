@@ -36,7 +36,12 @@ The Gateway exclusively authenticates users via **Google OIDC** (no local passwo
 
 ### 1.3 Prepare Deployment Directory, Secrets & Start Gateway
 
-1. Create a deployment directory on the server and place [compose.yaml](../compose.yaml) there (or download `remote-command-<version>-compose.yaml` from a GitHub Release and save it as `compose.yaml`). If your GHCR package is private, authenticate with `docker login ghcr.io` using a token with `read:packages`.
+1. Create a deployment directory on the server and extract the release bundle `remote-command-<version>-deploy.tar.gz` into it (it includes `compose.yaml`, `deploy/production.env.example`, `deploy/nginx/remote-command.conf`, `scripts/verify-deploy.mjs`, and docs out of the box; alternatively copy those files from the repo). If your GHCR package is private, authenticate with `docker login ghcr.io` using a token with `read:packages`:
+
+```sh
+mkdir -p remote-command && cd remote-command
+tar -xzf /path/to/remote-command-<version>-deploy.tar.gz --strip-components=1
+```
 
 2. Copy [deploy/production.env.example](../deploy/production.env.example) to `.env` beside `compose.yaml` and restrict permissions (automatically read by Docker Compose; **never hardcode real secrets into tracked YAML files or commit `.env` to Git**):
 
@@ -45,12 +50,26 @@ cp deploy/production.env.example .env && chmod 600 .env
 # Edit .env with your production PUBLIC_ORIGIN, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, ADMIN_GOOGLE_EMAILS, and TRUST_PROXY=1
 ```
 
-   - **`ADMIN_GOOGLE_EMAILS` (strongly recommended)**: Comma-separated list of Google emails allowed to claim the initial admin role on an empty database. If left empty, the very first Google user to sign in becomes admin.
+   - **`ADMIN_GOOGLE_EMAILS` (strongly recommended)**: Comma-separated list of Google emails allowed to claim the initial admin role on an empty database. When set, any other Google account signing in before initialization is rejected with `403`; if left empty, the first Google user to sign in becomes admin.
    - **`TRUST_PROXY=1`**: Enable when running behind Nginx or another trusted reverse proxy so rate limiters inspect `X-Forwarded-For` / `X-Real-IP`.
-   - **Port binding hardening**: Default `compose.yaml` maps `"8787:8787"`. If host Nginx proxies local traffic, tighten it to `"127.0.0.1:8787:8787"` so port `8787` is not exposed directly to the public internet.
+   - **`GATEWAY_DATA_DIR` (optional)**: Defaults to `./data` beside `compose.yaml`; set an explicit host path (e.g. `GATEWAY_DATA_DIR=/srv/remote-command/data`) if storing SQLite state elsewhere.
+   - **Port binding & network layout overrides**:
+     - Default `compose.yaml` binds `"${GATEWAY_BIND_IP:-0.0.0.0}:${GATEWAY_PORT:-8787}:8787"` (`0.0.0.0:8787`) so cross-host proxies, hosting panels, and containerized proxies work out of the box. **Ensure your host firewall or cloud security group blocks direct public internet traffic to port `8787`.**
+     - **Same-host Nginx / private IP tightening**: Uncomment `GATEWAY_BIND_IP=127.0.0.1` in `.env` (loopback only), or bind to a private/Tailscale IP such as `GATEWAY_BIND_IP=10.0.0.5`.
+     - **Containerized reverse proxy (Caddy / Traefik / Nginx Proxy Manager sharing a Docker network)**: Create a `compose.override.yaml` in the deployment directory to drop host port publishing and attach to the proxy network (point the proxy upstream to `http://gateway:8787`):
+       ```yaml
+       services:
+         gateway:
+           ports: !reset []
+           networks:
+             - proxy_net
+       networks:
+         proxy_net:
+           external: true
+       ```
    - **OAuth DCR**: ChatGPT and Codex automatically register via `/.well-known/oauth-*` and `/oauth/register`; no static `OAUTH_CLIENT_ID` or `OAUTH_REDIRECT_URIS` are required.
 
-3. Prepare the host data directory. The Gateway container runs as UID/GID `1000:1000` and needs write access:
+3. Prepare the host data directory. The Gateway container runs as UID/GID `1000:1000` and needs write access (adjust `./data` if you set `GATEWAY_DATA_DIR`):
 
 ```sh
 sudo install -d -m 0700 -o 1000 -g 1000 ./data
@@ -96,13 +115,19 @@ sudo nginx -t && sudo systemctl reload nginx
 
 ### 1.5 Initial Sign-In & Production Verification
 
-1. Verify local and public endpoints:
+1. **Run the deployment verification script (recommended)**: If Node.js 24+ is available on the host, run [scripts/verify-deploy.mjs](../scripts/verify-deploy.mjs) from the deployment directory to check configuration, port binding, public HTTPS endpoints, OAuth discovery, and Google callback routing with actionable diagnostics on failure:
+   ```sh
+   node scripts/verify-deploy.mjs
+   # If GATEWAY_BIND_IP=127.0.0.1 is set in .env, pass --require-loopback to enforce loopback binding
+   node scripts/verify-deploy.mjs --require-loopback
+   ```
+2. Manual local and public endpoint checks:
    - Host: `curl -fsS http://127.0.0.1:8787/readyz`
    - Public client: `curl -fsS https://mcp.example.com/readyz`
    - Confirm `https://mcp.example.com/.well-known/oauth-protected-resource/mcp` returns `"resource": "https://mcp.example.com/mcp"`.
-2. **Claim initial admin account**: Open `https://mcp.example.com/manage` in your browser, click **Continue with Google**, and sign in with an email listed in `ADMIN_GOOGLE_EMAILS`.
-3. **Set registration policy**: Under **Members & Invites**, confirm the new-user registration mode (`invite` by default for invite-code activation, `closed`, or `open`).
-4. **Pair Devices & Connect ChatGPT**: Install the matching Agent version on your target machine per [README Quick Start](../README.md) and connect ChatGPT to `https://mcp.example.com/mcp` using OAuth.
+3. **Claim initial admin account**: Open `https://mcp.example.com/manage` in your browser, click **Continue with Google**, and sign in with an email listed in `ADMIN_GOOGLE_EMAILS` (unlisted accounts receive `403`).
+4. **Set registration policy**: Under **Members & Invites**, confirm the new-user registration mode (`invite` by default for invite-code activation, `closed`, or `open`).
+5. **Pair Devices & Connect ChatGPT**: Install the matching Agent version on your target machine per [README Quick Start](../README.md) and connect ChatGPT to `https://mcp.example.com/mcp` using OAuth.
 
 ---
 
@@ -206,9 +231,16 @@ Extract with `tar.exe` into a fixed directory, run `npm ci --omit=dev --ignore-s
 | **Linux** | `systemd` user unit | Working `systemd --user` session |
 | **Windows** | Task Scheduler (user logon trigger) | Desktop PowerShell and user task write permission |
 
-- **Subcommands**: `service` supports `install`, `render`, `status`, `start`, `stop`, and `remove`, taking the config file path as argument.
-- **Smooth upgrades**: Extract the new `.tgz` into a fresh folder and run `npm ci`, run `service remove` from the old version, then run `service install` from the new version pointing at the same config file.
+- **Subcommands & fixed launcher**: `service` supports `install`, `render`, `status`, `start`, `stop`, and `remove`, taking the config file path as argument. The installers also maintain a stable entrypoint (`~/.remote-command/bin/remote-command` on macOS/Linux, `%USERPROFILE%\.remote-command\bin\remote-command.cmd` on Windows) so you can run `remote-command status` or `--version` anytime. Interrupted installs can be retried with the exact same command while preserving pairing, workspace, and local policy.
+- **Safe upgrades & rollback**: Installed clients can run `~/.remote-command/bin/remote-command upgrade` (or `--check` first). Upgrades verify staged startup and post-restart service health, automatically rolling back the installation, fixed launcher, and service definition to the previous running version if startup or health checks fail while keeping pairing, workspace, and local policy intact.
 - **Security**: Background Agents run under your OS user account, follow system sleep policy, and stop automatically when unpaired or revoked.
+
+### Local Agent Logs, Preview Opt-In & Cleanup
+
+- **Operational metadata only by default**: While an interactive foreground terminal displays redacted argument and output previews, persistent file logs (`--log-file` or `"logToFile": true`) and background `--service` output (which OS supervisors such as `systemd` journal may persist) **omit command, argument, and result payloads by default**. They retain only troubleshooting metadata—timestamp, `taskId`, tool name, terminal status, duration, and connection/reconnect events—so local logs never outlive the Gateway's 30-minute payload retention window.
+- **Reversible preview opt-in**: To include redacted argument and output previews in persistent logs when debugging, pass `--log-task-previews` on the CLI or set `"logTaskPreviews": true` in `agent.json`. To turn previews back off, set `"logTaskPreviews": false`, remove the key, or pass `--no-log-task-previews` (which overrides the config file).
+- **Log location & rotation**: File logs are written under `<stateDir>/logs/YYYYMMDD-HHmm.log` (default `~/.remote-command/device/logs/`), created with mode `0600` and rotated at 10 MiB across up to 5 files.
+- **Manual cleanup**: To purge historical local log files immediately, stop the Agent and delete `<stateDir>/logs/*.log` (note that `<stateDir>/client-events.jsonl` also stores operational event codes only and never records task payloads).
 
 ---
 
@@ -255,14 +287,15 @@ docker compose up -d --wait gateway
 
 | Check | Verification & Notes |
 | --- | --- |
-| **Health** | `/healthz` (liveness) and `/readyz` (SQLite readiness) return `200`. |
+| **Health** | `/healthz` (liveness) and `/readyz` (SQLite readiness) return `200`. `/manage` shows a public Gateway health pill on the Devices panel, and admins can inspect event-loop latency (p50/p99), online devices & long-poll waiters, memory usage, SQLite DB/WAL size, and rate-limiter blocked hits via **Admin Console → System Health** or `GET /manage/api/admin/health` (`403` for non-admins). |
 | **HTTPS & OAuth** | Verify valid TLS certificates, `/.well-known/oauth-protected-resource/mcp` points to your HTTPS origin, and `/auth/google/start` redirects cleanly to Google. |
 | **Logs & Disk** | Run `docker compose logs --tail 100 gateway` to monitor rate-limit or upstream OIDC errors; check Nginx logs and backup disk capacity. |
 | **Retention** | Completed task payloads (`args` / `output` / `mcp_result`) default to **30 minutes** (`RCM_RESULT_TTL_MINUTES`, set `0` to disable early purge) while task metadata stays **7 days** (`RCM_TASK_RETENTION_DAYS`); desensitized usage metadata (`usage_events`, excluding arguments and outputs) is retained for **210 days** to power 6-month trends, audit logs default to **90 days** (`RCM_AUDIT_RETENTION_DAYS`), and DCR clients to **30 days** (`RCM_DCR_CLIENT_TTL_DAYS`). |
 | **Long Polling & Backpressure** | `/device/sync` uses backward-compatible **HTTP Long Polling** (`RCM_LONG_POLL_MS=25000`), Gateway sync wait defaults to **15s** (`RCM_SYNC_WAIT_MS=15000`), and task leases default to **6 minutes** with automatic Agent renewal (`RCM_TASK_LEASE_MS=360000`). Per-user concurrency and queue caps default to `RCM_MAX_USER_ACTIVE=8` and `RCM_MAX_USER_WAITING=128` (ensure reverse proxies set `proxy_read_timeout 65s;`). |
+| **Per-Tenant Limits & Offload** | Gateway enforces per-user per-minute rate limits on `/mcp` (`RCM_MCP_RATE_LIMIT_PER_MIN=600`) and `/manage/api/*` (`RCM_DASHBOARD_RATE_LIMIT_PER_MIN=180`), returning `429 Retry-After` on bursts. Setting `INSTALL_TGZ_URL` redirects `/install/agent.tgz` with `302` to external storage/CDN to save host egress. |
 | **Monthly Soft Quota Alert** | Optional `RCM_MONTHLY_SOFT_QUOTA` (positive integer; unset or `0` disables). When monthly usage reaches **80%**, both `/manage` and `who_am_i` emit a non-blocking soft alert without interrupting self-hosted calls. |
 | **Free / Pro Plans & Redeem Codes** | Regular users start on **Free (10,000 billable device calls/month, resetting at 00:00 UTC on the 1st)**. Completed device tool/resource executions count as 1 call; control tools and timeouts/cancellations/denials do not count. At 80% a notice is appended; at 100% new device calls are paused while devices remain paired and `who_am_i` / `list_devices` remain available. Users can redeem **Pro codes** (`monthly`/`quarterly`/`yearly`/`lifetime`) in `/manage` → **Plan & billing**, with automatic downgrade to Free upon expiry. |
 | **Admin Console Governance** | Accounts with `role = admin` gain an **Admin Console** section in `/manage` (Overview, Users & Plans, Invites & Redeem Codes, Fleet & Audit, System Policy) to enable/disable users, force sign-outs, override plans/quotas, batch-issue or revoke registration invites and Pro redeem codes, perform cross-tenant emergency device revocations, and update live policies (`registration_mode`, `free_monthly_quota`, `result_ttl_minutes`). All `/manage/api/admin/*` endpoints enforce `403 Forbidden` for regular users. |
-| **Emergency Revoke & Diagnostics** | `/manage` supports revoking individual/all devices and OAuth sessions per user, plus disabling user accounts; Agents can export sanitized bundles with `remote --report`. |
+| **Emergency Revoke & Diagnostics** | `/manage` supports revoking individual/all devices and OAuth sessions per user, plus disabling user accounts. Offline device cards show copyable troubleshooting commands (`remote-command status` and `remote-command remote --report`); running `remote --report` prints a `[PASS]` / `[WARN]` / `[FAIL]` terminal self-check summary with remediation hints while exporting a sanitized diagnostics ZIP. |
 
 Production sign-off should cover: public TLS certificates, Google OIDC admin + invited user login, real ChatGPT MCP connection, one read call, one local-approval call, one background task query, and a backup/restore drill. See [verification.md](verification.md) for recorded verification results.

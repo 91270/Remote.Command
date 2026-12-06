@@ -152,16 +152,30 @@ test('optional rotating file logging writes plain text without ANSI and leaves d
     uiOff.info('console only');
     assert.equal(readdirSync(dir).length, 0);
 
-    const logDir = join(dir, 'logs');
-    const uiOn = createAgentUi({
+    // 1. Default file logging (logTaskPreviews=false): console shows previews, disk log omits payloads
+    const logDir = join(dir, 'logs-default');
+    const consoleOut = [];
+    const consoleErr = [];
+    const uiDefault = createAgentUi({
       color: true,
       logDir,
-      writeOut: () => {},
-      writeErr: () => {}
+      writeOut: line => consoleOut.push(line),
+      writeErr: line => consoleErr.push(line)
     });
-    uiOn.info('hello file logger');
-    uiOn.toolReceived('job-1', 'read_file', { path: 'a.txt', secret: 'xyz' });
-    uiOn.toolFinished('job-1', 'read_file', 'succeeded', 15, 'ok');
+    uiDefault.info('hello file logger');
+    uiDefault.toolReceived('job-1', 'start_process', { command: 'CMD_MARKER_39', arg: 'ARG_MARKER_39', secret: 'xyz' });
+    uiDefault.approvalPromptHeader('APPROVAL_MARKER_39', 'job-1', 'start_process');
+    uiDefault.toolFinished('job-1', 'start_process', 'succeeded', 15, 'OUT_MARKER_39');
+    uiDefault.toolReceived('job-2', 'read_file', { path: 'ARG_FAIL_39' });
+    uiDefault.toolFinished('job-2', 'read_file', 'failed', 8, 'ERR_MARKER_39');
+    uiDefault.gatewayUnreachable('ECONNRESET', 700, 1);
+    uiDefault.gatewayReconnected(1500);
+
+    const visibleConsole = [...consoleOut, ...consoleErr].map(stripAnsi).join('\n');
+    assert.match(visibleConsole, /CMD_MARKER_39/);
+    assert.match(visibleConsole, /OUT_MARKER_39/);
+    assert.match(visibleConsole, /ERR_MARKER_39/);
+    assert.match(visibleConsole, /APPROVAL_MARKER_39/);
 
     const files = readdirSync(logDir);
     assert.equal(files.length, 1);
@@ -169,10 +183,48 @@ test('optional rotating file logging writes plain text without ANSI and leaves d
     const content = readFileSync(logPath, 'utf8');
     assert.ok(!/\x1b\[/.test(content), 'log file must strip ANSI codes');
     assert.match(content, /hello file logger/);
-    assert.match(content, /\[REDACTED\]/);
+    assert.match(content, /taskId=job-1 tool=start_process/);
+    assert.match(content, /taskId=job-1 tool=start_process status=succeeded/);
+    assert.match(content, /taskId=job-2 tool=read_file status=failed/);
+    assert.match(content, /Reconnected to Gateway/);
+    for (const marker of ['CMD_MARKER_39', 'ARG_MARKER_39', 'OUT_MARKER_39', 'ARG_FAIL_39', 'ERR_MARKER_39', 'APPROVAL_MARKER_39', 'xyz']) {
+      assert.equal(content.includes(marker), false, `Default persistent log must not contain ${marker}`);
+    }
     if (process.platform !== 'win32') {
       assert.equal(statSync(logPath).mode & 0o077, 0);
     }
+
+    // 2. serviceMode defaults to metadata-only on stdout/stderr too
+    const svcOut = [];
+    const svcErr = [];
+    const uiSvc = createAgentUi({
+      serviceMode: true,
+      writeOut: line => svcOut.push(line),
+      writeErr: line => svcErr.push(line)
+    });
+    uiSvc.toolReceived('job-svc', 'write_file', { content: 'SVC_SECRET_39' });
+    uiSvc.toolFinished('job-svc', 'write_file', 'succeeded', 12, 'SVC_OUT_39');
+    const svcJoined = [...svcOut, ...svcErr].join('\n');
+    assert.match(svcJoined, /taskId=job-svc tool=write_file status=succeeded/);
+    assert.equal(svcJoined.includes('SVC_SECRET_39'), false);
+    assert.equal(svcJoined.includes('SVC_OUT_39'), false);
+
+    // 3. Explicit opt-in (logTaskPreviews=true) saves redacted previews, and disabling restores metadata-only
+    const optInDir = join(dir, 'logs-optin');
+    const uiOptIn = createAgentUi({
+      color: true,
+      logDir: optInDir,
+      logTaskPreviews: true,
+      writeOut: () => {},
+      writeErr: () => {}
+    });
+    uiOptIn.toolReceived('job-3', 'read_file', { path: 'ARG_OPTIN_39', secret: 'xyz' });
+    uiOptIn.toolFinished('job-3', 'read_file', 'succeeded', 11, 'OUT_OPTIN_39');
+    const optInLog = readFileSync(join(optInDir, readdirSync(optInDir)[0]), 'utf8');
+    assert.match(optInLog, /\[REDACTED\]/);
+    assert.match(optInLog, /ARG_OPTIN_39/);
+    assert.match(optInLog, /OUT_OPTIN_39/);
+    assert.match(optInLog, /taskId=job-3/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
