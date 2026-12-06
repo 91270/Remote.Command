@@ -17,9 +17,9 @@
 
 | 部署方式 | 所需文件 | 说明 |
 | --- | --- | --- |
-| **Docker Compose + 原生 Nginx** | `remote-command-0.8.0-compose.yaml` + Nginx 配置 | 适合直接使用命令行管理 Docker 与 Nginx 的 Linux 服务器 |
+| **Docker Compose + 原生 Nginx** | `remote-command-0.8.1-compose.yaml` + Nginx 配置 | 适合直接使用命令行管理 Docker 与 Nginx 的 Linux 服务器 |
 | **宝塔面板 / 1Panel** | 单个 `compose.yaml` | 适合在面板导入编排并配置图形化反向代理 |
-| **离线镜像 / 源码自建** | `remote-command-0.8.0-deploy.tar.gz` + 离线镜像包 | 无外网环境或需本地构建镜像时选用 |
+| **离线镜像 / 源码自建** | `remote-command-0.8.1-deploy.tar.gz` + 离线镜像包 | 无外网环境或需本地构建镜像时选用 |
 | **本地开发联调** | 仓库源码 + Cloudflare Tunnel | 无公网服务器调试见 [本地开发指南](development.md) |
 
 ### 1.1 前置准备
@@ -50,7 +50,7 @@
 
 ```sh
 mkdir -p remote-command && cd remote-command
-curl -fL https://github.com/91270/Remote.Command/releases/download/v0.8.0/remote-command-0.8.0-compose.yaml -o compose.yaml
+curl -fL https://github.com/91270/Remote.Command/releases/download/v0.8.1/remote-command-0.8.1-compose.yaml -o compose.yaml
 sudo install -d -m 0700 -o 1000 -g 1000 ./data
 ```
 
@@ -77,7 +77,7 @@ docker compose logs --tail 50 gateway
 4. 下载 [Nginx 站点模板](../deploy/nginx/remote-command.conf) 至站点配置目录，替换域名 `mcp.example.com` 与证书路径后重载 Nginx：
 
 ```sh
-sudo curl -fL https://raw.githubusercontent.com/91270/Remote.Command/v0.8.0/deploy/nginx/remote-command.conf -o /etc/nginx/conf.d/remote-command.conf
+sudo curl -fL https://raw.githubusercontent.com/91270/Remote.Command/v0.8.1/deploy/nginx/remote-command.conf -o /etc/nginx/conf.d/remote-command.conf
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
@@ -105,7 +105,7 @@ EOF
 2. 下载 `compose.yaml` 并启动容器（也可直接在宝塔「Docker → 编排」粘贴 [compose.yaml](../compose.yaml) 内容并加载该 `.env`）：
 
 ```sh
-curl -fL https://github.com/91270/Remote.Command/releases/download/v0.8.0/remote-command-0.8.0-compose.yaml -o compose.yaml
+curl -fL https://github.com/91270/Remote.Command/releases/download/v0.8.1/remote-command-0.8.1-compose.yaml -o compose.yaml
 docker compose up -d --wait
 docker compose logs --tail 50 gateway
 ```
@@ -142,7 +142,7 @@ location ^~ /.well-known/oauth- {
 ```sh
 mkdir -p /opt/remote-command && cd /opt/remote-command
 sudo install -d -m 0700 -o 1000 -g 1000 ./data
-curl -fL https://github.com/91270/Remote.Command/releases/download/v0.8.0/remote-command-0.8.0-compose.yaml -o compose.yaml
+curl -fL https://github.com/91270/Remote.Command/releases/download/v0.8.1/remote-command-0.8.1-compose.yaml -o compose.yaml
 cat <<'EOF' > .env && chmod 600 .env
 PUBLIC_ORIGIN=https://mcp.example.com
 GOOGLE_CLIENT_ID=你的_Client_ID
@@ -200,11 +200,11 @@ networks:
 
 ### 使用部署包与离线镜像包
 
-1. 在联网环境从 [GitHub Releases](https://github.com/91270/Remote.Command/releases/tag/v0.8.0) 下载 `remote-command-0.8.0-deploy.tar.gz` 与 `remote-command-0.8.0-gateway-linux-amd64.tar.gz` 上传至目标服务器，解压并准备数据目录：
+1. 在联网环境从 [GitHub Releases](https://github.com/91270/Remote.Command/releases/tag/v0.8.1) 下载 `remote-command-0.8.1-deploy.tar.gz` 与 `remote-command-0.8.1-gateway-linux-amd64.tar.gz` 上传至目标服务器，解压并准备数据目录：
 
 ```sh
 mkdir -p remote-command && cd remote-command
-tar -xzf /path/to/remote-command-0.8.0-deploy.tar.gz --strip-components=1
+tar -xzf /path/to/remote-command-0.8.1-deploy.tar.gz --strip-components=1
 sudo install -d -m 0700 -o 1000 -g 1000 ./data
 ```
 
@@ -217,7 +217,7 @@ cp deploy/production.env.example .env && chmod 600 .env
 3. 导入离线 `linux/amd64` 镜像（标签须与 `compose.yaml` 一致）并启动容器：
 
 ```sh
-docker image load -i /path/to/remote-command-0.8.0-gateway-linux-amd64.tar.gz
+docker image load -i /path/to/remote-command-0.8.1-gateway-linux-amd64.tar.gz
 docker compose up -d --pull never --wait
 ```
 
@@ -244,7 +244,7 @@ docker compose up -d --pull never --wait
 ## 3. 升级与回退
 
 1. **升级前备份**：按第 6 节流程备份并校验 SQLite 快照，保留当前 `compose.yaml`、`.env` 与镜像版本记录。
-2. **拉取并重启**：默认 `compose.yaml` 跟踪 `:latest` 稳定版；保持 `./data` 与 `.env` 不变执行升级（如需锁定或回退指定版本，将 `compose.yaml` 的 `image:` 改为具体标签如 `:0.8.0`）：
+2. **拉取并重启**：默认 `compose.yaml` 跟踪 `:latest` 稳定版；保持 `./data` 与 `.env` 不变执行升级（如需锁定或回退指定版本，将 `compose.yaml` 的 `image:` 改为具体标签如 `:0.8.1`）：
 
 ```sh
 docker compose pull && docker compose up -d --wait

@@ -67,7 +67,7 @@ docker compose -p rcm-verify down
 
 ---
 
-## Remote.Command 0.8.0
+## Remote.Command 0.8.1
 
 ### 自动化验证结果
 

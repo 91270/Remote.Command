@@ -62,7 +62,7 @@ The recommended **Docker Compose + Nginx** workflow is shown below. Expand the s
 
 ```sh
 mkdir -p remote-command && cd remote-command
-curl -fL https://github.com/91270/Remote.Command/releases/download/v0.8.0/remote-command-0.8.0-compose.yaml -o compose.yaml
+curl -fL https://github.com/91270/Remote.Command/releases/download/v0.8.1/remote-command-0.8.1-compose.yaml -o compose.yaml
 sudo install -d -m 0700 -o 1000 -g 1000 ./data
 ```
 
@@ -83,7 +83,7 @@ EOF
 
 ```sh
 docker compose up -d --wait
-sudo curl -fL https://raw.githubusercontent.com/91270/Remote.Command/v0.8.0/deploy/nginx/remote-command.conf -o /etc/nginx/conf.d/remote-command.conf
+sudo curl -fL https://raw.githubusercontent.com/91270/Remote.Command/v0.8.1/deploy/nginx/remote-command.conf -o /etc/nginx/conf.d/remote-command.conf
 ```
 
 Update `mcp.example.com` and the TLS certificate paths inside `/etc/nginx/conf.d/remote-command.conf`, then test and reload Nginx:
@@ -115,7 +115,7 @@ EOF
 2. Download `compose.yaml` and start the container (or paste [compose.yaml](compose.yaml) in **Docker → Compose** referencing this `.env`):
 
 ```sh
-curl -fL https://github.com/91270/Remote.Command/releases/download/v0.8.0/remote-command-0.8.0-compose.yaml -o compose.yaml
+curl -fL https://github.com/91270/Remote.Command/releases/download/v0.8.1/remote-command-0.8.1-compose.yaml -o compose.yaml
 docker compose up -d --wait
 ```
 
@@ -154,7 +154,7 @@ location ^~ /.well-known/oauth- {
 ```sh
 mkdir -p /opt/remote-command && cd /opt/remote-command
 sudo install -d -m 0700 -o 1000 -g 1000 ./data
-curl -fL https://github.com/91270/Remote.Command/releases/download/v0.8.0/remote-command-0.8.0-compose.yaml -o compose.yaml
+curl -fL https://github.com/91270/Remote.Command/releases/download/v0.8.1/remote-command-0.8.1-compose.yaml -o compose.yaml
 cat <<'EOF' > .env && chmod 600 .env
 PUBLIC_ORIGIN=https://mcp.example.com
 GOOGLE_CLIENT_ID=your_web_client_id
@@ -188,13 +188,13 @@ networks:
 <details>
 <summary>Offline Bundle & Source Build</summary>
 
-For offline hosts, download `remote-command-0.8.0-deploy.tar.gz` and `remote-command-0.8.0-gateway-linux-amd64.tar.gz` from [GitHub Releases](https://github.com/91270/Remote.Command/releases/tag/v0.8.0) on an internet-connected machine and transfer them to the server.
+For offline hosts, download `remote-command-0.8.1-deploy.tar.gz` and `remote-command-0.8.1-gateway-linux-amd64.tar.gz` from [GitHub Releases](https://github.com/91270/Remote.Command/releases/tag/v0.8.1) on an internet-connected machine and transfer them to the server.
 
 1. Extract the bundle and prepare `./data`:
 
 ```sh
 mkdir -p remote-command && cd remote-command
-tar -xzf /path/to/remote-command-0.8.0-deploy.tar.gz --strip-components=1
+tar -xzf /path/to/remote-command-0.8.1-deploy.tar.gz --strip-components=1
 sudo install -d -m 0700 -o 1000 -g 1000 ./data
 ```
 
@@ -208,7 +208,7 @@ cp deploy/production.env.example .env && chmod 600 .env
 
 ```sh
 # Option A: load offline Gateway image
-docker image load -i /path/to/remote-command-0.8.0-gateway-linux-amd64.tar.gz
+docker image load -i /path/to/remote-command-0.8.1-gateway-linux-amd64.tar.gz
 
 # Option B: build from source matching the tag in compose.yaml
 # docker build -t ghcr.io/91270/remote.command:latest .
@@ -253,10 +253,10 @@ Once installed, run `remote-command status` (at `~/.remote-command/bin/remote-co
 <details>
 <summary>Manual install (machines with Node.js 24–26)</summary>
 
-Download `remote-command-0.8.0.tgz` from [GitHub Releases](https://github.com/91270/Remote.Command/releases) and run:
+Download `remote-command-0.8.1.tgz` from [GitHub Releases](https://github.com/91270/Remote.Command/releases) and run:
 
 ```sh
-npx --yes --ignore-scripts --package=./remote-command-0.8.0.tgz remote-command remote
+npx --yes --ignore-scripts --package=./remote-command-0.8.1.tgz remote-command remote
 ```
 
 </details>

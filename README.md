@@ -62,7 +62,7 @@ flowchart LR
 
 ```sh
 mkdir -p remote-command && cd remote-command
-curl -fL https://github.com/91270/Remote.Command/releases/download/v0.8.0/remote-command-0.8.0-compose.yaml -o compose.yaml
+curl -fL https://github.com/91270/Remote.Command/releases/download/v0.8.1/remote-command-0.8.1-compose.yaml -o compose.yaml
 sudo install -d -m 0700 -o 1000 -g 1000 ./data
 ```
 
@@ -83,7 +83,7 @@ EOF
 
 ```sh
 docker compose up -d --wait
-sudo curl -fL https://raw.githubusercontent.com/91270/Remote.Command/v0.8.0/deploy/nginx/remote-command.conf -o /etc/nginx/conf.d/remote-command.conf
+sudo curl -fL https://raw.githubusercontent.com/91270/Remote.Command/v0.8.1/deploy/nginx/remote-command.conf -o /etc/nginx/conf.d/remote-command.conf
 ```
 
 将 `/etc/nginx/conf.d/remote-command.conf` 中的域名 `mcp.example.com` 与证书路径替换为你的实际配置，随后检查并重载 Nginx：
@@ -115,7 +115,7 @@ EOF
 2. 下载 `compose.yaml` 并启动 Gateway（也可在宝塔「Docker → 编排」直接粘贴 [compose.yaml](compose.yaml) 内容并加载该目录 `.env`）：
 
 ```sh
-curl -fL https://github.com/91270/Remote.Command/releases/download/v0.8.0/remote-command-0.8.0-compose.yaml -o compose.yaml
+curl -fL https://github.com/91270/Remote.Command/releases/download/v0.8.1/remote-command-0.8.1-compose.yaml -o compose.yaml
 docker compose up -d --wait
 ```
 
@@ -154,7 +154,7 @@ location ^~ /.well-known/oauth- {
 ```sh
 mkdir -p /opt/remote-command && cd /opt/remote-command
 sudo install -d -m 0700 -o 1000 -g 1000 ./data
-curl -fL https://github.com/91270/Remote.Command/releases/download/v0.8.0/remote-command-0.8.0-compose.yaml -o compose.yaml
+curl -fL https://github.com/91270/Remote.Command/releases/download/v0.8.1/remote-command-0.8.1-compose.yaml -o compose.yaml
 cat <<'EOF' > .env && chmod 600 .env
 PUBLIC_ORIGIN=https://mcp.example.com
 GOOGLE_CLIENT_ID=你的_Client_ID
@@ -197,13 +197,13 @@ proxy_read_timeout 65s;
 <details>
 <summary>离线部署与源码自建</summary>
 
-服务器无法直连 GitHub 或 GHCR 时，可在联网机器从 [GitHub Releases](https://github.com/91270/Remote.Command/releases/tag/v0.8.0) 下载 `remote-command-0.8.0-deploy.tar.gz` 与离线镜像 `remote-command-0.8.0-gateway-linux-amd64.tar.gz` 并上传至服务器。
+服务器无法直连 GitHub 或 GHCR 时，可在联网机器从 [GitHub Releases](https://github.com/91270/Remote.Command/releases/tag/v0.8.1) 下载 `remote-command-0.8.1-deploy.tar.gz` 与离线镜像 `remote-command-0.8.1-gateway-linux-amd64.tar.gz` 并上传至服务器。
 
 1. 解压部署包并准备 `./data` 目录：
 
 ```sh
 mkdir -p remote-command && cd remote-command
-tar -xzf /path/to/remote-command-0.8.0-deploy.tar.gz --strip-components=1
+tar -xzf /path/to/remote-command-0.8.1-deploy.tar.gz --strip-components=1
 sudo install -d -m 0700 -o 1000 -g 1000 ./data
 ```
 
@@ -228,7 +228,7 @@ GATEWAY_BIND_IP=127.0.0.1
 
 ```sh
 # 方式 A：导入离线 Gateway 镜像
-docker image load -i /path/to/remote-command-0.8.0-gateway-linux-amd64.tar.gz
+docker image load -i /path/to/remote-command-0.8.1-gateway-linux-amd64.tar.gz
 
 # 方式 B：从当前源码构建（标签须与 compose.yaml 一致）
 # docker build -t ghcr.io/91270/remote.command:latest .
@@ -273,10 +273,10 @@ sudo nginx -t && sudo systemctl reload nginx
 <details>
 <summary>手动离线安装（设备已安装 Node.js 24–26）</summary>
 
-从 [GitHub Releases](https://github.com/91270/Remote.Command/releases) 下载 `remote-command-0.8.0.tgz` 后运行：
+从 [GitHub Releases](https://github.com/91270/Remote.Command/releases) 下载 `remote-command-0.8.1.tgz` 后运行：
 
 ```sh
-npx --yes --ignore-scripts --package=./remote-command-0.8.0.tgz remote-command remote
+npx --yes --ignore-scripts --package=./remote-command-0.8.1.tgz remote-command remote
 ```
 
 </details>
