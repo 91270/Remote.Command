@@ -1876,13 +1876,16 @@ test('Gateway advertises built-in serverInfo.icons and validates optional MCP_IC
     assert.equal(defaultInfo?.name, 'remote-command');
     assert.equal(defaultInfo?.websiteUrl, origin);
     assert.deepEqual(defaultInfo?.icons, [
-      { src: `${origin}/icon.png`, mimeType: 'image/png', sizes: ['192x192'] },
+      { src: `${origin}/icon.png`, mimeType: 'image/png', sizes: ['256x256'] },
       { src: `${origin}/favicon.svg`, mimeType: 'image/svg+xml', sizes: ['any'] }
     ]);
 
     const iconPngRes = await fetch(origin + '/icon.png');
     assert.equal(iconPngRes.status, 200);
     assert.equal(iconPngRes.headers.get('content-type'), 'image/png');
+    const iconPngBuf = Buffer.from(await iconPngRes.arrayBuffer());
+    assert.equal(iconPngBuf.readUInt32BE(16), 256);
+    assert.equal(iconPngBuf.readUInt32BE(20), 256);
     assert.equal((await fetch(origin + '/favicon.svg')).status, 200);
     assert.equal((await fetch(origin + '/favicon.ico')).status, 200);
 

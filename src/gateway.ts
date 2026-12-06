@@ -148,7 +148,7 @@ const mcpIconMimeType = mcpIconUrl ? inferIconMimeType(mcpIconUrl) : undefined;
 const serverIcons: Icon[] = mcpIconUrl
   ? [{ src: mcpIconUrl, ...(mcpIconMimeType ? { mimeType: mcpIconMimeType } : {}) }]
   : [
-      { src: `${origin}/icon.png`, mimeType: 'image/png', sizes: ['192x192'] },
+      { src: `${origin}/icon.png`, mimeType: 'image/png', sizes: ['256x256'] },
       { src: `${origin}/favicon.svg`, mimeType: 'image/svg+xml', sizes: ['any'] }
     ];
 const bindHost = env.BIND_HOST ?? '127.0.0.1';
