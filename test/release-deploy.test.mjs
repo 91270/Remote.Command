@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseEnvFile, verifyDeploy, DeployCheckError } from '../scripts/verify-deploy.mjs';
 import { verifyReleaseBundle } from '../scripts/verify-release-bundle.mjs';
+import { VERSION_FILES, bumpVersion, checkVersions } from '../scripts/bump-version.mjs';
 
 const root = resolve('.');
 
@@ -557,10 +558,70 @@ test('verifyReleaseBundle extracts packaged .tgz, pairs packaged Agent over TLS,
   }
 });
 
-test('CI publish workflow pushes :latest alongside stable version tag', async () => {
+test('CI workflow parallelizes Linux unit/E2E tests, auto-publishes new main versions with Buildx cache, and pushes :latest', async () => {
   const workflow = await readFile(join(root, '.github/workflows/ci.yml'), 'utf8');
+  assert.match(workflow, /^\s*test-unit:/m);
+  assert.match(workflow, /^\s*test-e2e:/m);
+  assert.match(workflow, /timeout-minutes: 8/);
+  assert.match(workflow, /node scripts\/run-tests\.mjs --fast/);
+  assert.match(workflow, /node scripts\/run-tests\.mjs --unit/);
+  assert.match(workflow, /node scripts\/run-tests\.mjs --e2e/);
+  assert.match(workflow, /auto_publish=true/);
+  assert.match(workflow, /skip_tests:/);
+  assert.match(workflow, /--with-image --prebuilt-image/);
   assert.match(workflow, /latest_image="ghcr\.io\/\$repository:latest"/);
   assert.match(workflow, /\[\[ "\$version" =~ \^\[0-9\]\+\\\.\[0-9\]\+\\\.\[0-9\]\+\$ \]\]/);
   assert.match(workflow, /docker tag "remote-command:\$version" "\$latest_image"/);
   assert.match(workflow, /docker push "\$latest_image"/);
+});
+
+test('bump-version helper updates all 11 files while keeping dependency versions untouched and detects drift', async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'rcm-bump-version-'));
+  try {
+    for (const relPath of VERSION_FILES) {
+      await mkdir(join(temp, relPath, '..'), { recursive: true });
+      await copyFile(join(root, relPath), join(temp, relPath));
+    }
+
+    const initial = await checkVersions(temp);
+    assert.deepEqual(initial.mismatches, []);
+
+    await assert.rejects(() => bumpVersion(temp, 'not-a-semver'), /Invalid semantic version/);
+
+    const changed = await bumpVersion(temp, '0.7.3');
+    assert.equal(changed.length, VERSION_FILES.length);
+
+    const after = await checkVersions(temp);
+    assert.equal(after.version, '0.7.3');
+    assert.deepEqual(after.mismatches, []);
+
+    const rootLock = JSON.parse(await readFile(join(temp, 'package-lock.json'), 'utf8'));
+    assert.equal(rootLock.version, '0.7.3');
+    assert.equal(rootLock.packages[''].version, '0.7.3');
+    assert.equal(rootLock.packages['node_modules/cookie']?.version, '0.7.2');
+
+    const gatewayLock = JSON.parse(await readFile(join(temp, 'deploy/gateway/package-lock.json'), 'utf8'));
+    assert.equal(gatewayLock.version, '0.7.3');
+    assert.equal(gatewayLock.packages[''].version, '0.7.3');
+    assert.equal(gatewayLock.packages['node_modules/cookie']?.version, '0.7.2');
+
+    const verificationZh = await readFile(join(temp, 'docs/verification.md'), 'utf8');
+    assert.match(verificationZh, /^## Remote\.Command 0\.3\.0$/m);
+    assert.match(verificationZh, /^## Remote\.Command 0\.7\.3$/m);
+
+    await writeFile(join(temp, 'README.md'), (await readFile(join(temp, 'README.md'), 'utf8')).replace('0.7.3', '0.7.2'));
+    const drifted = await checkVersions(temp);
+    assert.ok(drifted.mismatches.some(m => m.startsWith('README.md:')));
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('package-release rejects --prebuilt-image without --with-image', () => {
+  const res = spawnSync(process.execPath, [join(root, 'scripts/package-release.mjs'), '--prebuilt-image', 'remote-command:test'], {
+    cwd: root,
+    encoding: 'utf8'
+  });
+  assert.notEqual(res.status, 0);
+  assert.match(res.stderr, /--with-image \[--prebuilt-image <tag>\]/);
 });

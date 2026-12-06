@@ -22,6 +22,10 @@ on:
         description: 发布带版本号的 Gateway 镜像和 Release 文件
         type: boolean
         default: false
+      skip_tests:
+        description: 跳过测试直接打包/发布（仅限已在当前提交通过验证时用于补发）
+        type: boolean
+        default: false
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
@@ -36,15 +40,28 @@ jobs:
       installer: ${{ steps.filter.outputs.installer }}
       approval: ${{ steps.filter.outputs.approval }}
       compose: ${{ steps.filter.outputs.compose }}
+      version: ${{ steps.filter.outputs.version }}
+      auto_publish: ${{ steps.filter.outputs.auto_publish }}
     steps:
       - name: 检出提交历史以计算变更路径
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          fetch-tags: true
       - name: 计算触发的测试范围
         id: filter
         shell: bash
         run: |
+          version=$(node -p 'JSON.parse(require("fs").readFileSync("package.json","utf8")).version')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          auto_publish=false
+          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref_name }}" = "${{ github.event.repository.default_branch }}" ]; then
+            if ! git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+              auto_publish=true
+            fi
+          fi
+          echo "auto_publish=$auto_publish" >> "$GITHUB_OUTPUT"
+
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "${{ github.ref_name }}" = "main" ] || { [ "${{ github.event_name }}" = "pull_request" ] && [ "${{ github.base_ref }}" = "main" ]; }; then
             echo "installer=true" >> "$GITHUB_OUTPUT"
             echo "approval=true" >> "$GITHUB_OUTPUT"
@@ -76,23 +93,24 @@ jobs:
           installer=false
           approval=false
           compose=false
-          if printf '%s\n' "$files" | grep -Eq '^(src/(installer|agent-service|agent-upgrade|remote-cli)\.ts|scripts/package-(client|release)\.mjs|test/(install-recovery|agent-upgrade|service)\.test\.mjs|\.github/workflows/ci\.yml)$'; then
+          if printf '%s\n' "$files" | grep -Eq '^(src/(installer|agent-service|agent-upgrade|remote-cli)\.ts|scripts/(package-client|package-release|run-tests)\.mjs|test/(install-recovery|agent-upgrade|service)\.test\.mjs|\.github/workflows/ci\.yml)$'; then
             installer=true
           fi
-          if printf '%s\n' "$files" | grep -Eq '^(src/(agent|store|protocol|dashboard|gateway|remote-cli)\.ts|test/(e2e|store|dashboard)\.test\.mjs|\.github/workflows/ci\.yml)$'; then
+          if printf '%s\n' "$files" | grep -Eq '^(src/(agent|store|protocol|dashboard|gateway|remote-cli)\.ts|scripts/run-tests\.mjs|test/(e2e|store|dashboard|dashboard-browser)\.test\.mjs|\.github/workflows/ci\.yml)$'; then
             approval=true
           fi
-          if printf '%s\n' "$files" | grep -Eq '^(Dockerfile|compose\.yaml|deploy/|scripts/(package-release|verify-deploy|verify-release-bundle|backup)\.mjs|test/release-deploy\.test\.mjs|\.github/workflows/ci\.yml)$'; then
+          if printf '%s\n' "$files" | grep -Eq '^(Dockerfile|compose\.yaml|deploy/|scripts/(package-release|bump-version|verify-deploy|verify-release-bundle|backup)\.mjs|test/release-deploy\.test\.mjs|\.github/workflows/ci\.yml)$'; then
             compose=true
           fi
           echo "installer=$installer" >> "$GITHUB_OUTPUT"
           echo "approval=$approval" >> "$GITHUB_OUTPUT"
           echo "compose=$compose" >> "$GITHUB_OUTPUT"
-  test:
-    name: Linux 全量自动化测试
+  test-unit:
+    name: Linux 单元与集成测试
     needs: [changes]
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_tests) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 8
     steps:
       - name: 检出仓库源码
         uses: actions/checkout@v7
@@ -108,25 +126,62 @@ jobs:
           command -v ps >/dev/null || pkgs="$pkgs procps"
           if [ "${{ needs.changes.outputs.approval }}" = "true" ]; then
             command -v openssl >/dev/null || pkgs="$pkgs openssl"
-            command -v python3 >/dev/null || pkgs="$pkgs python3"
           fi
           if [ -n "$pkgs" ]; then
             sudo apt-get update && sudo apt-get install -y --no-install-recommends $pkgs
           fi
       - name: 安装 Node.js 依赖
         run: npm ci --ignore-scripts
-      - name: 运行 Agent 与 Gateway 全量测试
+      - name: 运行单元与集成测试
         env:
           RCM_TEST_LAUNCH: '1'
           RCM_TEST_TLS: ${{ needs.changes.outputs.approval == 'true' && '1' || '0' }}
           RCM_TEST_TTY: ${{ needs.changes.outputs.approval == 'true' && '1' || '0' }}
         run: |
           npm run build
-          node scripts/run-tests.mjs
+          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref_name }}" != "${{ github.event.repository.default_branch }}" ]; then
+            node scripts/run-tests.mjs --fast
+          else
+            node scripts/run-tests.mjs --unit
+          fi
+  test-e2e:
+    name: Linux 端到端测试
+    needs: [changes]
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_tests) && (github.event_name == 'workflow_dispatch' || github.ref_name == 'main' || (github.event_name == 'pull_request' && github.base_ref == 'main')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: 检出仓库源码
+        uses: actions/checkout@v7
+      - name: 配置 Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: 安装 Linux E2E 测试依赖
+        run: |
+          pkgs=""
+          command -v ps >/dev/null || pkgs="$pkgs procps"
+          command -v openssl >/dev/null || pkgs="$pkgs openssl"
+          command -v python3 >/dev/null || pkgs="$pkgs python3"
+          if [ -n "$pkgs" ]; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends $pkgs
+          fi
+      - name: 安装 Node.js 依赖
+        run: npm ci --ignore-scripts
+      - name: 运行 Agent 与 Gateway 端到端测试
+        env:
+          RCM_TEST_LAUNCH: '1'
+          RCM_TEST_TLS: '1'
+          RCM_TEST_TTY: '1'
+        run: |
+          npm run build
+          node scripts/run-tests.mjs --e2e
   test-cross-platform:
     name: 跨平台安装与核心兼容测试
     needs: [changes]
-    if: github.event_name == 'workflow_dispatch' || github.ref_name == 'main' || needs.changes.outputs.installer == 'true'
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_tests) && (github.event_name == 'workflow_dispatch' || github.ref_name == 'main' || (github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'pull_request' && needs.changes.outputs.installer == 'true')) }}
     strategy:
       fail-fast: false
       matrix:
@@ -166,7 +221,7 @@ jobs:
   compose:
     name: Docker Compose 发布包部署与全链路验证
     needs: [changes]
-    if: github.event_name == 'workflow_dispatch' || github.ref_name == 'main' || (github.event_name == 'pull_request' && github.base_ref == 'main') || needs.changes.outputs.compose == 'true'
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_tests) && (github.event_name == 'workflow_dispatch' || github.ref_name == 'main' || (github.event_name == 'pull_request' && github.base_ref == 'main') || needs.changes.outputs.compose == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -384,14 +439,32 @@ jobs:
             --env-file .env \
             --cacert "$nginx_dir/cert.pem" \
             --mock-oidc-url "http://127.0.0.1:$oidc_port"
-  package:
-    name: 生成发布安装包
-    if: github.event_name == 'workflow_dispatch'
-    needs: [test, test-cross-platform, compose]
+  release:
+    name: 打包并发布 Gateway 镜像与 Release
+    needs: [changes, test-unit, test-e2e, test-cross-platform, compose]
+    if: |
+      always() &&
+      needs.changes.result == 'success' &&
+      (
+        github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'push' && github.ref_name == github.event.repository.default_branch && needs.changes.outputs.auto_publish == 'true')
+      ) &&
+      (
+        (github.event_name == 'workflow_dispatch' && inputs.skip_tests) ||
+        (
+          needs.test-unit.result == 'success' &&
+          needs.test-e2e.result == 'success' &&
+          needs.test-cross-platform.result == 'success' &&
+          needs.compose.result == 'success'
+        )
+      )
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    outputs:
-      version: ${{ steps.pkg.outputs.version }}
+    timeout-minutes: 10
+    concurrency:
+      group: publish-release
+    permissions:
+      contents: write
+      packages: write
     steps:
       - name: 检出发布源码
         uses: actions/checkout@v7
@@ -403,12 +476,20 @@ jobs:
           cache-dependency-path: package-lock.json
       - name: 安装发布所需的 Node.js 依赖
         run: npm ci --ignore-scripts
+      - name: 配置 Docker Buildx
+        uses: docker/setup-buildx-action@v4
+      - name: 使用 Buildx 缓存构建 Gateway 镜像
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: remote-command:${{ needs.changes.outputs.version }}
+          cache-from: type=gha,scope=gateway
+          cache-to: type=gha,mode=max,scope=gateway
       - name: 生成包含 Gateway 镜像的发布包
-        id: pkg
-        run: |
-          npm run package:release -- --with-image
-          echo "version=$(node -p 'require("./package.json").version')" >> "$GITHUB_OUTPUT"
-      - name: 上传临时发布产物
+        run: npm run package:release -- --with-image --prebuilt-image "remote-command:${{ needs.changes.outputs.version }}"
+      - name: 上传临时发布产物（非正式发布试运行）
+        if: ${{ !(github.ref_name == github.event.repository.default_branch && ((github.event_name == 'push' && needs.changes.outputs.auto_publish == 'true') || (github.event_name == 'workflow_dispatch' && inputs.publish))) }}
         uses: actions/upload-artifact@v7
         with:
           name: remote-command-release
@@ -421,29 +502,13 @@ jobs:
           if-no-files-found: error
           retention-days: 1
           compression-level: 9
-  publish:
-    name: 发布 Gateway 镜像与 Release
-    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref_name == github.event.repository.default_branch
-    needs: package
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    concurrency:
-      group: publish-release
-    permissions:
-      contents: write
-      packages: write
-    steps:
-      - name: 下载已校验的发布产物
-        uses: actions/download-artifact@v8
-        with:
-          name: remote-command-release
-          path: releases
       - name: 发布 Gateway 镜像并上传 Release 文件
+        if: ${{ github.ref_name == github.event.repository.default_branch && ((github.event_name == 'push' && needs.changes.outputs.auto_publish == 'true') || (github.event_name == 'workflow_dispatch' && inputs.publish)) }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           REGISTRY_USER: ${{ github.actor }}
-          RELEASE_VERSION: ${{ needs.package.outputs.version }}
+          RELEASE_VERSION: ${{ needs.changes.outputs.version }}
         run: |
           version="$RELEASE_VERSION"
           [[ "$version" =~ ^[0-9A-Za-z._-]+$ ]]
@@ -465,7 +530,6 @@ jobs:
           fi
 
           printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$REGISTRY_USER" --password-stdin
-          docker image load -i "$stem-gateway-linux-amd64.tar.gz"
           docker tag "remote-command:$version" "$image"
           docker push "$image"
           if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then

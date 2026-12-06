@@ -260,9 +260,16 @@ docker compose pull && docker compose up -d --wait
 
 ---
 
-## 4. 构建与发布产物
+## 4. 构建、升版与发布产物
 
-从源码生成完整发布产物需要 **Node.js 24–26**、`npm` 与 `tar`；附加 `--with-image` 时还需本机安装 Docker：
+维护者在升级版本号时，可运行一键升版脚本同步所有清单、锁文件与双语文档（`--check` 仅校验是否一致）：
+
+```sh
+npm run version:bump -- <version>
+npm run version:bump -- --check
+```
+
+从源码生成完整发布产物需要 **Node.js 24–26**、`npm` 与 `tar`；附加 `--with-image` 时还需本机安装 Docker（若本机已通过 Buildx 构建镜像，可追加 `--prebuilt-image <tag>` 跳过重复构建）：
 
 ```sh
 npm run package:release -- --with-image
@@ -270,7 +277,7 @@ cd releases
 shasum -a 256 -c remote-command-<version>-SHA256SUMS
 ```
 
-也可在 GitHub Actions 中手动触发 **CI & Release** 工作流并勾选发布选项。测试全部通过后，工作流将 Gateway 镜像推送至 GHCR（纯三段式稳定版 `X.Y.Z` 会同时推送 `:<version>` 与 `:latest` 标签，预发布版仅推送 `:<version>`），并在 GitHub Release 上传独立 Compose 文件、Agent 安装包、部署包、离线镜像与 SHA-256 清单。
+将新版本合入 `main` 分支后，**CI & Release** 工作流在全部测试与部署全链路校验通过后会自动打包发布（当 `refs/tags/v<version>` 尚不存在时）：将 Gateway 镜像推送至 GHCR（纯三段式稳定版 `X.Y.Z` 会同时推送 `:<version>` 与 `:latest` 标签，预发布版仅推送 `:<version>`），并在 GitHub Release 上传独立 Compose 文件、Agent 安装包、部署包、离线镜像与 SHA-256 清单；也可手动触发 **CI & Release** 进行试运行打包或补发。
 
 ---
 

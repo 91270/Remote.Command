@@ -631,7 +631,7 @@ test('OAuth + Streamable HTTP + Gateway + Agent + native tools, including reconn
 const parsedConcurrency = Number(process.env.RCM_TEST_E2E_CONCURRENCY);
 const e2eConcurrency = Number.isSafeInteger(parsedConcurrency) && parsedConcurrency >= 1
   ? parsedConcurrency
-  : Math.min(3, Math.max(2, availableParallelism() - 1));
+  : Math.min(5, Math.max(2, availableParallelism() - 1));
 
 describe('Isolated Gateway & Agent quota and TTL E2E scenarios', { concurrency: e2eConcurrency }, () => {
 

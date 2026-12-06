@@ -654,6 +654,7 @@ function shutdown() {
   const force = setTimeout(() => server.closeAllConnections(), 20000);
   force.unref();
   server.close(() => { clearTimeout(force); store.db.close(); });
+  server.closeIdleConnections();
 }
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);

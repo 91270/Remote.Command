@@ -87,13 +87,30 @@ async function launchChromeCdp() {
   });
 
   let nextId = 1;
+  let closed = false;
   const pending = new Map();
   const pageErrors = [];
+  function rejectPending(error) {
+    for (const entry of pending.values()) {
+      clearTimeout(entry.timer);
+      entry.reject(error);
+    }
+    pending.clear();
+  }
+  ws.addEventListener('close', () => {
+    closed = true;
+    rejectPending(new Error('Chrome DevTools WebSocket closed.'));
+  });
+  ws.addEventListener('error', () => {
+    closed = true;
+    rejectPending(new Error('Chrome DevTools WebSocket error.'));
+  });
   ws.addEventListener('message', event => {
     const msg = JSON.parse(String(event.data));
     if (msg.id && pending.has(msg.id)) {
-      const { resolve, reject } = pending.get(msg.id);
+      const { resolve, reject, timer } = pending.get(msg.id);
       pending.delete(msg.id);
+      clearTimeout(timer);
       if (msg.error) reject(new Error(`${msg.error.message} (${msg.error.code})`));
       else resolve(msg.result);
     } else if (msg.method === 'Runtime.exceptionThrown') {
@@ -102,11 +119,23 @@ async function launchChromeCdp() {
     }
   });
 
-  function send(method, params = {}) {
+  function send(method, params = {}, timeoutMs = 8000) {
+    if (closed) return Promise.reject(new Error('Chrome DevTools WebSocket closed.'));
     const id = nextId++;
     return new Promise((resolve, reject) => {
-      pending.set(id, { resolve, reject });
-      ws.send(JSON.stringify({ id, method, params }));
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`CDP ${method} timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+      timer.unref?.();
+      pending.set(id, { resolve, reject, timer });
+      try {
+        ws.send(JSON.stringify({ id, method, params }));
+      } catch (err) {
+        pending.delete(id);
+        clearTimeout(timer);
+        reject(err);
+      }
     });
   }
 
@@ -153,7 +182,9 @@ async function launchChromeCdp() {
     waitFor,
     getPageErrors: () => [...pageErrors],
     async close() {
-      await send('Browser.close').catch(() => {});
+      await send('Browser.close', {}, 1500).catch(() => {});
+      closed = true;
+      rejectPending(new Error('Chrome DevTools closed.'));
       try { ws.close(); } catch {}
       try { proc.stderr?.destroy(); } catch {}
       try { proc.kill('SIGKILL'); } catch {}
@@ -163,7 +194,7 @@ async function launchChromeCdp() {
   };
 }
 
-test('dashboard browser behavior: preserve edits across polls, recover failed saves, and update open task detail live', async t => {
+test('dashboard browser behavior: preserve edits across polls, recover failed saves, and update open task detail live', { timeout: 45_000 }, async t => {
   const cdp = await launchChromeCdp();
   if (!cdp) {
     t.skip('Chrome/Chromium binary not installed in this environment.');
@@ -513,7 +544,7 @@ test('dashboard browser behavior: preserve edits across polls, recover failed sa
   }
 });
 
-test('dashboard browser behavior (#36): isolate new device B from online device A, show diagnostics, persist across reload, and support skipping', async t => {
+test('dashboard browser behavior (#36): isolate new device B from online device A, show diagnostics, persist across reload, and support skipping', { timeout: 45_000 }, async t => {
   const cdp = await launchChromeCdp();
   if (!cdp) {
     t.skip('Chrome/Chromium binary not installed in this environment.');

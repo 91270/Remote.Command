@@ -259,9 +259,16 @@ docker compose pull && docker compose up -d --wait
 
 ---
 
-## 4. Packaging Release Artifacts
+## 4. Packaging, Version Bumps & Releases
 
-Building full release bundles requires **Node.js 24–26**, `npm`, and `tar` (plus Docker if passing `--with-image`):
+When bumping the release version across manifests, lockfiles, and bilingual docs, run the version helper (`--check` verifies consistency without modifying files):
+
+```sh
+npm run version:bump -- <version>
+npm run version:bump -- --check
+```
+
+Building full release bundles requires **Node.js 24–26**, `npm`, and `tar` (plus Docker if passing `--with-image`; pass `--prebuilt-image <tag>` to export an already-built Docker image without rebuilding):
 
 ```sh
 npm run package:release -- --with-image
@@ -269,7 +276,7 @@ cd releases
 shasum -a 256 -c remote-command-<version>-SHA256SUMS
 ```
 
-You can also trigger the **CI & Release** GitHub Actions workflow manually with release publishing enabled to push the Gateway image to GHCR (stable `X.Y.Z` releases push both `:<version>` and `:latest`, while pre-releases push only `:<version>`) and upload Compose files, Agent packages, offline images, and SHA-256 checksums.
+Merging a new version to `main` automatically runs full verification and—when `refs/tags/v<version>` does not yet exist—pushes the Gateway image to GHCR (stable `X.Y.Z` releases push both `:<version>` and `:latest`, while pre-releases push only `:<version>`) and publishes the GitHub Release with Compose files, Agent packages, offline images, and SHA-256 checksums. Manual **CI & Release** `workflow_dispatch` runs remain available for dry-run packaging or retries.
 
 ---
 

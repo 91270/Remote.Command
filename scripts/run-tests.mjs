@@ -1,7 +1,12 @@
 import { readdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 
-const fastOnly = process.argv.includes('--fast');
+const args = process.argv.slice(2);
+const modeFlags = new Set(['--fast', '--unit', '--e2e']);
+if (args.length > 1 || (args.length === 1 && !modeFlags.has(args[0]))) {
+  throw new Error('Usage: node scripts/run-tests.mjs [--fast|--unit|--e2e]');
+}
+const mode = args[0] ?? 'all';
 const allFiles = readdirSync('test')
   .filter(name => name.endsWith('.test.mjs') && !name.startsWith('._'))
   .sort();
@@ -21,8 +26,14 @@ function runNodeTests(files) {
   return result.status ?? 1;
 }
 
-if (fastOnly) {
+if (mode === '--fast') {
   process.exit(runNodeTests(fastTests));
+}
+if (mode === '--unit') {
+  process.exit(runNodeTests(phaseOneTests));
+}
+if (mode === '--e2e') {
+  process.exit(runNodeTests(['test/e2e.test.mjs']));
 }
 
 const phaseOneStatus = runNodeTests(phaseOneTests);
