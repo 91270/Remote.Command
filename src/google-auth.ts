@@ -234,6 +234,7 @@ export class GoogleAuth {
   <link rel="icon" href="/icon.png" type="image/png" sizes="256x256">
   <link rel="icon" href="/favicon.ico" sizes="any">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <script src="/manage/assets/theme-init.js"></script>
   <link rel="stylesheet" href="/manage/assets/dashboard.css">
 </head>
 <body>
@@ -253,7 +254,7 @@ export class GoogleAuth {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': 'no-store',
       'Referrer-Policy': 'strict-origin',
-      'Content-Security-Policy': "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
       ...headers
     }).end(html);
   }
@@ -267,7 +268,7 @@ export class GoogleAuth {
       <input id="invite-code" name="invite_code" type="text" required autocomplete="off" placeholder="粘贴邀请码">
       <button type="submit" class="primary">激活账号</button>
       ${errHtml}
-      <p><a href="/manage" class="text-button">返回登录</a></p>
+      <p class="login-footer-link"><a href="/manage">← 返回登录</a></p>
     </form>`;
     this.renderPage(res, errorMessage ? 400 : 200, '邀请码激活', '激活你的账号', card, extraHeaders);
   }
@@ -276,7 +277,7 @@ export class GoogleAuth {
     const card = `<div class="login-card">
       <h2>无法完成登录</h2>
       <p class="error" role="alert">${escapeHtml(message)}</p>
-      <p><a href="/manage" class="primary button-link">返回登录页</a></p>
+      <a href="/manage" class="primary button-link">返回登录页</a>
     </div>`;
     this.renderPage(res, status, '登录提示', '登录受限', card, clearCookies.length ? { 'Set-Cookie': clearCookies } : {});
   }

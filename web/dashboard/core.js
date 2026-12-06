@@ -1,4 +1,4 @@
-import { THEME_KEY, labels, state } from './state.js';
+import { THEME_KEY, labels, auditEventLabels, auditDetailKeyLabels, auditValueLabels, state } from './state.js';
 
 export const byId = id => document.getElementById(id);
 
@@ -53,8 +53,31 @@ export function notice(message, failed = false, options = {}) {
   const { persist = false, autoHideMs = 5000 } = options;
   clearNoticeTimer();
   const el = byId('notice');
-  el.textContent = message;
-  el.className = 'notice' + (failed ? ' error' : '');
+  const textSpan = node('span', 'toast-text', message);
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'toast-close';
+  closeBtn.setAttribute('aria-label', '关闭提示');
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('width', '14');
+  svg.setAttribute('height', '14');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  path.setAttribute('d', 'M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5');
+  path.setAttribute('stroke', 'currentColor');
+  path.setAttribute('stroke-width', '1.6');
+  path.setAttribute('stroke-linecap', 'round');
+  svg.appendChild(path);
+  closeBtn.appendChild(svg);
+  closeBtn.addEventListener('click', () => {
+    clearNoticeTimer();
+    el.hidden = true;
+  });
+
+  el.replaceChildren(textSpan, closeBtn);
+  el.className = 'notice toast-floating' + (failed ? ' error' : '');
   el.hidden = false;
   if (!failed && !persist && autoHideMs > 0) {
     state.noticeTimer = setTimeout(() => {
@@ -155,14 +178,25 @@ export function formatPercent(val) {
   return `${val}%`;
 }
 
+export function formatAuditEvent(event) {
+  return auditEventLabels[event] || event || '—';
+}
+
 export function formatAuditDetails(details) {
   if (details === null || details === undefined) return '—';
   if (typeof details !== 'object') return String(details);
   if (Array.isArray(details)) return JSON.stringify(details);
-  const entries = Object.entries(details);
-  if (!entries.length) return '{}';
+  const entries = Object.entries(details).filter(([, val]) => val !== undefined && val !== null && val !== '');
+  if (!entries.length) return '无附加信息';
   return entries
-    .map(([key, val]) => `${key}: ${typeof val === 'string' ? val : JSON.stringify(val)}`)
+    .map(([key, val]) => {
+      const label = auditDetailKeyLabels[key] || key;
+      let formatted;
+      if (typeof val === 'boolean') formatted = val ? '是' : '否';
+      else if (typeof val === 'string') formatted = auditValueLabels[val] || val;
+      else formatted = JSON.stringify(val);
+      return `${label}：${formatted}`;
+    })
     .join(' · ');
 }
 

@@ -141,6 +141,14 @@ a { color: inherit; text-decoration: none; }
 }
 
 .icon-pill:hover { border-color: var(--border-strong); transform: translateY(-1px); }
+.theme-icon { display: block; }
+.icon-moon { display: none; }
+:root[data-theme="dark"] .icon-sun { display: none; }
+:root[data-theme="dark"] .icon-moon { display: block; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .icon-sun { display: none; }
+  :root:not([data-theme="light"]) .icon-moon { display: block; }
+}
 
 .btn-primary, .btn-secondary {
   display: inline-flex;

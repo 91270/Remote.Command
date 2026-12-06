@@ -76,11 +76,22 @@ export function renderQuotaAndUsage(monthlyCalls, softQuota = null, planQuota = 
   }
 
   // Usage primary KPI card
-  byId('usage-month-value').textContent = useSoft
-    ? `${softQuota.used.toLocaleString()} / ${softQuota.limit.toLocaleString()}`
-    : isPro
-      ? `${monthlyCalls.toLocaleString()} · 不限次数`
-      : `${freeUsed.toLocaleString()} / ${freeLimit.toLocaleString()}`;
+  const monthValEl = byId('usage-month-value');
+  if (monthValEl) {
+    if (useSoft) {
+      monthValEl.replaceChildren(
+        document.createTextNode(softQuota.used.toLocaleString()),
+        node('span', 'kpi-unit', ` / ${softQuota.limit.toLocaleString()}`)
+      );
+    } else if (isPro) {
+      monthValEl.textContent = monthlyCalls.toLocaleString();
+    } else {
+      monthValEl.replaceChildren(
+        document.createTextNode(freeUsed.toLocaleString()),
+        node('span', 'kpi-unit', ` / ${freeLimit.toLocaleString()}`)
+      );
+    }
+  }
   const uFill = byId('usage-quota-fill');
   uFill.style.width = barWidth;
   uFill.className = barClass;
@@ -208,11 +219,17 @@ export function renderUsageChart(points) {
   const barW = Math.max(6, Math.min(46, slotW * 0.54));
   const showEvery = items.length > 14 ? 5 : 1;
 
+  const tooltip = node('div', 'usage-chart-tooltip');
+  tooltip.hidden = true;
+
   items.forEach((m, idx) => {
     const count = Number(m.calls ?? m.value ?? 0);
     const h = count > 0 ? Math.max(5, (count / maxVal) * chartH) : 2;
     const x = padL + idx * slotW + (slotW - barW) / 2;
     const y = padT + chartH - h;
+    const periodLabel = m.date || m.month || m.label;
+    const tipText = `${periodLabel} · ${count.toLocaleString()} 次调用（成功 ${m.succeeded ?? 0} / 失败 ${m.failed ?? 0}）`;
+
     const rect = document.createElementNS(ns, 'rect');
     rect.setAttribute('class', 'bar' + (count === 0 ? ' zero' : ''));
     rect.setAttribute('x', String(x));
@@ -220,11 +237,36 @@ export function renderUsageChart(points) {
     rect.setAttribute('width', String(barW));
     rect.setAttribute('height', String(h));
 
+    const hit = document.createElementNS(ns, 'rect');
+    hit.setAttribute('class', 'bar-hit');
+    hit.setAttribute('x', String(padL + idx * slotW));
+    hit.setAttribute('y', String(padT));
+    hit.setAttribute('width', String(slotW));
+    hit.setAttribute('height', String(chartH));
+    hit.setAttribute('tabindex', '0');
+    hit.setAttribute('aria-label', tipText);
+
+    const showTip = () => {
+      rect.classList.add('is-active');
+      tooltip.textContent = tipText;
+      tooltip.hidden = false;
+      const centerPct = ((padL + idx * slotW + slotW / 2) / 680) * 100;
+      tooltip.style.left = `${Math.max(14, Math.min(86, centerPct))}%`;
+    };
+    const hideTip = () => {
+      rect.classList.remove('is-active');
+      tooltip.hidden = true;
+    };
+    hit.addEventListener('mouseenter', showTip);
+    hit.addEventListener('focus', showTip);
+    hit.addEventListener('mouseleave', hideTip);
+    hit.addEventListener('blur', hideTip);
+
     const title = document.createElementNS(ns, 'title');
-    const periodLabel = m.date || m.month || m.label;
-    title.textContent = `${periodLabel}: ${count} 次调用（成功 ${m.succeeded ?? 0} / 失败 ${m.failed ?? 0}）`;
-    rect.appendChild(title);
+    title.textContent = tipText;
+    hit.appendChild(title);
     svg.appendChild(rect);
+    svg.appendChild(hit);
 
     if (idx % showEvery === 0 || idx === items.length - 1) {
       const xText = document.createElementNS(ns, 'text');
@@ -236,7 +278,7 @@ export function renderUsageChart(points) {
     }
   });
 
-  wrap.appendChild(svg);
+  wrap.append(svg, tooltip);
 }
 
 export function renderUsageRankList(containerId, items, emptyText, renderRow) {

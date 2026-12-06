@@ -55,6 +55,7 @@ test('management dashboard Google session auth, CSRF, pairing, rename, tasks, au
     assert.match(landingHtml, /Remote\.Command/);
     assert.match(landingHtml, /<link rel="icon" href="\/favicon\.svg"/);
     assert.match(landingHtml, /<link rel="icon" href="\/icon\.png"/);
+    assert.equal(landingHtml.includes('/healthz'), false);
     assert.match(landing.headers.get('content-security-policy'), /frame-ancestors 'none'/);
     assert.equal((await fetch(origin + '/assets/landing.css')).status, 200);
     assert.equal((await fetch(origin + '/assets/landing.js')).status, 200);
@@ -118,6 +119,14 @@ test('management dashboard Google session auth, CSRF, pairing, rename, tasks, au
     assert.equal(dashboardCss.includes('grid-template-columns: minmax(0, 1fr)'), true);
     assert.equal(dashboardCss.includes('overflow-wrap: anywhere'), true);
     assert.equal(dashboardCss.includes('.audit-details'), true);
+    assert.equal(dashboardCss.includes('repeat(3, minmax(0, 1fr))'), true);
+    assert.equal(dashboardCss.includes('.toast-floating'), true);
+    for (const deadCss of ['.approval-select', '.policy-controls-grid', '.policy-cap-row', '.offline-troubleshoot', '.admin-quick-grid']) {
+      assert.equal(dashboardCss.includes(deadCss), false, `dashboard.css retains dead selector ${deadCss}`);
+    }
+    const themeInitRes = await request('/assets/theme-init.js');
+    assert.equal(themeInitRes.status, 200);
+    assert.match(themeInitRes.headers.get('content-type') || '', /javascript/);
     const jsPaths = [
       '/assets/dashboard.js',
       '/assets/dashboard/state.js',
@@ -137,7 +146,10 @@ test('management dashboard Google session auth, CSRF, pairing, rename, tasks, au
     for (const key of ['renderPromptLibrary', 'inspect', 'files', 'debug', 'ops', 'updateDeviceStartCommands', '--install-service', 'install.ps1?service=1', 'download-device-cmd', '/install/remote-windows.cmd', 'renderDevicePolicyDrawer', 'expandedPolicyDevices', 'allowedDirectories', 'blockedCommands', 'evaluateDeviceVersion', 'version-outdated', 'remote-command upgrade', 'approval-dropdown', 'approval-trigger', 'approval-option', 'remoteApprovalModeOptions', 'advanced-settings-box', 'remote-approval-outside']) {
       assert.equal(combinedJs.includes(key), true, `dashboard modules missing ${key}`);
     }
-    assert.equal(html.includes('gateway-health-pill'), false);
+    for (const removed of ['gateway-health-pill', '设备能力限制', '本机终端确认', 'capabilityProfiles', 'approvalModeLabels']) {
+      assert.equal(html.includes(removed), false, `html unexpectedly contains ${removed}`);
+      assert.equal(combinedJs.includes(removed), false, `dashboard modules unexpectedly contain ${removed}`);
+    }
     assert.equal(dashboardCss.includes('.approval-dropdown'), true);
     assert.equal(dashboardCss.includes('.approval-menu'), true);
     assert.equal(dashboardCss.includes('.version-outdated'), true);
@@ -475,6 +487,41 @@ test('dashboard lists connected OAuth clients, tracks per-tenant activity, binds
     assert.ok(Date.parse(chatgptEntry2.lastActiveAt) > Date.parse(chatgptEntry1.lastActiveAt));
     assert.equal(codexEntry2.authorizedAt, codexEntry1.authorizedAt);
     assert.ok(Date.parse(codexEntry2.lastActiveAt) > Date.parse(codexEntry1.lastActiveAt));
+
+    // OAuth authorize GET exposes deny option and POST with decision=deny redirects with error=access_denied
+    const denyQuery = new URLSearchParams({
+      client_id: regChatGPT.client_id,
+      redirect_uri: 'https://chatgpt.com/connector_platform_oauth_redirect',
+      response_type: 'code',
+      code_challenge: hash(secret() + secret()),
+      code_challenge_method: 'S256',
+      state: 'st-deny-check',
+      resource: origin + '/mcp',
+      scope: 'remote:use'
+    });
+    const denyGetRes = await fetch(origin + '/oauth/authorize?' + denyQuery.toString(), {
+      headers: { Cookie: bob.cookie }
+    });
+    assert.equal(denyGetRes.status, 200);
+    const denyHtml = await denyGetRes.text();
+    assert.match(denyHtml, /value="deny"/);
+    assert.match(denyHtml, /theme-init\.js/);
+    const denyHidden = [...denyHtml.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]+)">/g)];
+    const denyForm = new URLSearchParams();
+    for (const [, k, v] of denyHidden) denyForm.set(k, v);
+    denyForm.set('decision', 'deny');
+    const denyPostRes = await fetch(origin + '/oauth/authorize', {
+      method: 'POST',
+      redirect: 'manual',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Cookie: bob.cookie },
+      body: denyForm
+    });
+    assert.equal(denyPostRes.status, 303);
+    const denyRedirect = new URL(denyPostRes.headers.get('location'));
+    assert.equal(denyRedirect.searchParams.get('error'), 'access_denied');
+    assert.equal(denyRedirect.searchParams.get('state'), 'st-deny-check');
+    assert.equal(denyRedirect.searchParams.get('iss'), origin);
+    assert.ok(store.recentAudit(20).some(a => a.event === 'oauth_denied'));
 
     // Bob authorizes shared ChatGPT client
     const bobChatGPT = await authorizeWithSession(

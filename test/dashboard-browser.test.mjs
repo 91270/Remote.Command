@@ -326,6 +326,7 @@ test('dashboard browser behavior: preserve edits across polls, recover failed sa
         };
       })();`
     });
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
     await cdp.send('Network.setCookie', {
       url: origin,
       name: 'rcm_dashboard',
@@ -340,28 +341,71 @@ test('dashboard browser behavior: preserve edits across polls, recover failed sa
       'dashboard boot'
     );
 
-    // Scenario 1: User device card is streamlined (no Gateway health pill / CLI report clutter on card);
-    // CLI diagnostics live inside collapsible 高级设置, and Admin overview renders system health + fleet versions
+    // Scenario 1: User device card is streamlined (no Gateway health pill / CLI report clutter on card; low-freq actions inside Settings drawer footer);
+    // CLI diagnostics live inside collapsible 高级设置, client guide auto-collapses when devices exist, and Admin overview renders 3x2 health grid
     assert.equal(await cdp.evalJs('document.getElementById("gateway-health-pill")'), null);
+    assert.equal(await cdp.evalJs('document.getElementById("client-connect-body").hidden'), true);
+    assert.equal(await cdp.evalJs('document.getElementById("prompt-library-body").hidden'), true);
+    await cdp.evalJs('document.getElementById("toggle-prompt-library").click()');
+    assert.equal(await cdp.evalJs('document.getElementById("prompt-library-body").hidden'), false);
+    await cdp.evalJs('document.getElementById("toggle-prompt-library").click()');
+    assert.equal(await cdp.evalJs('document.getElementById("prompt-library-body").hidden'), true);
+
+    const panelTopBeforeToast = await cdp.evalJs('document.getElementById("panel-devices").getBoundingClientRect().top');
     await cdp.evalJs(`(() => {
       const items = Array.from(document.querySelectorAll("#devices .device-item"));
       const item = items.find(el => el.textContent.includes("Offline Smart Mac"));
+      const rowActionsText = item.querySelector(".device-actions")?.textContent || "";
+      window.__rowHasRenameOrRevoke = rowActionsText.includes("重命名") || rowActionsText.includes("停用") || rowActionsText.includes("移除");
       item.querySelector(".device-settings-btn").click();
     })()`);
+    assert.equal(await cdp.evalJs('window.__rowHasRenameOrRevoke'), false);
     await cdp.waitFor('document.querySelector(".advanced-settings-box summary") !== null', 'settings drawer opened');
+    const drawerFooterText = await cdp.evalJs('document.querySelector(".policy-drawer-footer")?.textContent || ""');
+    assert.match(drawerFooterText, /重命名/);
+    assert.match(drawerFooterText, /移除|停用/);
     const drawerDiagText = await cdp.evalJs(`(() => {
       const adv = document.querySelector(".advanced-settings-box");
       adv.open = true;
       return adv.textContent || "";
     })()`);
     assert.match(drawerDiagText, /remote-command remote --report/);
+    assert.equal(drawerDiagText.includes('设备能力限制'), false);
+    assert.equal(drawerDiagText.includes('本机终端确认'), false);
+    const btnAlignment = await cdp.evalJs(`(() => {
+      const items = Array.from(document.querySelectorAll("#devices .device-item"));
+      const item = items.find(el => el.textContent.includes("Offline Smart Mac"));
+      const trigger = item.querySelector(".approval-trigger").getBoundingClientRect();
+      const settings = item.querySelector(".device-settings-btn").getBoundingClientRect();
+      return { triggerHeight: trigger.height, settingsHeight: settings.height };
+    })()`);
+    assert.ok(Math.abs(btnAlignment.triggerHeight - btnAlignment.settingsHeight) <= 1, `Button height mismatch: ${JSON.stringify(btnAlignment)}`);
+
+    // Triggering a floating toast notification must not shift main page content vertically
+    await cdp.evalJs('document.getElementById("quick-copy-mcp").click()');
+    await cdp.waitFor('!document.getElementById("notice").hidden', 'floating toast shown');
+    const panelTopAfterToast = await cdp.evalJs('document.getElementById("panel-devices").getBoundingClientRect().top');
+    assert.ok(Math.abs(panelTopBeforeToast - panelTopAfterToast) <= 0.5, `Floating toast shifted content: before=${panelTopBeforeToast}, after=${panelTopAfterToast}`);
     await cdp.evalJs('document.querySelector(".device-settings-btn[aria-expanded=\\"true\\"]")?.click()');
+
+    // Verify Plan redeem row input & submit button heights match
+    await cdp.evalJs('document.querySelector("[data-panel=\\"plan\\"]").click()');
+    await cdp.waitFor('!document.getElementById("panel-plan").hidden', 'plan panel open');
+    const redeemAlign = await cdp.evalJs(`(() => {
+      const inp = document.getElementById("redeem-code-input").getBoundingClientRect();
+      const btn = document.getElementById("redeem-submit-btn").getBoundingClientRect();
+      return { inpHeight: inp.height, btnHeight: btn.height };
+    })()`);
+    assert.ok(Math.abs(redeemAlign.inpHeight - redeemAlign.btnHeight) <= 1, `Redeem row height mismatch: ${JSON.stringify(redeemAlign)}`);
 
     await cdp.evalJs('document.querySelector("[data-panel=\\"admin-overview\\"]").click()');
     await cdp.waitFor(
       '!document.getElementById("panel-admin-overview").hidden && document.getElementById("admin-health-grid").textContent.includes("SQLite 存储占用")',
       'admin health watermark card rendered'
     );
+    const healthGridCols = await cdp.evalJs('getComputedStyle(document.getElementById("admin-health-grid")).gridTemplateColumns.split(" ").length');
+    assert.equal(healthGridCols, 3);
+    assert.equal(await cdp.evalJs('document.querySelector(".admin-quick-grid")'), null);
     const adminHealthText = await cdp.evalJs('document.getElementById("admin-health-card").textContent');
     assert.match(adminHealthText, /设备长轮询连接/);
     assert.match(adminHealthText, /客户端版本分布/);
@@ -571,6 +615,23 @@ test('dashboard browser behavior: preserve edits across polls, recover failed sa
     await cdp.waitFor('document.querySelector(".approval-rule-row") === null', 'remembered rule deleted via UI');
     assert.equal(store.devices(admin.id).find(d => d.id === smartDev.id)?.approvalRules.length, 0);
 
+    // Verify audit log table renders localized Chinese event names (not raw snake_case keys)
+    await cdp.evalJs('document.querySelector("[data-panel=\\"activity\\"]").click()');
+    await cdp.evalJs('document.querySelector("[data-activity=\\"audit\\"]").click()');
+    await cdp.waitFor('document.querySelectorAll("#audit .audit-event-badge").length > 0', 'localized audit table rendered');
+    const auditBadgeTexts = await cdp.evalJs('Array.from(document.querySelectorAll("#audit .audit-event-badge")).map(el => el.textContent)');
+    assert.ok(auditBadgeTexts.every(txt => !/^[a-z0-9_]+$/.test(txt)), `Unexpected raw audit event label: ${JSON.stringify(auditBadgeTexts)}`);
+
+    // Verify mobile viewport off-canvas drawer opens & closes cleanly
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    await cdp.waitFor('getComputedStyle(document.querySelector(".mobile-topbar")).display !== "none"', 'mobile topbar visible');
+    await cdp.waitFor('document.getElementById("app-sidebar").getBoundingClientRect().right <= 1', 'sidebar off-canvas on mobile');
+    await cdp.evalJs('document.getElementById("mobile-menu-toggle").click()');
+    await cdp.waitFor('document.getElementById("app-sidebar").classList.contains("is-mobile-open") && !document.getElementById("sidebar-backdrop").hidden && document.getElementById("app-sidebar").getBoundingClientRect().left >= -1', 'mobile drawer opened');
+    await cdp.evalJs('document.getElementById("sidebar-backdrop").click()');
+    await cdp.waitFor('!document.getElementById("app-sidebar").classList.contains("is-mobile-open") && document.getElementById("sidebar-backdrop").hidden', 'mobile drawer closed');
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+
     assert.deepEqual(cdp.getPageErrors(), []);
   } finally {
     await cdp.close();
@@ -646,6 +707,7 @@ test('dashboard browser behavior (#36): isolate new device B from online device 
         };
       })();`
     });
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
     await cdp.send('Network.setCookie', {
       url: origin,
       name: 'rcm_dashboard',

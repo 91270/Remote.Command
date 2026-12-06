@@ -11,12 +11,6 @@ export const labels = {
 
 export const capabilityNames = { read: '读取', write: '写入', exec: '命令' };
 
-export const approvalModeLabels = {
-  client: '免确认，直接执行（默认）',
-  'exec-only': '仅执行命令时在终端确认',
-  strict: '修改文件和执行命令时都在终端确认'
-};
-
 export const remoteApprovalModeOptions = [
   {
     value: 'full',
@@ -41,12 +35,6 @@ export const remoteApprovalModeLabels = {
   ask: '请求批准'
 };
 
-export const capabilityProfiles = {
-  full: { label: '全部权限（读 / 写 / 命令）', capabilities: ['read', 'write', 'exec'] },
-  readwrite: { label: '读写文件（读 / 写）', capabilities: ['read', 'write'] },
-  readonly: { label: '仅读取（只读）', capabilities: ['read'] }
-};
-
 export const platformNames = { darwin: 'macOS', win32: 'Windows', linux: 'Linux', android: 'Android' };
 
 export const panels = {
@@ -67,6 +55,123 @@ export const tierLabels = {
   quarterly: 'Pro 季度套餐（90 天）',
   yearly: 'Pro 年度套餐（365 天）',
   lifetime: 'Pro 永久版'
+};
+
+export const auditEventLabels = {
+  dashboard_login_google: '登录控制台',
+  dashboard_logout: '退出控制台',
+  first_admin_claimed: '成为首位管理员',
+  user_registered_google: '完成 Google 注册',
+  device_paired: '设备配对成功',
+  device_pairing_approved: '批准设备配对',
+  device_pairing_denied: '拒绝设备配对',
+  device_renamed: '重命名设备',
+  device_revoked: '停用设备',
+  devices_revoked_all: '停用全部设备',
+  device_deleted: '删除设备记录',
+  devices_revoked_cleared: '清理已停用设备',
+  device_offline: '设备离线',
+  device_policy_updated: '更新设备策略',
+  device_remote_approval_mode_updated: '切换审批方式',
+  device_approval_mode_updated: '更新审批策略',
+  device_approval_rule_deleted: '移除放行规则',
+  invite_created: '创建配对令牌',
+  task_submitted: '发起工具调用',
+  task_queued: '调用进入队列',
+  task_dispatched: '下发调用到设备',
+  task_running: '正在执行调用',
+  task_awaiting_remote_approval: '等待控制台审批',
+  task_remote_approved: '批准设备调用',
+  task_remote_denied: '拒绝设备调用',
+  task_cancel_requested: '请求取消调用',
+  task_result_recovered: '恢复断线调用结果',
+  task_succeeded: '调用执行完成',
+  task_failed: '调用执行失败',
+  task_denied: '调用已被拒绝',
+  task_cancelled: '调用已取消',
+  task_timed_out: '调用执行超时',
+  task_interrupted: '调用异常中断',
+  task_uncertain: '调用结果未确认',
+  oauth_authorized: '授权 AI 客户端',
+  oauth_denied: '拒绝 AI 客户端授权',
+  oauth_client_registered: '注册 OAuth 客户端',
+  oauth_token_issued: '签发 OAuth 令牌',
+  oauth_token_refreshed: '刷新 OAuth 令牌',
+  oauth_client_revoked: '撤销客户端授权',
+  oauth_revoked_all: '撤销全部客户端授权',
+  plan_updated: '套餐状态变更',
+  plan_expired_downgraded: 'Pro 到期降级',
+  redeem_code_created: '生成 Pro 兑换码',
+  redeem_code_revoked: '作废 Pro 兑换码',
+  redeem_code_redeemed: '兑换 Pro 套餐',
+  registration_invite_created: '生成注册邀请码',
+  registration_invite_revoked: '作废注册邀请码',
+  admin_user_status_updated: '调整用户状态',
+  admin_user_force_logout: '强制断开用户会话',
+  admin_user_plan_updated: '调整用户套餐额度',
+  admin_device_revoked: '管理员停用设备',
+  admin_system_policies_updated: '更新系统运行设置',
+  system_setting_updated: '更新系统配置',
+  rate_limited: '触发频率限制',
+  database_restored: '恢复系统数据'
+};
+
+export const auditDetailKeyLabels = {
+  actor: '操作账号',
+  email: '账号',
+  username: '账号',
+  role: '角色',
+  device: '设备',
+  name: '名称',
+  remoteApprovalMode: '审批方式',
+  approvalMode: '审批策略',
+  remoteMode: '审批方式',
+  clientId: '客户端 ID',
+  clientName: '客户端',
+  op: '操作',
+  id: '记录 ID',
+  status: '状态',
+  tier: '套餐',
+  prefix: '前缀',
+  maxUses: '可用次数',
+  durationDays: '有效天数',
+  bucket: '限流分组',
+  route: '接口',
+  scope: '范围',
+  deletedDevices: '清理数量',
+  revokedDevices: '停用设备数',
+  invalidatedPairings: '失效令牌数',
+  rememberedRule: '记住规则',
+  escalated: '升级确认',
+  registrationMode: '注册方式',
+  freeMonthlyQuota: '默认月额度',
+  resultTtlMinutes: '结果保留(分)',
+  customMonthlyQuota: '自定义额度',
+  expiresAt: '到期时间',
+  targetEmail: '目标账号',
+  targetUserId: '目标用户'
+};
+
+export const auditValueLabels = {
+  full: '完全访问',
+  smart: '帮我审批',
+  ask: '请求批准',
+  open: '开放注册',
+  invite_only: '仅邀请码',
+  closed: '暂停注册',
+  active: '正常',
+  disabled: '已停用',
+  user: '当前账号',
+  global: '全局',
+  admin: '管理员',
+  free: 'Free',
+  pro: 'Pro',
+  succeeded: '已完成',
+  failed: '失败',
+  denied: '已拒绝',
+  cancelled: '已取消',
+  timed_out: '已超时',
+  interrupted: '已中断'
 };
 
 export const promptTemplates = {
@@ -172,6 +277,7 @@ export const state = {
   expandedPolicyDevices: new Set(),
   expandedTroubleshootDevices: new Set(),
   deferredDeviceRender: false,
+  clientConnectUserToggled: false,
   policyForm: {
     state: 'idle', // 'idle' | 'editing' | 'saving' | 'saved' | 'error'
     baseline: null,

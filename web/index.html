@@ -9,6 +9,7 @@
   <link rel="icon" href="/icon.png" type="image/png" sizes="256x256">
   <link rel="icon" href="/favicon.ico" sizes="any">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <script src="/manage/assets/theme-init.js"></script>
   <link rel="stylesheet" href="/manage/assets/dashboard.css">
   <script type="module" src="/manage/assets/dashboard.js"></script>
 </head>
@@ -38,7 +39,21 @@
   </section>
 
   <div id="app-view" class="app" hidden>
-    <aside class="sidebar">
+    <div class="mobile-topbar">
+      <button id="mobile-menu-toggle" type="button" class="icon-button mobile-menu-btn" aria-label="打开导航菜单" aria-expanded="false" aria-controls="app-sidebar">
+        <svg viewBox="0 0 20 20" width="18" height="18" fill="none" aria-hidden="true">
+          <path d="M3 5.5h14M3 10h14M3 14.5h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+        </svg>
+      </button>
+      <div class="mobile-brand">
+        <span class="brand-mark" aria-hidden="true">RC</span>
+        <span id="mobile-page-title">我的设备</span>
+      </div>
+      <button id="mobile-add-device" type="button" class="primary btn-sm">+ 添加设备</button>
+    </div>
+    <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
+
+    <aside id="app-sidebar" class="sidebar">
       <a class="brand" href="/">
         <span class="brand-mark" aria-hidden="true">RC</span>
         <span>Remote.Command<span class="brand-sub">Remote MCP</span></span>
@@ -71,7 +86,7 @@
         <div class="quota-bar"><div id="sidebar-quota-fill" class="quota-fill"></div></div>
         <div id="sidebar-quota-text" class="quota-meta">0 / 10,000 本月</div>
         <div id="sidebar-quota-reset" class="quota-meta">每月 1 日重置</div>
-        <button id="sidebar-upgrade-btn" type="button" class="primary">升级至 Pro</button>
+        <button id="sidebar-upgrade-btn" type="button" class="secondary">升级至 Pro</button>
       </div>
 
       <div class="sidebar-profile">
@@ -99,11 +114,15 @@
         </div>
         <div class="refresh-group">
           <span id="last-refresh"></span>
-          <button id="refresh-now" type="button" class="secondary">刷新</button>
+          <button id="refresh-now" type="button" class="icon-button refresh-icon-btn" aria-label="立即刷新" title="立即刷新">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+              <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.67M13.5 2.5v2.75h-2.75" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </button>
         </div>
       </header>
 
-      <div id="notice" class="notice" hidden role="status"></div>
+      <div id="notice" class="notice toast-floating" hidden role="status" aria-live="polite"></div>
 
       <!-- Panel 1: Devices -->
       <section id="panel-devices" class="panel" aria-label="我的设备">
@@ -133,14 +152,19 @@
           <div id="devices" class="device-list" aria-live="polite"></div>
         </div>
 
-        <div class="card">
+        <div id="client-connect-card" class="card">
           <div class="card-head">
             <div>
               <h2>连接 AI 客户端</h2>
-              <p>使用下方 Remote MCP 地址接入 AI 客户端，并通过 OAuth 完成授权。</p>
+              <p>使用 Remote MCP 地址接入 ChatGPT 等客户端，并通过 OAuth 完成授权。</p>
+            </div>
+            <div class="heading-actions">
+              <button id="quick-copy-mcp" type="button" class="secondary btn-sm">复制 MCP 地址</button>
+              <button id="toggle-client-connect" type="button" class="secondary btn-sm" aria-expanded="true" aria-controls="client-connect-body">收起</button>
             </div>
           </div>
 
+          <div id="client-connect-body">
           <div class="client-row">
             <div class="client-row-head">
               <div class="client-row-title">
@@ -192,36 +216,42 @@
               </div>
             </div>
           </div>
+          </div>
         </div>
 
-        <div class="card">
+        <div id="prompt-library-card" class="card">
           <div class="card-head">
             <div>
               <h2>常用指令模板</h2>
               <p>建议先查看再修改，需要确认的操作会由工作区规则和审批方式把关。</p>
             </div>
-            <div class="segmented" role="tablist" aria-label="指令分类">
-              <button type="button" class="seg-btn prompt-cat active" role="tab" aria-selected="true" data-prompt-cat="inspect">只读检查</button>
-              <button type="button" class="seg-btn prompt-cat" role="tab" aria-selected="false" data-prompt-cat="files">文件整理</button>
-              <button type="button" class="seg-btn prompt-cat" role="tab" aria-selected="false" data-prompt-cat="debug">问题排查</button>
-              <button type="button" class="seg-btn prompt-cat" role="tab" aria-selected="false" data-prompt-cat="ops">运行状态</button>
-            </div>
+            <button id="toggle-prompt-library" type="button" class="secondary btn-sm" aria-expanded="false" aria-controls="prompt-library-body">展开模板</button>
           </div>
-          <div id="prompt-library" class="prompt-grid" aria-live="polite"></div>
-
-          <details id="chatgpt-troubleshoot" class="accordion-box">
-            <summary>ChatGPT 没有调用工具或提示手动执行命令时如何排查？</summary>
-            <ol class="steps">
-              <li>在对话首句明确指定连接器，例如：「<strong>使用 Remote.Command 工具</strong>，先查看当前在线的设备」。</li>
-              <li>新建一个对话，确认工具栏中已开启 <strong>Remote.Command</strong> 连接。</li>
-              <li>先让模型调用 <code>who_am_i</code> 和 <code>list_devices</code>，确认目标设备处于在线状态并已选中。</li>
-              <li>在 ChatGPT 的「设置 → 个性化 → 自定义指令」中，可粘贴以下推荐说明：</li>
-            </ol>
-            <div class="prompt-chip">
-              <span id="chatgpt-custom-instructions">当涉及读取本机文件、项目代码、日志排查或工作区任务时，优先调用已连接的 Remote.Command 工具：先调用 list_devices / who_am_i 确认在线设备，多设备时先 select_device；默认先只读检查并给出简短方案，再执行写入或命令；遇到 awaiting_approval 时提醒我在控制台或本机确认并用 get_tool_result 查询结果，不要重复提交。</span>
-              <button type="button" class="text-button copy-prompt" data-source="chatgpt-custom-instructions">复制指令</button>
+          <div id="prompt-library-body" hidden>
+            <div class="prompt-toolbar">
+              <div class="segmented" role="tablist" aria-label="指令分类">
+                <button type="button" class="seg-btn prompt-cat active" role="tab" aria-selected="true" data-prompt-cat="inspect">只读检查</button>
+                <button type="button" class="seg-btn prompt-cat" role="tab" aria-selected="false" data-prompt-cat="files">文件整理</button>
+                <button type="button" class="seg-btn prompt-cat" role="tab" aria-selected="false" data-prompt-cat="debug">问题排查</button>
+                <button type="button" class="seg-btn prompt-cat" role="tab" aria-selected="false" data-prompt-cat="ops">运行状态</button>
+              </div>
             </div>
-          </details>
+            <div id="prompt-library" class="prompt-grid" aria-live="polite"></div>
+
+            <details id="chatgpt-troubleshoot" class="accordion-box">
+              <summary>ChatGPT 没有调用工具或提示手动执行命令时如何排查？</summary>
+              <ol class="steps">
+                <li>在对话首句明确指定连接器，例如：「<strong>使用 Remote.Command 工具</strong>，先查看当前在线的设备」。</li>
+                <li>新建一个对话，确认工具栏中已开启 <strong>Remote.Command</strong> 连接。</li>
+                <li>先让模型调用 <code>who_am_i</code> 和 <code>list_devices</code>，确认目标设备处于在线状态并已选中。</li>
+                <li>在 ChatGPT 的「设置 → 个性化 → 自定义指令」中，可粘贴以下推荐说明：</li>
+              </ol>
+              <div class="prompt-chip">
+                <span id="chatgpt-custom-instructions">当涉及读取本机文件、项目代码、日志排查或工作区任务时，优先调用已连接的 Remote.Command 工具：先调用 list_devices / who_am_i 确认在线设备，多设备时先 select_device；默认先只读检查并给出简短方案，再执行写入或命令；遇到 awaiting_approval 时提醒我在控制台确认并用 get_tool_result 查询结果，不要重复提交。</span>
+                <button type="button" class="text-button copy-prompt" data-source="chatgpt-custom-instructions">复制指令</button>
+              </div>
+            </details>
+          </div>
         </div>
       </section>
 
@@ -359,7 +389,7 @@
             </details>
             <details>
               <summary>三种审批方式分别是如何工作的？</summary>
-              <p>「完全访问」会在工作区内外直接执行（Agent 自身状态与凭据文件除外）；「帮我审批」在工作区和信任目录内按风险自动判断并可记住放行规则，访问工作区外目录前一律需要批准且不会记住放行；「请求批准」则每次读写或命令均需人工确认。如需限制读/写/命令能力或开启本机终端确认，可在每台设备的「设置 → 高级设置」中调整。</p>
+              <p>「完全访问」会在工作区内外直接执行（Agent 自身状态与凭据文件除外）；「帮我审批」在工作区和信任目录内按风险自动判断并可记住放行规则，访问工作区外目录前一律需要批准且不会记住放行；「请求批准」则每次读写或命令均需人工确认。每台设备可在设备列表中随时切换审批方式，即时生效。</p>
             </details>
             <details>
               <summary>多个 AI 客户端可以共用同一批设备吗？</summary>
@@ -488,27 +518,6 @@
           </div>
           <div id="admin-health-grid" class="health-grid"></div>
           <div id="admin-health-buckets" class="health-buckets"></div>
-        </div>
-
-        <div class="admin-quick-grid">
-          <div class="card">
-            <div class="card-head">
-              <div>
-                <h2>用户与额度管理</h2>
-                <p>查看 Google 登录用户，调整套餐额度、停用账号或清理登录会话。</p>
-              </div>
-              <button type="button" class="secondary admin-jump" data-jump-panel="admin-users">打开用户管理</button>
-            </div>
-          </div>
-          <div class="card">
-            <div class="card-head">
-              <div>
-                <h2>邀请码与兑换码</h2>
-                <p>生成注册邀请码与 Pro 兑换码，查看使用记录或停用已有码券。</p>
-              </div>
-              <button type="button" class="secondary admin-jump" data-jump-panel="admin-codes">打开邀请兑换</button>
-            </div>
-          </div>
         </div>
       </section>
 
@@ -642,23 +651,33 @@
               <span id="admin-policy-state" class="form-state-pill idle" aria-live="polite">已保存</span>
             </div>
           </div>
-          <form id="admin-policy-form" class="admin-policy-form">
-            <label for="policy-reg-mode">新用户注册方式</label>
-            <select id="policy-reg-mode">
-              <option value="invite_only">仅凭邀请码注册</option>
-              <option value="open">开放 Google 账号直接注册</option>
-              <option value="closed">暂停新用户注册</option>
-            </select>
-            <label for="policy-free-quota">Free 套餐默认月度额度（次/月）</label>
-            <input id="policy-free-quota" type="number" min="1" max="10000000" required>
-            <label for="policy-result-ttl">调用结果保留时长（分钟，设为 0 表示不自动清理）</label>
-            <input id="policy-result-ttl" type="number" min="0" max="525600" required>
-            <p id="admin-policy-feedback" class="subtle" role="status"></p>
-            <div class="dialog-actions">
-              <button id="admin-policy-reset" type="button" class="secondary" hidden>还原</button>
-              <button id="admin-policy-submit" type="submit" class="primary">保存设置</button>
-            </div>
-          </form>
+          <div class="admin-policy-layout">
+            <form id="admin-policy-form" class="admin-policy-form">
+              <label for="policy-reg-mode">新用户注册方式</label>
+              <select id="policy-reg-mode">
+                <option value="invite_only">仅凭邀请码注册</option>
+                <option value="open">开放 Google 账号直接注册</option>
+                <option value="closed">暂停新用户注册</option>
+              </select>
+              <label for="policy-free-quota">Free 套餐默认月度额度（次/月）</label>
+              <input id="policy-free-quota" type="number" min="1" max="10000000" required>
+              <label for="policy-result-ttl">调用结果保留时长（分钟，设为 0 表示不自动清理）</label>
+              <input id="policy-result-ttl" type="number" min="0" max="525600" required>
+              <p id="admin-policy-feedback" class="subtle" role="status"></p>
+              <div class="form-actions">
+                <button id="admin-policy-reset" type="button" class="secondary" hidden>还原</button>
+                <button id="admin-policy-submit" type="submit" class="primary">保存设置</button>
+              </div>
+            </form>
+            <aside class="policy-aside-note">
+              <h3>生效范围说明</h3>
+              <ul>
+                <li><strong>注册方式</strong>：保存后立即应用于新的 Google 登录流程，不影响已激活账号。</li>
+                <li><strong>默认额度</strong>：对所有未设置自定义额度的 Free 用户生效；Pro 用户不限次数。</li>
+                <li><strong>结果保留</strong>：到期后仅清理调用参数与输出正文，操作摘要与安全日志保留。</li>
+              </ul>
+            </aside>
+          </div>
         </div>
       </section>
     </main>
@@ -809,7 +828,7 @@
           </div>
           <span class="pill">待确认</span>
         </div>
-        <p class="notice info">工作区将作为默认工作目录，具体访问范围由下方审批方式控制。配对完成后可随时调整，能力限制与终端确认可在设备高级设置中修改。</p>
+        <p class="notice info">工作区将作为默认工作目录，具体访问范围由下方审批方式控制，配对后可在设备列表随时切换。</p>
         <fieldset class="cap-group"><legend>审批方式</legend>
           <div class="cap-list">
             <label class="cap-option">
@@ -839,7 +858,7 @@
     <div class="device-main"><span id="task-detail-status"></span><p id="task-meta" class="subtle"></p></div>
     <p id="task-detail-sync" class="subtle task-sync-note" role="status"></p>
     <div class="copy-field"><code id="task-id"></code><button id="copy-task-id" type="button" class="secondary">复制记录 ID</button></div>
-    <p id="task-approval" class="notice" hidden>请在设备终端查看确认提示并选择是否放行。</p>
+    <p id="task-approval" class="notice" hidden>该操作正在等待审批确认。</p>
     <p id="task-outcome-notice" class="notice" hidden></p>
     <p id="task-purged-notice" class="notice" hidden></p>
     <h3>执行结果</h3>
