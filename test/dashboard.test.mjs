@@ -1439,6 +1439,24 @@ test('dashboard remote approval API, orthogonal mode switching, rule deletion, a
     const ovAlice2 = await (await asAlice('/api/overview')).json();
     assert.equal(ovAlice2.pendingEnrollments.some(e => e.deviceId === bVerify.deviceId), false);
     assert.ok(ovAlice2.devices.some(d => d.id === bVerify.deviceId && d.online === false));
+
+    // 5 (#17). Overview exposes minimal gatewayHealth without internal metrics;
+    // /manage/api/admin/health rejects regular users with 403 and serves runtime telemetry to admin.
+    assert.equal(ovAlice2.gatewayHealth?.status, 'ok');
+    assert.equal(ovAlice2.gatewayHealth?.dbOk, true);
+    assert.equal(typeof ovAlice2.gatewayHealth?.uptimeSec, 'number');
+    assert.equal(ovAlice2.gatewayHealth?.sqlite, undefined);
+    assert.equal(ovBob1.gatewayHealth?.status, 'ok');
+    assert.equal((await asBob('/api/admin/health')).status, 403);
+    const adminHealth = await (await asAlice('/api/admin/health')).json();
+    assert.equal(adminHealth.status, 'ok');
+    assert.equal(adminHealth.sqlite.ok, true);
+    assert.ok(adminHealth.sqlite.dbBytes > 0);
+    assert.equal(typeof adminHealth.syncHub.activeLongPolls, 'number');
+    assert.equal(typeof adminHealth.eventLoop.p99Ms, 'number');
+    assert.equal(typeof adminHealth.rateLimiter.totalHits, 'number');
+    const adminOv = await (await asAlice('/api/admin/overview')).json();
+    assert.equal(adminOv.health?.sqlite?.ok, true);
   } finally {
     await new Promise(resolve => server.close(resolve));
     store.db.close();

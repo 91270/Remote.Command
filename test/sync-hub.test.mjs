@@ -103,4 +103,17 @@ test('SyncHub waitForTaskEvent notifies immediately and rejects cleanly on Abort
   const taskOnShutdown = await waitTask;
   assert.equal(taskOnShutdown.status, 'running');
   assert.ok(performance.now() - shutdownStarted < 500);
+  assert.deepEqual(hub.stats(), { activeLongPolls: 0, activeTaskWaiters: 0 });
+
+  // stats() tracks live activeLongPolls and activeTaskWaiters concurrently (#17)
+  const wA = hub.waitForDevice('dev-stats-1', 'boot-1', true, 5000);
+  const wB = hub.waitForDevice('dev-stats-2', 'boot-2', true, 5000);
+  let readyFlag = false;
+  const tWait = hub.waitForTaskEvent('task-stats-1', () => ({ ready: readyFlag }), v => v.ready, 5000);
+  assert.deepEqual(hub.stats(), { activeLongPolls: 2, activeTaskWaiters: 1 });
+  readyFlag = true;
+  hub.notifyTask('task-stats-1');
+  hub.wakeAll('shutdown');
+  await Promise.all([wA, wB, tWait]);
+  assert.deepEqual(hub.stats(), { activeLongPolls: 0, activeTaskWaiters: 0 });
 });

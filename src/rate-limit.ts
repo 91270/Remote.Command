@@ -83,6 +83,13 @@ export function ipDigest(ip: string): string {
 
 type WindowEntry = { timestamps: number[]; lastTouched: number };
 
+export type RateLimiterStats = {
+  totalHits: number;
+  activeKeys: number;
+  maxKeys: number;
+  buckets: Record<RateLimitBucket, number>;
+};
+
 export class RateLimiter {
   readonly trustProxy: boolean;
   private readonly maxKeys: number;
@@ -90,6 +97,7 @@ export class RateLimiter {
   private readonly rules: Record<RateLimitBucket, RateLimitRule>;
   private readonly entries = new Map<string, WindowEntry>();
   private readonly auditMarks = new Map<string, number>();
+  private readonly hits = new Map<RateLimitBucket, number>();
 
   constructor(config: RateLimitConfig = {}) {
     this.trustProxy = !!config.trustProxy;
@@ -171,6 +179,7 @@ export class RateLimiter {
     if (entry.timestamps.length >= max) {
       entry.lastTouched = now;
       this.entries.set(ck, entry);
+      this.hits.set(bucket, (this.hits.get(bucket) ?? 0) + 1);
       const oldest = entry.timestamps[0]!;
       const retryAfterSec = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
       return { allowed: false, remaining: 0, retryAfterSec };
@@ -207,5 +216,21 @@ export class RateLimiter {
 
   size(): number {
     return this.entries.size;
+  }
+
+  stats(): RateLimiterStats {
+    const buckets = {} as Record<RateLimitBucket, number>;
+    let totalHits = 0;
+    for (const bucket of Object.keys(defaultRules) as RateLimitBucket[]) {
+      const count = this.hits.get(bucket) ?? 0;
+      buckets[bucket] = count;
+      totalHits += count;
+    }
+    return {
+      totalHits,
+      activeKeys: this.entries.size,
+      maxKeys: this.maxKeys,
+      buckets
+    };
   }
 }

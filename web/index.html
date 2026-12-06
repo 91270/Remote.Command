@@ -108,7 +108,7 @@
         <div class="card">
           <div class="card-head">
             <div>
-              <h2>你的设备</h2>
+              <h2>你的设备 <span id="gateway-health-pill" class="pill" hidden></span></h2>
               <p id="device-count">正在读取设备列表…</p>
             </div>
             <div class="heading-actions">
@@ -473,6 +473,17 @@
             <p id="admin-kpi-codes" class="kpi-value">0</p>
             <p id="admin-kpi-codes-sub" class="kpi-sub">已核销 0 次</p>
           </article>
+        </div>
+
+        <div id="admin-health-card" class="card">
+          <div class="card-head">
+            <div>
+              <h2>系统健康与运行水位 <span id="admin-health-status" class="pill">—</span></h2>
+              <p id="admin-health-meta">实时汇聚 Gateway 长轮询连接数、SQLite 存储水位、事件循环延迟与内存限流状态。</p>
+            </div>
+          </div>
+          <div id="admin-health-grid" class="health-grid"></div>
+          <div id="admin-health-buckets" class="health-buckets"></div>
         </div>
 
         <div class="admin-quick-grid">

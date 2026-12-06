@@ -1,9 +1,12 @@
 import { hostname, platform, arch, homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { lookup as dnsLookupDefault } from 'node:dns/promises';
+import { isIP } from 'node:net';
 import { join } from 'node:path';
 import { readFile, writeFile, unlink, stat, rename, mkdir, readdir } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { agentClientId, hash, secret, uuid, errorText } from './protocol.js';
 import { formatTime } from './agent-ui.js';
@@ -124,31 +127,317 @@ export async function deviceLogout(cfg: AgentConfig) {
     console.log('Device revoked and local pairing removed.');
   });
 }
-export async function deviceReport(cfg?: AgentConfig) {
-  const outputDir = cfg?.stateDir ?? join(homedir(), '.remote-command', 'diagnostics');
+export type DiagnosticLevel = 'pass' | 'warn' | 'fail';
+export type DiagnosticItem = {
+  id: string;
+  label: string;
+  level: DiagnosticLevel;
+  detail: string;
+  fix?: string;
+};
+export type DeviceReportOptions = {
+  log?: (line: string) => void;
+  dnsLookup?: (hostname: string) => Promise<{ address: string; family: number }>;
+  fetchFn?: typeof fetch;
+  outputDir?: string;
+};
+
+function classifyFetchFailure(err: unknown, gatewayOrigin: string): { kind: string; code: string; detail: string; fix: string } {
+  const rec = err && typeof err === 'object' ? (err as { code?: unknown; name?: unknown; message?: unknown; cause?: unknown }) : {};
+  const cause = rec.cause && typeof rec.cause === 'object' ? (rec.cause as { code?: unknown; message?: unknown }) : {};
+  const code = typeof cause.code === 'string' && cause.code
+    ? cause.code
+    : typeof rec.code === 'string' && rec.code
+      ? rec.code
+      : typeof rec.name === 'string' && rec.name
+        ? rec.name
+        : 'UNKNOWN';
+  const rawMsg = typeof cause.message === 'string' && cause.message
+    ? cause.message
+    : typeof rec.message === 'string' && rec.message
+      ? rec.message
+      : 'Connection failed';
+  const msg = errorText(rawMsg).slice(0, 140);
+  const tlsCodes = new Set([
+    'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+    'CERT_HAS_EXPIRED',
+    'CERT_NOT_YET_VALID',
+    'ERR_TLS_CERT_ALTNAME_INVALID',
+    'DEPTH_ZERO_SELF_SIGNED_CERT',
+    'SELF_SIGNED_CERT_IN_CHAIN'
+  ]);
+  if (tlsCodes.has(code) || code.startsWith('ERR_TLS_') || /certificate|tls|ssl/i.test(rawMsg)) {
+    return {
+      kind: 'tls',
+      code,
+      detail: `TLS verification failed (${code}): ${msg}`,
+      fix: `Verify the HTTPS certificate chain & SAN for ${gatewayOrigin} (or set NODE_EXTRA_CA_CERTS for private CAs).`
+    };
+  }
+  if (code === 'TimeoutError' || code === 'AbortError' || code === 'ETIMEDOUT' || code === 'UND_ERR_CONNECT_TIMEOUT') {
+    return {
+      kind: 'timeout',
+      code,
+      detail: `Gateway health check timed out (${code})`,
+      fix: `Check outbound network/firewall connectivity to ${gatewayOrigin} and verify the Gateway container is running.`
+    };
+  }
+  return {
+    kind: 'network',
+    code,
+    detail: `Gateway unreachable (${code}): ${msg}`,
+    fix: `Verify the Gateway process is running at ${gatewayOrigin} and reverse proxy routing forwards /healthz.`
+  };
+}
+
+/** Formats structured `--report` diagnostic checks into a concise terminal checklist and remediation list. */
+export function formatDiagnosticSummary(
+  items: DiagnosticItem[],
+  meta: { version: string; node: string; gatewayOrigin: string | null; deviceId: string | null }
+): string {
+  const lines: string[] = [];
+  lines.push(`Remote.Command Self-Check Summary (v${meta.version})`);
+  lines.push(`  Node: ${meta.node} | Gateway: ${meta.gatewayOrigin ?? '(not configured)'} | Device: ${meta.deviceId ?? '(unpaired)'}`);
+  lines.push('');
+  for (const item of items) {
+    const tag = item.level === 'pass' ? '[PASS]' : item.level === 'warn' ? '[WARN]' : '[FAIL]';
+    lines.push(`  ${tag} ${item.label}: ${item.detail}`);
+  }
+  const fixes = items.filter(item => item.level !== 'pass' && item.fix);
+  if (fixes.length > 0) {
+    lines.push('');
+    lines.push('Recommended Actions:');
+    fixes.forEach((item, idx) => {
+      lines.push(`  ${idx + 1}. [${item.label}] ${item.fix}`);
+    });
+  }
+  const passCount = items.filter(i => i.level === 'pass').length;
+  const warnCount = items.filter(i => i.level === 'warn').length;
+  const failCount = items.filter(i => i.level === 'fail').length;
+  lines.push('');
+  lines.push(`Summary: ${passCount} passed, ${warnCount} warnings, ${failCount} failed.`);
+  return lines.join('\n');
+}
+
+export async function deviceReport(cfg?: AgentConfig, options: DeviceReportOptions = {}) {
+  const log = options.log ?? ((line: string) => console.log(line));
+  const lookupFn = options.dnsLookup ?? ((host: string) => dnsLookupDefault(host));
+  const fetchFn = options.fetchFn ?? fetch;
+  const outputDir = options.outputDir ?? cfg?.stateDir ?? join(homedir(), '.remote-command', 'diagnostics');
   await mkdir(outputDir, { recursive: true, mode: 0o700 });
   const checks: Record<string, unknown> = {};
+  const items: DiagnosticItem[] = [];
   let deviceId: string | null = null;
+
+  const nodeMajor = Number(process.versions.node.split('.')[0] ?? '0');
+  const nodeSupported = Number.isInteger(nodeMajor) && nodeMajor >= 24 && nodeMajor < 27;
+  checks.nodeSupported = nodeSupported;
+  items.push(nodeSupported
+    ? { id: 'node', label: 'Node.js Runtime', level: 'pass', detail: `${process.version} (supported >=24 <27)` }
+    : {
+        id: 'node',
+        label: 'Node.js Runtime',
+        level: 'fail',
+        detail: `${process.version} (expected Node >=24 <27)`,
+        fix: 'Install Node.js 24+ or re-run the Remote.Command installer to provision portable Node 24.'
+      });
+
   checks.configured = !!cfg;
-  if (cfg) {
+  if (!cfg) {
+    items.push({
+      id: 'config',
+      label: 'Agent Config & Workspace',
+      level: 'warn',
+      detail: 'No Agent configuration loaded.',
+      fix: 'Run "remote-command remote --gateway <https-url>" to initialize configuration and pair this device.'
+    });
+  } else {
+    let pairedOk = false;
+    let idReadable = false;
     try {
-      const auth = identity.parse(JSON.parse(await readFile(join(cfg.stateDir, 'identity.json'), 'utf8')));
+      const idPath = join(cfg.stateDir, 'identity.json');
+      const auth = identity.parse(JSON.parse(await readFile(idPath, 'utf8')));
+      idReadable = true;
       deviceId = auth.id;
-      checks.pairedToConfiguredGateway = auth.origin === cfg.origin;
-    } catch { checks.pairedToConfiguredGateway = false; }
+      pairedOk = auth.origin === cfg.origin;
+      checks.pairedToConfiguredGateway = pairedOk;
+    } catch {
+      checks.pairedToConfiguredGateway = false;
+    }
+    items.push(pairedOk
+      ? { id: 'pairing', label: 'Device Pairing', level: 'pass', detail: `Paired (${deviceId}) to ${cfg.origin}` }
+      : idReadable
+        ? {
+            id: 'pairing',
+            label: 'Device Pairing',
+            level: 'fail',
+            detail: 'Saved identity belongs to a different Gateway origin.',
+            fix: 'Run "remote-command remote --logout" and re-pair with the configured Gateway.'
+          }
+        : {
+            id: 'pairing',
+            label: 'Device Pairing',
+            level: 'warn',
+            detail: 'Device is not paired yet (identity.json missing or unreadable).',
+            fix: 'Run "remote-command remote" to pair this device in your browser.'
+          });
+
     for (const [name, path] of Object.entries({ workspace: cfg.workspace, ...(cfg.ripgrep ? { ripgrep: cfg.ripgrep } : {}),
       ...(cfg.chromePath ? { chrome: cfg.chromePath } : {}) })) {
       checks[name] = await stat(path).then(s => ({ exists: true, isDirectory: s.isDirectory() }), () => ({ exists: false }));
     }
+    const wsCheck = checks.workspace as { exists: boolean; isDirectory?: boolean } | undefined;
+    items.push(wsCheck?.exists && wsCheck.isDirectory
+      ? { id: 'workspace', label: 'Workspace Directory', level: 'pass', detail: 'Accessible directory' }
+      : {
+          id: 'workspace',
+          label: 'Workspace Directory',
+          level: 'fail',
+          detail: 'Configured workspace directory is missing or inaccessible.',
+          fix: 'Verify workspace path in ~/.remote-command/agent.json exists and is readable.'
+        });
+
+    // POSIX permission & lock inspection (strictly non-destructive)
+    if (process.platform !== 'win32') {
+      const statePermOk = await stat(cfg.stateDir).then(s => (s.mode & 0o077) === 0, () => false);
+      const idPermOk = idReadable
+        ? await stat(join(cfg.stateDir, 'identity.json')).then(s => (s.mode & 0o077) === 0, () => false)
+        : true;
+      checks.permissions = { stateDirPrivate: statePermOk, identityPrivate: idPermOk };
+      items.push(statePermOk && idPermOk
+        ? { id: 'permissions', label: 'Private State Permissions', level: 'pass', detail: 'stateDir (0700) and identity.json (0600) private' }
+        : {
+            id: 'permissions',
+            label: 'Private State Permissions',
+            level: 'warn',
+            detail: `Overly broad permissions detected (stateDirPrivate=${statePermOk}, identityPrivate=${idPermOk}).`,
+            fix: `Run "chmod 700 ${cfg.stateDir}" and "chmod 600 ${join(cfg.stateDir, 'identity.json')}" to restrict access.`
+          });
+    }
+
+    const inspectLock = async (lockPath: string) => stat(lockPath).then(
+      s => ({ present: true, stale: Date.now() - s.mtimeMs > 20_000 }),
+      () => ({ present: false, stale: false })
+    );
+    const agentLockInfo = await inspectLock(`${cfg.stateDir}.lock`);
+    const idLockInfo = await inspectLock(join(cfg.stateDir, 'identity.lock'));
+    checks.locks = { agentLock: agentLockInfo, identityLock: idLockInfo };
+    if (agentLockInfo.stale || idLockInfo.stale) {
+      items.push({
+        id: 'locks',
+        label: 'Lock Files',
+        level: 'warn',
+        detail: 'Stale lock file detected (>20s old).',
+        fix: 'Ensure no hung remote-command process remains, then restart the Agent to clear stale locks.'
+      });
+    } else {
+      items.push({
+        id: 'locks',
+        label: 'Lock Files',
+        level: 'pass',
+        detail: agentLockInfo.present ? 'Active Agent lock held by running instance' : 'No stale locks'
+      });
+    }
+
+    // DNS & Gateway /healthz reachability (captures TLS vs timeout vs network error)
+    const parsedOrigin = new URL(cfg.origin);
+    const host = parsedOrigin.hostname;
+    if (isIP(host)) {
+      checks.dns = { skipped: true, address: host };
+      items.push({ id: 'dns', label: 'DNS Resolution', level: 'pass', detail: `Loopback/IP literal (${host})` });
+    } else {
+      const dnsBefore = performance.now();
+      try {
+        const res = await lookupFn(host);
+        const dnsMs = Math.round(performance.now() - dnsBefore);
+        checks.dns = { ok: true, family: res.family, latencyMs: dnsMs };
+        items.push({ id: 'dns', label: 'DNS Resolution', level: 'pass', detail: `Resolved ${host} (IPv${res.family}, ${dnsMs}ms)` });
+      } catch (err) {
+        const code = err && typeof err === 'object' && typeof (err as { code?: unknown }).code === 'string'
+          ? (err as { code: string }).code
+          : 'DNS_ERROR';
+        checks.dns = { ok: false, code };
+        items.push({
+          id: 'dns',
+          label: 'DNS Resolution',
+          level: 'fail',
+          detail: `Failed to resolve ${host} (${code}).`,
+          fix: `Check local DNS / network connectivity for ${host} and confirm PUBLIC_ORIGIN is spelled correctly.`
+        });
+      }
+    }
+
     const before = performance.now();
     try {
-      const response = await fetch(cfg.origin + '/healthz', { redirect: 'error', signal: AbortSignal.timeout(7000) });
-      checks.gateway = { reachable: response.ok, status: response.status, latencyMs: Math.round(performance.now() - before),
-        serverDate: response.headers.get('date') };
-    } catch { checks.gateway = { reachable: false }; }
+      const response = await fetchFn(cfg.origin + '/healthz', { redirect: 'error', signal: AbortSignal.timeout(7000) });
+      const latencyMs = Math.round(performance.now() - before);
+      checks.gateway = {
+        reachable: response.ok,
+        status: response.status,
+        latencyMs,
+        tls: parsedOrigin.protocol === 'https:',
+        serverDate: response.headers.get('date')
+      };
+      items.push(response.ok
+        ? {
+            id: 'gateway',
+            label: 'Gateway /healthz & TLS',
+            level: 'pass',
+            detail: `HTTP ${response.status} (${latencyMs}ms${parsedOrigin.protocol === 'https:' ? ', TLS verified' : ''})`
+          }
+        : {
+            id: 'gateway',
+            label: 'Gateway /healthz & TLS',
+            level: 'fail',
+            detail: `Gateway returned HTTP ${response.status} (${latencyMs}ms).`,
+            fix: `Check Gateway container logs and Nginx reverse proxy upstream health at ${cfg.origin}.`
+          });
+    } catch (err) {
+      const classified = classifyFetchFailure(err, cfg.origin);
+      checks.gateway = { reachable: false, errorKind: classified.kind, code: classified.code };
+      items.push({
+        id: 'gateway',
+        label: 'Gateway /healthz & TLS',
+        level: 'fail',
+        detail: classified.detail,
+        fix: classified.fix
+      });
+    }
   }
   const records = cfg ? await recentClientEvents(cfg.stateDir) : [];
   if (cfg) {
+    // Local Desktop Commander catalog & ripgrep readiness
+    const catalogPath = fileURLToPath(new URL('../vendor/desktop-commander-full/catalog.json', import.meta.url));
+    const catalogPresent = await stat(catalogPath).then(s => s.isFile(), () => false);
+    const rgPresent = cfg.ripgrep ? (checks.ripgrep as { exists?: boolean } | undefined)?.exists === true : false;
+    const coreReadyCount = records.filter(r => r.event === 'core_ready').length;
+    const coreDisconnectCount = records.filter(r => r.event === 'core_disconnected').length;
+    checks.localCore = { catalogPresent, ripgrepReady: rgPresent, coreReadyCount, coreDisconnectCount };
+    if (!catalogPresent) {
+      items.push({
+        id: 'core',
+        label: 'Local Executor Core',
+        level: 'fail',
+        detail: 'Bundled tool catalog.json is missing.',
+        fix: 'Reinstall Remote.Command client via the installer script or "remote-command upgrade --force".'
+      });
+    } else if (coreDisconnectCount >= 3) {
+      items.push({
+        id: 'core',
+        label: 'Local Executor Core',
+        level: 'warn',
+        detail: `Catalog ready (ripgrep=${rgPresent ? 'ok' : 'system-fallback'}), but ${coreDisconnectCount} recent core disconnects recorded.`,
+        fix: 'Inspect recent logs in <stateDir>/logs and ensure Node.js memory/ulimits are sufficient.'
+      });
+    } else {
+      items.push({
+        id: 'core',
+        label: 'Local Executor Core',
+        level: 'pass',
+        detail: `Tool catalog ready (ripgrep=${rgPresent ? 'bundled/detected' : 'fallback'}, core_ready=${coreReadyCount})`
+      });
+    }
+
     let bufferedCount = 0;
     let unreadable = false;
     try {
@@ -158,27 +447,45 @@ export async function deviceReport(cfg?: AgentConfig) {
       unreadable = true;
     }
     const countEvent = (name: string) => records.filter(record => record.event === name).length;
+    const saveFailures = countEvent('pending_result_save_failed');
     checks.pendingResults = {
       bufferedCount,
       unreadable,
-      saveFailures: countEvent('pending_result_save_failed'),
+      saveFailures,
       loadFailures: countEvent('pending_result_load_failed'),
       evictions: countEvent('pending_result_evicted'),
       recovered: countEvent('pending_result_recovered')
     };
+    items.push(!unreadable && bufferedCount === 0 && saveFailures === 0
+      ? { id: 'pending-results', label: 'Offline Result Queue', level: 'pass', detail: 'Clean (0 unsynced results)' }
+      : {
+          id: 'pending-results',
+          label: 'Offline Result Queue',
+          level: 'warn',
+          detail: `buffered=${bufferedCount}, unreadable=${unreadable}, saveFailures=${saveFailures}`,
+          fix: 'Reconnect the Agent to flush buffered results and verify free disk space / permissions in <stateDir>.'
+        });
   }
   const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   const report = { generatedAt: new Date().toISOString(), version: manifest.version, platform: platform(), architecture: arch(),
-    node: process.version, deviceId, gatewayOrigin: cfg?.origin ?? null, checks };
+    node: process.version, deviceId, gatewayOrigin: cfg?.origin ?? null, checks, summary: items };
+  const summaryText = formatDiagnosticSummary(items, {
+    version: String(manifest.version),
+    node: process.version,
+    gatewayOrigin: cfg?.origin ?? null,
+    deviceId
+  });
   const packageName = 'pizzip';
   const { default: Zip } = await import(packageName);
   const zip = new Zip();
   zip.file('report.json', JSON.stringify(report, null, 2));
-  zip.file('report.txt', 'Remote.Command device diagnostics\n' + JSON.stringify(report, null, 2));
+  zip.file('report.txt', summaryText + '\n\n' + JSON.stringify(report, null, 2));
   zip.file('client-events.jsonl', records.map(record => JSON.stringify(record)).join('\n'));
   const output = join(outputDir, 'diagnostics-' + Date.now() + '.zip');
   await writeFile(output, zip.generate({ type: 'nodebuffer', compression: 'DEFLATE' }), { flag: 'wx', mode: 0o600 });
-  console.log('Diagnostics saved:', output);
+  for (const line of summaryText.split('\n')) log(line);
+  log(`Diagnostics saved: ${output}`);
+  return { output, report, items };
 }
 export async function deviceStatus(cfg: AgentConfig) {
   const auth = identity.parse(JSON.parse(await readFile(join(cfg.stateDir, 'identity.json'), 'utf8')));

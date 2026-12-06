@@ -1,4 +1,8 @@
 export type WakeReason = 'event' | 'timeout' | 'aborted' | 'superseded' | 'shutdown' | 'offline';
+export type SyncHubStats = {
+  activeLongPolls: number;
+  activeTaskWaiters: number;
+};
 
 type DeviceWaiter = {
   id: number;
@@ -25,6 +29,13 @@ export class SyncHub {
     const waiter = this.activeWaiters.get(deviceId);
     if (!waiter || !waiter.ready) return false;
     return !boot || waiter.boot === boot;
+  }
+
+  stats(): SyncHubStats {
+    return {
+      activeLongPolls: this.activeWaiters.size,
+      activeTaskWaiters: this.taskListeners.size
+    };
   }
 
   waitForDevice(

@@ -276,7 +276,31 @@ test('dashboard browser behavior: preserve edits across polls, recover failed sa
       'dashboard boot'
     );
 
-    // Scenario 1: Preserve unsaved edits in #admin-policy-form across multiple automatic polls, then reset to baseline.
+    // Scenario 1 (#17): Devices panel shows Gateway health pill & offline device troubleshooting hint;
+    // Admin overview renders System Health & runtime watermarks card
+    await cdp.waitFor(
+      '!document.getElementById("gateway-health-pill").hidden && document.getElementById("gateway-health-pill").textContent.includes("Gateway 正常")',
+      'gateway health pill rendered on devices panel'
+    );
+    const offlineHintText = await cdp.evalJs(`(() => {
+      const items = Array.from(document.querySelectorAll("#devices .device-item"));
+      const item = items.find(el => el.textContent.includes("Offline Smart Mac"));
+      return item?.querySelector(".offline-troubleshoot")?.textContent || "";
+    })()`);
+    assert.match(offlineHintText, /离线排查指引/);
+    assert.match(offlineHintText, /remote-command remote --report/);
+
+    await cdp.evalJs('document.querySelector("[data-panel=\\"admin-overview\\"]").click()');
+    await cdp.waitFor(
+      '!document.getElementById("panel-admin-overview").hidden && document.getElementById("admin-health-grid").textContent.includes("SQLite 存储水位")',
+      'admin health watermark card rendered'
+    );
+    const adminHealthText = await cdp.evalJs('document.getElementById("admin-health-card").textContent');
+    assert.match(adminHealthText, /活跃长轮询连接/);
+    assert.match(adminHealthText, /事件循环延迟/);
+    assert.match(adminHealthText, /限流拦截命中/);
+
+    // Scenario 2: Preserve unsaved edits in #admin-policy-form across multiple automatic polls, then reset to baseline.
     await cdp.evalJs('document.querySelector("[data-panel=\\"admin-policy\\"]").click()');
     await cdp.waitFor(
       '!document.getElementById("panel-admin-policy").hidden && document.getElementById("policy-free-quota").value === "10000"',

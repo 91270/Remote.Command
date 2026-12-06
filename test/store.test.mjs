@@ -1222,6 +1222,14 @@ test('store: pre-assigned paired device ID, pending enrollments, OAuth client co
     assert.equal(alicePending[0]?.deviceId, pendingId);
     assert.equal(alicePending[0]?.deviceName, 'Pending B');
     assert.equal(store.listPendingDeviceEnrollments(bob.id).length, 0);
+
+    // Storage watermark stats (#17)
+    const storage = store.storageStats();
+    assert.equal(storage.ok, true);
+    assert.equal(storage.journalMode, 'wal');
+    assert.ok(storage.dbBytes > 0);
+    assert.ok(storage.walBytes >= 0);
+    assert.equal(storage.totalBytes, storage.dbBytes + storage.walBytes + storage.shmBytes);
   } finally {
     store.db.close();
     rmSync(tmp, { recursive: true, force: true });

@@ -1,6 +1,7 @@
 import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { z } from 'zod';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
@@ -14,7 +15,7 @@ import { GoogleAuth } from './google-auth.js';
 import { RateLimiter, ipDigest } from './rate-limit.js';
 import { Store, evaluateMonthlySoftQuota } from './store.js';
 import { SyncHub } from './sync-hub.js';
-import { Dashboard } from './dashboard.js';
+import { Dashboard, type SystemHealthSnapshot } from './dashboard.js';
 import { DeviceFlow } from './device-flow.js';
 import {
   dcCapability, endpoint, uuid, sync, errorText, terminal, catalog, projectVersion, secret,
@@ -199,7 +200,36 @@ const oauth = new OAuth(store, {
   rateLimiter
 });
 const deviceFlow = new DeviceFlow(store, origin, rateLimiter);
-const dashboard = new Dashboard(store, { origin, googleEnabled: true, rateLimiter, monthlySoftQuota, defaultResultTtlMinutes: resultTtlMinutes }, deviceFlow);
+const gatewayStartedAt = Date.now();
+const eventLoopMonitor = monitorEventLoopDelay({ resolution: 20 });
+eventLoopMonitor.enable();
+const nsToMs = (ns: number) => (Number.isFinite(ns) && ns > 0 ? Math.round((ns / 1e6) * 100) / 100 : 0);
+const getSystemHealth = (): SystemHealthSnapshot => {
+  const sqlite = store.storageStats();
+  const mem = process.memoryUsage();
+  const hasLoopSamples = eventLoopMonitor.count > 0;
+  return {
+    status: sqlite.ok ? 'ok' : 'degraded',
+    gatewayVersion: projectVersion,
+    nodeVersion: process.version,
+    startedAt: new Date(gatewayStartedAt).toISOString(),
+    uptimeSec: Math.max(0, Math.floor((Date.now() - gatewayStartedAt) / 1000)),
+    memory: {
+      rssBytes: mem.rss,
+      heapUsedBytes: mem.heapUsed,
+      heapTotalBytes: mem.heapTotal
+    },
+    eventLoop: {
+      p50Ms: hasLoopSamples ? nsToMs(eventLoopMonitor.percentile(50)) : 0,
+      p99Ms: hasLoopSamples ? nsToMs(eventLoopMonitor.percentile(99)) : 0,
+      maxMs: hasLoopSamples ? nsToMs(eventLoopMonitor.max) : 0
+    },
+    syncHub: syncHub.stats(),
+    sqlite,
+    rateLimiter: rateLimiter.stats()
+  };
+};
+const dashboard = new Dashboard(store, { origin, googleEnabled: true, rateLimiter, monthlySoftQuota, defaultResultTtlMinutes: resultTtlMinutes, getSystemHealth }, deviceFlow);
 const installer = new Installer(origin, { tgzUrl: installTgzUrl, rateLimiter });
 const pinnedCatalog = catalog.parse(JSON.parse(readFileSync(new URL('../vendor/desktop-commander-full/catalog.json', import.meta.url), 'utf8')));
 const reviewUri = 'ui://remote-command/call-review.html';
@@ -585,6 +615,7 @@ server.listen(Number(env.PORT ?? 8787), bindHost, () => {
 function shutdown() {
   if (draining) return;
   draining = true;
+  eventLoopMonitor.disable();
   syncHub.wakeAll('shutdown');
   clearInterval(cleanup);
   store.maintain(taskDays, auditDays, dcrClientDays, 210, store.getResultTtlMinutes(resultTtlMinutes));

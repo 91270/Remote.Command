@@ -127,6 +127,7 @@ export const state = {
   currentSession: null,
   currentPlanQuota: null,
   gatewayVersion: null,
+  gatewayHealth: null,
   devices: [],
   auditRecords: [],
   oauthClients: [],
@@ -157,6 +158,7 @@ export const state = {
   deviceOnboarding: {},
   onboardingTracker: null,
   expandedPolicyDevices: new Set(),
+  expandedTroubleshootDevices: new Set(),
   deferredDeviceRender: false,
   policyForm: {
     state: 'idle', // 'idle' | 'editing' | 'saving' | 'saved' | 'error'

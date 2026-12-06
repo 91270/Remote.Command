@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { hash, secret, uuid, offlineMs, approvalMs, maxActive, maxWaiting, maxUserActive, maxUserWaiting, defaultTaskLeaseMs, maxTaskLifetimeMs, terminal, capability, capabilities, names, approvalModes, remoteApprovalModes, describeApprovalRuleCandidate, devicePolicy, projectVersion, type ApprovalMode, type RemoteApprovalMode, type Op, type Update, type Capability, type Catalog, type DevicePolicy } from './protocol.js';
@@ -297,6 +297,14 @@ export type PendingDeviceEnrollment = {
   status: 'approved';
   expiresAt: string;
 };
+export type StoreStorageStats = {
+  ok: boolean;
+  dbBytes: number;
+  walBytes: number;
+  shmBytes: number;
+  totalBytes: number;
+  journalMode: string;
+};
 export type DeviceOnboardingSummary = {
   firstSucceededAt: string | null;
   firstSucceededTool: string | null;
@@ -338,6 +346,7 @@ function mapUser(row: Record<string, unknown>): UserRecord {
 
 export class Store {
   readonly db: DatabaseSync;
+  private readonly dbPath: string;
   private readonly liveSeen = new Map<string, { seen: number; boot: string; platform: string; agentVersion: string | null; dirty: boolean }>();
   private readonly liveOAuthActivity = new Map<string, { at: number; flushedAt: number; digest?: string }>();
   private readonly hooks: StoreHooks;
@@ -361,6 +370,7 @@ export class Store {
     this.maxUserWaiting = Math.max(1, options?.limits?.maxUserWaiting ?? maxUserWaiting);
     this.taskLeaseMs = Math.max(1000, options?.limits?.taskLeaseMs ?? defaultTaskLeaseMs);
     this.maxTaskLifetimeMs = Math.max(this.taskLeaseMs, options?.limits?.maxTaskLifetimeMs ?? maxTaskLifetimeMs);
+    this.dbPath = file;
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(file);
     this.db.exec(`PRAGMA trusted_schema = OFF; PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;
@@ -2681,6 +2691,38 @@ export class Store {
       if (key.startsWith(prefix)) this.liveOAuthActivity.delete(key);
     }
     return Number(res.changes);
+  }
+
+  storageStats(): StoreStorageStats {
+    const safeSize = (filePath: string): number => {
+      if (!filePath || filePath === ':memory:') return 0;
+      try {
+        return Number(statSync(filePath).size) || 0;
+      } catch {
+        return 0;
+      }
+    };
+    let ok = false;
+    let journalMode = 'unknown';
+    try {
+      this.db.prepare('SELECT 1').get();
+      const row = this.db.prepare('PRAGMA journal_mode').get() as { journal_mode?: unknown } | undefined;
+      if (row && typeof row.journal_mode === 'string') journalMode = row.journal_mode;
+      ok = true;
+    } catch {
+      ok = false;
+    }
+    const dbBytes = safeSize(this.dbPath);
+    const walBytes = safeSize(`${this.dbPath}-wal`);
+    const shmBytes = safeSize(`${this.dbPath}-shm`);
+    return {
+      ok,
+      dbBytes,
+      walBytes,
+      shmBytes,
+      totalBytes: dbBytes + walBytes + shmBytes,
+      journalMode
+    };
   }
 
   adminOverview(now = Date.now()) {

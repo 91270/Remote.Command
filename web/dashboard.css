@@ -1473,8 +1473,97 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.48); backdrop-filter: blur(6px); 
   font-weight: 500;
 }
 
+/* --- System Health & Offline Troubleshooting --- */
+.health-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+.health-tile {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.health-tile.is-warn {
+  border-color: var(--amber-soft);
+  background: var(--amber-soft);
+}
+.health-tile.is-error {
+  border-color: var(--red-soft);
+  background: var(--red-soft);
+}
+.health-tile-label {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.health-tile-value {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+.health-tile-sub {
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+.health-buckets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.health-bucket-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  font-variant-numeric: tabular-nums;
+}
+.health-bucket-chip.has-hits {
+  border-color: var(--amber-soft);
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+.offline-troubleshoot {
+  margin-top: 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px dashed var(--border-strong);
+  background: var(--bg);
+  font-size: 12.5px;
+}
+.offline-troubleshoot summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.offline-troubleshoot-list {
+  margin: 8px 0 8px 18px;
+  padding: 0;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+.offline-troubleshoot-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
 @media (max-width: 1040px) {
   .usage-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .health-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (max-width: 860px) {
@@ -1483,7 +1572,7 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.48); backdrop-filter: blur(6px); 
   .app { grid-template-columns: minmax(0, 1fr); }
   .sidebar { position: static; height: auto; border-right: none; border-bottom: 1px solid var(--border); }
   #console-main { padding: 20px 18px 40px; }
-  .kpi-grid, .plan-grid, .prompt-grid, .usage-breakdown-grid, .admin-quick-grid, .onboarding-steps { grid-template-columns: 1fr; }
+  .kpi-grid, .plan-grid, .prompt-grid, .usage-breakdown-grid, .admin-quick-grid, .onboarding-steps, .health-grid { grid-template-columns: 1fr; }
   .audit-table { min-width: 560px; }
   .filters input, .filters select { max-width: none; flex: 1 1 160px; }
 }

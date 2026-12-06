@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { z } from 'zod';
+import type { SystemHealthSnapshot } from './dashboard.js';
 import { HttpError, json, readJson } from './http.js';
 import { uuid } from './protocol.js';
 import { redeemTiers, type Store, type UserRecord } from './store.js';
@@ -11,6 +12,7 @@ export type AdminApiContext = {
   store: Store;
   actor: UserRecord;
   defaultResultTtlMinutes: number;
+  getSystemHealth: () => SystemHealthSnapshot;
 };
 
 /** Handles `/manage/api/admin/*` endpoints after the caller has passed session, CSRF, and `admin` role checks. */
@@ -20,12 +22,17 @@ export async function handleAdminApi(
   url: URL,
   ctx: AdminApiContext
 ): Promise<boolean> {
-  const { store, actor, defaultResultTtlMinutes } = ctx;
+  const { store, actor, defaultResultTtlMinutes, getSystemHealth } = ctx;
   const actorId = actor.id;
   const path = url.pathname;
 
   if (req.method === 'GET' && path === '/manage/api/admin/overview') {
-    json(res, 200, store.adminOverview());
+    json(res, 200, { ...store.adminOverview(), health: getSystemHealth() });
+    return true;
+  }
+
+  if (req.method === 'GET' && path === '/manage/api/admin/health') {
+    json(res, 200, getSystemHealth());
     return true;
   }
 

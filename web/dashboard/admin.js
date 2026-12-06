@@ -1,5 +1,5 @@
 import { FREE_QUOTA, platformNames, tierLabels, state } from './state.js';
-import { byId, node, button, notice, api, formatTime, relativeTime, formatAuditDetails, confirmAction } from './core.js';
+import { byId, node, button, notice, api, formatTime, relativeTime, formatAuditDetails, formatBytes, formatUptime, confirmAction } from './core.js';
 
 let refreshHandler = async () => {};
 
@@ -214,6 +214,67 @@ export function resetAdminFormStates() {
 }
 
 // --- Admin Console Rendering & Actions ---
+function renderAdminHealthPanel(health) {
+  const statusEl = byId('admin-health-status');
+  const metaEl = byId('admin-health-meta');
+  const grid = byId('admin-health-grid');
+  const bucketsEl = byId('admin-health-buckets');
+  if (!grid || !bucketsEl || !health) return;
+
+  const isHealthy = health.status === 'ok' && health.sqlite?.ok !== false;
+  if (statusEl) {
+    statusEl.className = 'pill ' + (isHealthy ? 'online' : 'revoked');
+    statusEl.textContent = isHealthy ? '健康' : '异常';
+  }
+  if (metaEl) {
+    metaEl.textContent = `Gateway v${health.gatewayVersion || '—'} · Node ${health.nodeVersion || '—'} · 已运行 ${formatUptime(health.uptimeSec)}`;
+  }
+
+  const makeTile = (labelText, valueText, subText, tone = '') => {
+    const tile = node('article', 'health-tile' + (tone ? ` is-${tone}` : ''));
+    tile.append(
+      node('span', 'health-tile-label', labelText),
+      node('strong', 'health-tile-value', valueText),
+      node('span', 'health-tile-sub', subText)
+    );
+    return tile;
+  };
+
+  const sqlite = health.sqlite || { ok: false, dbBytes: 0, walBytes: 0, shmBytes: 0, totalBytes: 0, journalMode: 'unknown' };
+  const walBytes = Number(sqlite.walBytes || 0);
+  const dbTone = !sqlite.ok ? 'error' : walBytes > 32 * 1024 * 1024 ? 'warn' : '';
+  const loop = health.eventLoop || { p50Ms: 0, p99Ms: 0, maxMs: 0 };
+  const loopTone = Number(loop.p99Ms || 0) >= 100 ? 'warn' : '';
+  const mem = health.memory || { rssBytes: 0, heapUsedBytes: 0, heapTotalBytes: 0 };
+  const hub = health.syncHub || { activeLongPolls: 0, activeTaskWaiters: 0 };
+  const rl = health.rateLimiter || { totalHits: 0, activeKeys: 0, maxKeys: 0, buckets: {} };
+  const rlHits = Number(rl.totalHits || 0);
+
+  grid.replaceChildren(
+    makeTile('活跃长轮询连接', Number(hub.activeLongPolls || 0).toLocaleString(), `挂起任务等待者 ${Number(hub.activeTaskWaiters || 0)}`),
+    makeTile(
+      'SQLite 存储水位',
+      formatBytes(Number(sqlite.totalBytes || 0)),
+      `${sqlite.ok ? '正常' : '不可用'} · 主库 ${formatBytes(Number(sqlite.dbBytes || 0))} · WAL ${formatBytes(walBytes)} (${sqlite.journalMode || 'wal'})`,
+      dbTone
+    ),
+    makeTile('事件循环延迟', `p99 ${Number(loop.p99Ms || 0)} ms`, `p50 ${Number(loop.p50Ms || 0)} ms · 最大 ${Number(loop.maxMs || 0)} ms`, loopTone),
+    makeTile('进程内存（RSS）', formatBytes(Number(mem.rssBytes || 0)), `堆已用 ${formatBytes(Number(mem.heapUsedBytes || 0))} / ${formatBytes(Number(mem.heapTotalBytes || 0))}`),
+    makeTile('限流拦截命中', rlHits.toLocaleString(), `活跃窗口键 ${Number(rl.activeKeys || 0)} / ${Number(rl.maxKeys || 0)}`, rlHits > 0 ? 'warn' : '')
+  );
+
+  bucketsEl.replaceChildren(node('span', '', '限流分桶拦截：'));
+  const bucketEntries = Object.entries(rl.buckets || {});
+  const nonZero = bucketEntries.filter(([, count]) => Number(count) > 0);
+  if (nonZero.length) {
+    for (const [name, count] of nonZero) {
+      bucketsEl.appendChild(node('span', 'health-bucket-chip has-hits', `${name}: ${Number(count).toLocaleString()}`));
+    }
+  } else {
+    bucketsEl.appendChild(node('span', 'health-bucket-chip', '全部接口当前 0 拦截'));
+  }
+}
+
 export async function refreshAdminOverview() {
   const ov = await api('admin/overview');
   byId('admin-kpi-users').textContent = Number(ov.users.total || 0).toLocaleString();
@@ -225,6 +286,7 @@ export async function refreshAdminOverview() {
   const totalActiveCodes = (ov.codes.activeInvites || 0) + (ov.codes.activeRedeemCodes || 0);
   byId('admin-kpi-codes').textContent = totalActiveCodes.toLocaleString();
   byId('admin-kpi-codes-sub').textContent = `邀请码 ${ov.codes.activeInvites} · 兑换码 ${ov.codes.activeRedeemCodes} · 已核销 ${ov.codes.totalRedemptions}`;
+  renderAdminHealthPanel(ov.health);
 }
 
 export async function refreshAdminUsers() {

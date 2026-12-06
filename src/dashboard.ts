@@ -27,7 +27,34 @@ const assets = new Map([
   ['/assets/landing.js', ['landing.js', 'text/javascript; charset=utf-8']]
 ]);
 
-type DashboardConfig = { origin: string; googleEnabled?: boolean; rateLimiter?: RateLimiter; monthlySoftQuota?: number | null; defaultResultTtlMinutes?: number };
+export type PublicGatewayHealth = {
+  status: 'ok' | 'degraded';
+  version: string;
+  uptimeSec: number;
+  dbOk: boolean;
+};
+
+export type SystemHealthSnapshot = {
+  status: 'ok' | 'degraded';
+  gatewayVersion: string;
+  nodeVersion: string;
+  startedAt: string;
+  uptimeSec: number;
+  memory: { rssBytes: number; heapUsedBytes: number; heapTotalBytes: number };
+  eventLoop: { p50Ms: number; p99Ms: number; maxMs: number };
+  syncHub: { activeLongPolls: number; activeTaskWaiters: number };
+  sqlite: { ok: boolean; dbBytes: number; walBytes: number; shmBytes: number; totalBytes: number; journalMode: string };
+  rateLimiter: { totalHits: number; activeKeys: number; maxKeys: number; buckets: Record<string, number> };
+};
+
+type DashboardConfig = {
+  origin: string;
+  googleEnabled?: boolean;
+  rateLimiter?: RateLimiter;
+  monthlySoftQuota?: number | null;
+  defaultResultTtlMinutes?: number;
+  getSystemHealth?: () => SystemHealthSnapshot;
+};
 type Session = { digest: string; csrf: string; user: UserRecord };
 type DeviceVerification = {
   preview(code: string): { deviceName: string; expiresAt: string; workspace?: string } | undefined;
@@ -36,9 +63,33 @@ type DeviceVerification = {
 
 export class Dashboard {
   private readonly cookieName: string;
+  private readonly startedAt = Date.now();
   private readonly assetCache = new Map<string, { raw: Buffer; gzip: Buffer; etag: string }>();
   constructor(private readonly store: Store, private readonly config: DashboardConfig, private readonly deviceFlow?: DeviceVerification) {
     this.cookieName = config.origin.startsWith('https:') ? '__Host-rcm_dashboard' : 'rcm_dashboard';
+  }
+
+  private systemHealth(): SystemHealthSnapshot {
+    if (this.config.getSystemHealth) return this.config.getSystemHealth();
+    const sqlite = this.store.storageStats();
+    const mem = process.memoryUsage();
+    const rl = this.config.rateLimiter?.stats() ?? { totalHits: 0, activeKeys: 0, maxKeys: 0, buckets: {} };
+    return {
+      status: sqlite.ok ? 'ok' : 'degraded',
+      gatewayVersion: projectVersion,
+      nodeVersion: process.version,
+      startedAt: new Date(this.startedAt).toISOString(),
+      uptimeSec: Math.max(0, Math.floor((Date.now() - this.startedAt) / 1000)),
+      memory: {
+        rssBytes: mem.rss,
+        heapUsedBytes: mem.heapUsed,
+        heapTotalBytes: mem.heapTotal
+      },
+      eventLoop: { p50Ms: 0, p99Ms: 0, maxMs: 0 },
+      syncHub: { activeLongPolls: 0, activeTaskWaiters: 0 },
+      sqlite,
+      rateLimiter: rl
+    };
   }
 
   private cookie(token: string, seconds: number) {
@@ -158,7 +209,8 @@ export class Dashboard {
         return await handleAdminApi(req, res, url, {
           store: this.store,
           actor: session.user,
-          defaultResultTtlMinutes: this.config.defaultResultTtlMinutes ?? 30
+          defaultResultTtlMinutes: this.config.defaultResultTtlMinutes ?? 30,
+          getSystemHealth: () => this.systemHealth()
         });
       }
 
@@ -185,6 +237,13 @@ export class Dashboard {
         const monthlyCalls = this.store.monthlyCalls(userId);
         const softQuota = evaluateMonthlySoftQuota(monthlyCalls, this.config.monthlySoftQuota);
         const planQuota = this.store.getUserPlanStatus(userId);
+        const health = this.systemHealth();
+        const gatewayHealth: PublicGatewayHealth = {
+          status: health.status,
+          version: projectVersion,
+          uptimeSec: health.uptimeSec,
+          dbOk: health.sqlite.ok
+        };
         json(res, 200, {
           devices,
           taskCounts,
@@ -196,6 +255,7 @@ export class Dashboard {
           oauthClientCount: this.store.countAuthorizedOAuthClients(userId),
           pendingEnrollments: this.store.listPendingDeviceEnrollments(userId),
           deviceOnboarding: this.store.deviceCallSummaries(userId),
+          gatewayHealth,
           mcpUrl: this.config.origin + '/mcp',
           gatewayVersion: projectVersion,
           serverTime: new Date().toISOString()

@@ -1,5 +1,5 @@
 import { ONBOARDING_STORAGE_KEY, capabilityNames, approvalModeLabels, remoteApprovalModeLabels, capabilityProfiles, permissionPresets, platformNames, labels, state } from './state.js';
-import { byId, node, button, notice, api, act, formatTime, relativeTime, detectOS, copyText, confirmAction } from './core.js';
+import { byId, node, button, notice, api, act, formatTime, relativeTime, formatUptime, detectOS, copyText, confirmAction } from './core.js';
 
 let refreshHandler = async () => {};
 let taskHandlers = {
@@ -372,6 +372,26 @@ export function renderDevices({ preserveEditing = false } = {}) {
     } else if (!device.revoked) {
       info.appendChild(node('div', 'device-policy-summary subtle', '安全策略：等待设备上线同步（工作区与拦截命令仅在本机生效）'));
     }
+    if (!device.revoked && !device.online) {
+      const hintBox = node('details', 'offline-troubleshoot');
+      if (state.expandedTroubleshootDevices.has(device.id)) hintBox.open = true;
+      hintBox.addEventListener('toggle', () => {
+        if (hintBox.open) state.expandedTroubleshootDevices.add(device.id);
+        else state.expandedTroubleshootDevices.delete(device.id);
+      });
+      hintBox.appendChild(node('summary', '', '离线排查指引'));
+      const list = node('ol', 'offline-troubleshoot-list');
+      const li1 = node('li', '', '在本机查看运行或服务状态：');
+      li1.appendChild(node('code', '', 'remote-command status'));
+      const li2 = node('li', '', '生成终端自检与修复建议（不含凭据）：');
+      li2.appendChild(node('code', '', 'remote-command remote --report'));
+      const li3 = node('li', '', '确认目标电脑未休眠，且能正常访问当前 Gateway 地址；需要恢复连接可点击右侧「重连」。');
+      list.append(li1, li2, li3);
+      const foot = node('div', 'offline-troubleshoot-foot');
+      foot.appendChild(button('复制 --report 诊断命令', 'secondary', () => copyText('remote-command remote --report', '已复制诊断自检命令。')));
+      hintBox.append(list, foot);
+      info.appendChild(hintBox);
+    }
     main.appendChild(info);
 
     const actions = node('div', 'device-actions');
@@ -530,7 +550,14 @@ export function clearOnboardingMemory() {
   state.oauthClientCount = 0;
   state.pendingEnrollments = [];
   state.deviceOnboarding = {};
+  state.gatewayHealth = null;
   state.watchOnlineBaselineIds = new Set();
+  state.expandedTroubleshootDevices.clear();
+  const healthPill = byId('gateway-health-pill');
+  if (healthPill) {
+    healthPill.hidden = true;
+    healthPill.textContent = '';
+  }
   const card = byId('device-onboarding-card');
   if (card) {
     card.hidden = true;
@@ -562,11 +589,27 @@ export function dismissDeviceOnboarding() {
   renderOnboardingCard();
 }
 
+export function renderGatewayHealthPill() {
+  const pill = byId('gateway-health-pill');
+  if (!pill) return;
+  const h = state.gatewayHealth;
+  if (!h) {
+    pill.hidden = true;
+    return;
+  }
+  const ok = h.status === 'ok' && h.dbOk !== false;
+  pill.className = 'pill ' + (ok ? 'online' : 'revoked');
+  pill.textContent = `Gateway ${ok ? '正常' : '异常'} · v${h.version || state.gatewayVersion || '—'} · 运行 ${formatUptime(h.uptimeSec)}`;
+  pill.hidden = false;
+}
+
 export function applyOverviewDevicesState(overview, { notifyOnline = true } = {}) {
   state.devices = Array.isArray(overview.devices) ? overview.devices : [];
   state.oauthClientCount = Number(overview.oauthClientCount ?? 0);
   state.pendingEnrollments = Array.isArray(overview.pendingEnrollments) ? overview.pendingEnrollments : [];
   state.deviceOnboarding = overview.deviceOnboarding && typeof overview.deviceOnboarding === 'object' ? overview.deviceOnboarding : {};
+  state.gatewayHealth = overview.gatewayHealth && typeof overview.gatewayHealth === 'object' ? overview.gatewayHealth : null;
+  renderGatewayHealthPill();
   renderDevices({ preserveEditing: true });
 
   const tracker = state.onboardingTracker;
