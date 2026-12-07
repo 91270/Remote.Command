@@ -336,7 +336,7 @@ document.querySelectorAll('.client-toggle').forEach(btn => {
   });
 });
 
-byId('quick-copy-mcp')?.addEventListener('click', () => act(() => copyElement('mcp-url', '已复制 MCP Server URL。')));
+byId('quick-copy-mcp')?.addEventListener('click', () => act(() => copyElement('mcp-url', '已复制连接地址。')));
 byId('toggle-client-connect')?.addEventListener('click', () => {
   const body = byId('client-connect-body');
   const btn = byId('toggle-client-connect');
@@ -505,8 +505,8 @@ byId('verify-form').addEventListener('submit', event => { event.preventDefault()
 byId('deny-device').addEventListener('click', () => act(() => submitDeviceDecision(false)));
 
 byId('copy-token').addEventListener('click', () => act(() => copyElement('pair-token', '已复制一次性令牌。')));
-byId('copy-mcp').addEventListener('click', () => act(() => copyElement('mcp-url', '已复制 MCP Server URL。')));
-byId('copy-overview-mcp').addEventListener('click', () => act(() => copyElement('overview-mcp-url', '已复制 MCP Server URL。')));
+byId('copy-mcp').addEventListener('click', () => act(() => copyElement('mcp-url', '已复制连接地址。')));
+byId('copy-overview-mcp').addEventListener('click', () => act(() => copyElement('overview-mcp-url', '已复制连接地址。')));
 byId('copy-task-id').addEventListener('click', () => act(() => copyElement('task-id', '已复制任务 ID。')));
 
 byId('sidebar-upgrade-btn').addEventListener('click', () => { switchPanel('plan'); act(refresh); });
@@ -574,9 +574,9 @@ byId('cancel-task').addEventListener('click', () => act(async () => {
 }));
 
 byId('revoke-oauth').addEventListener('click', () => act(async () => {
-  if (!await confirmAction('取消全部客户端授权', '所有已连接的 ChatGPT 与其他 MCP 客户端都需要重新授权才能继续访问。')) return;
+  if (!await confirmAction('取消全部授权', '所有已授权的 ChatGPT 及其他远程连接都需要重新授权才能继续访问。')) return;
   await api('oauth/revoke', {});
-  notice('已取消全部客户端授权。');
+  notice('已取消全部授权。');
   await refreshOAuthClients();
 }));
 

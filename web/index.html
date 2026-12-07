@@ -22,9 +22,9 @@
     <div class="login-intro">
       <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">RC</span><span>Remote.Command</span></a>
       <h1>连接你的<br>每一台设备</h1>
-      <p>通过自建 Remote MCP 网关连接 ChatGPT 与你的设备，按工作区目录和审批方式灵活管控访问权限。</p>
-      <div class="connection-map" aria-label="ChatGPT 连接自建网关，设备主动连接网关">
-        <span>ChatGPT</span><i aria-hidden="true"></i><span>网关</span><i aria-hidden="true"></i><span>你的设备</span>
+      <p>通过自建 MCP Gateway 为网页与手机端 ChatGPT 配备 Desktop Agent，按工作区目录和审批方式灵活管控访问权限。</p>
+      <div class="connection-map" aria-label="ChatGPT 连接 MCP Gateway，Desktop Agent 主动连接网关">
+        <span>ChatGPT</span><i aria-hidden="true"></i><span>MCP Gateway</span><i aria-hidden="true"></i><span>Desktop Agent</span>
       </div>
     </div>
     <div class="login-main">
@@ -56,7 +56,7 @@
     <aside id="app-sidebar" class="sidebar">
       <a class="brand" href="/">
         <span class="brand-mark" aria-hidden="true">RC</span>
-        <span>Remote.Command<span class="brand-sub">Remote MCP</span></span>
+        <span>Remote.Command<span class="brand-sub">设备控制台</span></span>
       </a>
 
       <nav aria-label="控制台导航">
@@ -155,8 +155,8 @@
         <div id="client-connect-card" class="card">
           <div class="card-head">
             <div>
-              <h2>连接 AI 客户端</h2>
-              <p>使用 Remote MCP 地址接入 ChatGPT 等客户端，并通过 OAuth 完成授权。</p>
+              <h2>连接 ChatGPT</h2>
+              <p>复制连接地址接入网页或手机端 ChatGPT，并通过 OAuth 完成授权。</p>
             </div>
             <div class="heading-actions">
               <button id="quick-copy-mcp" type="button" class="secondary btn-sm">复制 MCP 地址</button>
@@ -202,8 +202,8 @@
               <div class="client-row-title">
                 <span class="client-icon" aria-hidden="true">MCP</span>
                 <div>
-                  <strong>其他 MCP 客户端</strong>
-                  <span>支持 Codex、Cursor 及自定义 Remote MCP 客户端</span>
+                  <strong>其他远程接入</strong>
+                  <span>支持 Codex、Cursor 等工具远程连接这台电脑</span>
                 </div>
               </div>
               <button type="button" class="secondary client-toggle" data-target="drawer-other-mcp">展开</button>
@@ -332,7 +332,7 @@
             </div>
             <ul class="plan-features">
               <li>每月 10,000 次设备工具调用，每月 1 日 00:00 UTC 重置</li>
-              <li>支持 ChatGPT 及标准 Remote MCP 客户端</li>
+              <li>支持 ChatGPT 网页与手机端直连，兼容标准 MCP 远程接入</li>
               <li>支持目录边界控制、审批记录与审计查询</li>
             </ul>
             <button type="button" class="secondary" disabled>基础免费套餐</button>
@@ -475,8 +475,8 @@
         <div class="card">
           <div class="card-head">
             <div>
-              <h2>已授权的 AI 客户端</h2>
-              <p>查看已连接的外部 MCP 客户端，可单独取消授权或全部断开。</p>
+              <h2>已授权连接</h2>
+              <p>查看已授权访问设备的远程连接，可单独取消授权或全部断开。</p>
             </div>
             <button id="revoke-oauth" type="button" class="danger">取消全部授权</button>
           </div>
