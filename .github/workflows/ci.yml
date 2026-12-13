@@ -26,6 +26,14 @@ on:
         description: 补发时复用已通过的验证，找不到匹配结果则重新测试
         type: boolean
         default: false
+      publish_beta:
+        description: 从 dev 分支发布 beta 测试版 Gateway 镜像（ghcr.io/...:beta，内置同步 beta 版 Agent，不创建正式 Release）
+        type: boolean
+        default: false
+      beta_version:
+        description: 可选：自定义 beta 预发布版本号（如 0.9.0-beta.1），留空自动生成下一补丁号 beta
+        type: string
+        default: ''
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
@@ -405,7 +413,7 @@ jobs:
       !cancelled() &&
       needs.changes.result == 'success' &&
       (
-        github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'workflow_dispatch' && inputs.publish_beta != true) ||
         (github.event_name == 'push' && github.ref_name == github.event.repository.default_branch && needs.changes.outputs.auto_publish == 'true')
       ) &&
       (
@@ -502,3 +510,64 @@ jobs:
             docker push "$latest_image"
           fi
           gh release edit "$tag" --draft=false --repo "$GITHUB_REPOSITORY"
+
+  publish-beta:
+    name: 构建并发布 beta 测试版 Gateway 镜像
+    needs: [changes, test-unit]
+    if: |
+      !cancelled() &&
+      github.event_name == 'workflow_dispatch' &&
+      inputs.publish_beta == true &&
+      github.ref_name == 'dev' &&
+      needs.changes.result == 'success' &&
+      needs.test-unit.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: publish-beta
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: 检出测试分支源码
+        uses: actions/checkout@v7
+      - name: 配置 Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: 写入临时 beta 预发布版本号
+        id: beta
+        env:
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+          BETA_VERSION: ${{ inputs.beta_version }}
+        run: node scripts/set-beta-version.mjs
+      - name: 解析 GHCR 仓库镜像名称
+        id: meta
+        run: echo "repository=$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+      - name: 配置 Docker Buildx
+        uses: docker/setup-buildx-action@v4
+      - name: 登录 GHCR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REGISTRY_USER: ${{ github.actor }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$REGISTRY_USER" --password-stdin
+      - name: 构建并推送 beta 测试镜像
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ghcr.io/${{ steps.meta.outputs.repository }}:beta
+            ghcr.io/${{ steps.meta.outputs.repository }}:${{ steps.beta.outputs.beta_version }}
+          cache-from: type=gha,scope=gateway
+          cache-to: type=gha,mode=max,scope=gateway
+      - name: 输出 beta 镜像验收指引
+        run: |
+          {
+            echo "### Beta 测试镜像已发布"
+            echo ""
+            echo "- 镜像标签：\`ghcr.io/${{ steps.meta.outputs.repository }}:beta\` 与 \`ghcr.io/${{ steps.meta.outputs.repository }}:${{ steps.beta.outputs.beta_version }}\`"
+            echo "- 内置 Agent 版本：\`${{ steps.beta.outputs.beta_version }}\`"
+            echo "- 更新测试机：修改 \`compose.yaml\` 镜像为 \`:beta\` 后执行 \`docker compose pull && docker compose up -d\`"
+          } >> "$GITHUB_STEP_SUMMARY"

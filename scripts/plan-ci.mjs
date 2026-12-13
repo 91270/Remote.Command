@@ -22,7 +22,7 @@ export function classifyChanges(files) {
   return {
     installer: files.some(file => /^(src\/(installer|agent-service|agent-upgrade|remote-cli)\.ts|scripts\/(package-client|package-release|run-tests)\.mjs|test\/(install-recovery|agent-upgrade|service)\.test\.mjs|launch\.(sh|ps1))$/.test(file)),
     approval: files.some(file => /^(src\/(agent|store|protocol|dashboard|gateway|remote-cli)\.ts|scripts\/run-tests\.mjs|test\/(e2e|store|dashboard|dashboard-browser)\.test\.mjs)$/.test(file)),
-    compose: files.some(file => file.startsWith('deploy/') || /^(Dockerfile|\.dockerignore|compose\.yaml|scripts\/(package-release|bump-version|verify-deploy|verify-release-bundle|backup)\.mjs|test\/release-deploy\.test\.mjs)$/.test(file)),
+    compose: files.some(file => file.startsWith('deploy/') || /^(Dockerfile|\.dockerignore|compose\.yaml|scripts\/(package-release|bump-version|set-beta-version|verify-deploy|verify-release-bundle|backup)\.mjs|test\/release-deploy\.test\.mjs)$/.test(file)),
   };
 }
 
@@ -91,11 +91,12 @@ async function hasReleaseVerification(context, readApi, retry) {
 }
 
 export async function planCi(context, { readApi, readChangedFiles, wait = delay }) {
-  const { defaultBranch, refName, eventName, baseRef, tagExists, skipTests, version, sourceTree } = context;
+  const { defaultBranch, refName, eventName, baseRef, tagExists, skipTests, publishBeta, version, sourceTree } = context;
   const manual = eventName === 'workflow_dispatch';
   const mainPush = eventName === 'push' && refName === defaultBranch;
+  const betaDispatch = manual && Boolean(publishBeta) && refName === 'dev';
   const autoPublish = mainPush && !tagExists;
-  const fullChecks = manual || mainPush || (eventName === 'pull_request' && baseRef === defaultBranch);
+  const fullChecks = (manual && !betaDispatch) || mainPush || (eventName === 'pull_request' && baseRef === defaultBranch);
   let skipDevTests = false;
   let skipVerifiedTests = false;
   try {
@@ -133,6 +134,7 @@ async function main(env) {
     defaultBranch: event.repository.default_branch,
     baseRef: event.pull_request?.base.ref,
     skipTests: String(event.inputs?.skip_tests) === 'true',
+    publishBeta: String(event.inputs?.publish_beta) === 'true',
     tagExists: Boolean(git('tag', '--list', `v${version}`).trim()),
     sourceTree: git('rev-parse', 'HEAD^{tree}').trim(),
     version,

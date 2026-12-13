@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
+import { copyFile, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { classifyChanges, planCi } from '../scripts/plan-ci.mjs';
+import { applyBetaVersion, computeBetaVersion, MANIFEST_FILES } from '../scripts/set-beta-version.mjs';
 
 const repository = 'owner/project';
 const defaultBranch = 'main';
@@ -137,4 +142,66 @@ test('manual retry reuses successful checks even if publishing failed, and falls
   const alreadyReleased = await planCi({ ...mainPush, tagExists: true }, {});
   assert.equal(alreadyReleased.auto_publish, false);
   assert.equal(alreadyReleased.full_checks, true);
+});
+
+test('publish_beta dispatch on dev skips full cross-platform checks while main stays guarded', async () => {
+  const devBeta = await planCi(
+    { ...devPush, eventName: 'workflow_dispatch', publishBeta: true },
+    { readChangedFiles: () => ['scripts/set-beta-version.mjs'] }
+  );
+  assert.equal(devBeta.full_checks, false);
+  assert.equal(devBeta.auto_publish, false);
+  assert.equal(devBeta.skip_dev_tests, false);
+  assert.equal(devBeta.skip_verified_tests, false);
+  assert.equal(devBeta.compose, true);
+
+  const mainBeta = await planCi(
+    { ...mainPush, eventName: 'workflow_dispatch', publishBeta: true },
+    { readChangedFiles: () => assert.fail('main dispatch must run full checks without file diff') }
+  );
+  assert.equal(mainBeta.full_checks, true);
+  assert.equal(mainBeta.auto_publish, false);
+});
+
+test('set-beta-version computes prerelease semver and updates manifests without touching dependencies', async () => {
+  assert.equal(computeBetaVersion('0.8.1', { runNumber: 42 }), '0.8.2-beta.42');
+  assert.equal(computeBetaVersion('0.8.2-rc.1', { runNumber: 7 }), '0.8.2-beta.7');
+  assert.equal(computeBetaVersion('0.8.1', { runNumber: 42, explicitVersion: ' 0.9.0-beta.1 ' }), '0.9.0-beta.1');
+
+  assert.throws(() => computeBetaVersion('0.8.1', { explicitVersion: '0.9.0' }), /Invalid beta prerelease version/);
+  assert.throws(() => computeBetaVersion('0.8.1', { explicitVersion: 'not-semver-1' }), /Invalid beta prerelease version/);
+  assert.throws(() => computeBetaVersion('0.8.1', { explicitVersion: '0.9.0-beta.' + '1'.repeat(30) }), /Invalid beta prerelease version/);
+  assert.throws(() => computeBetaVersion('0.8.1', { runNumber: 0 }), /Invalid CI run number/);
+
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const temp = await mkdtemp(join(tmpdir(), 'rcm-set-beta-'));
+  try {
+    for (const relPath of MANIFEST_FILES) {
+      await mkdir(join(temp, relPath, '..'), { recursive: true });
+      await copyFile(join(root, relPath), join(temp, relPath));
+    }
+    const beforeRootLock = JSON.parse(await readFile(join(temp, 'package-lock.json'), 'utf8'));
+    const beforeGatewayLock = JSON.parse(await readFile(join(temp, 'deploy/gateway/package-lock.json'), 'utf8'));
+    const rootCookieVersion = beforeRootLock.packages['node_modules/cookie']?.version;
+    const gatewayCookieVersion = beforeGatewayLock.packages['node_modules/cookie']?.version;
+    assert.ok(rootCookieVersion && gatewayCookieVersion);
+
+    const outcome = await applyBetaVersion(temp, '0.8.2-beta.99');
+    assert.equal(outcome.betaVersion, '0.8.2-beta.99');
+    assert.deepEqual(outcome.files, MANIFEST_FILES);
+
+    for (const relPath of MANIFEST_FILES) {
+      const parsed = JSON.parse(await readFile(join(temp, relPath), 'utf8'));
+      assert.equal(parsed.version, '0.8.2-beta.99', relPath);
+      if (relPath.endsWith('package-lock.json')) {
+        assert.equal(parsed.packages[''].version, '0.8.2-beta.99', relPath);
+      }
+    }
+    const afterRootLock = JSON.parse(await readFile(join(temp, 'package-lock.json'), 'utf8'));
+    const afterGatewayLock = JSON.parse(await readFile(join(temp, 'deploy/gateway/package-lock.json'), 'utf8'));
+    assert.equal(afterRootLock.packages['node_modules/cookie']?.version, rootCookieVersion);
+    assert.equal(afterGatewayLock.packages['node_modules/cookie']?.version, gatewayCookieVersion);
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
 });

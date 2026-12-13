@@ -576,6 +576,18 @@ test('CI workflow parallelizes Linux unit/E2E tests, auto-publishes new main ver
   assert.match(workflow, /\[\[ "\$version" =~ \^\[0-9\]\+\\\.\[0-9\]\+\\\.\[0-9\]\+\$ \]\]/);
   assert.match(workflow, /docker tag "remote-command:\$version" "\$latest_image"/);
   assert.match(workflow, /docker push "\$latest_image"/);
+
+  assert.match(workflow, /^\s*publish_beta:/m);
+  assert.match(workflow, /^\s*beta_version:/m);
+  assert.match(workflow, /^\s*publish-beta:/m);
+  const betaJob = workflow.slice(workflow.indexOf('  publish-beta:'));
+  assert.match(betaJob, /github\.ref_name == 'dev'/);
+  assert.match(betaJob, /contents:\s*read/);
+  assert.match(betaJob, /packages:\s*write/);
+  assert.doesNotMatch(betaJob, /contents:\s*write/);
+  assert.match(betaJob, /node scripts\/set-beta-version\.mjs/);
+  assert.match(betaJob, /ghcr\.io\/\$\{\{\s*steps\.meta\.outputs\.repository\s*\}\}:beta/);
+  assert.doesNotMatch(betaJob, /:latest/);
 });
 
 test('bump-version helper updates all 11 files while keeping dependency versions untouched and detects drift', async () => {
