@@ -594,6 +594,12 @@ test('bump-version helper updates all tracked version files while keeping depend
   const dockerfile = await readFile(join(root, 'Dockerfile'), 'utf8');
   assert.match(dockerfile, /COPY --chown=node:node \.agents\/plugins \.\/\.agents\/plugins/);
   assert.match(dockerfile, /COPY --chown=node:node plugins \.\/plugins/);
+  const dockerignore = await readFile(join(root, '.dockerignore'), 'utf8');
+  assert.match(dockerignore, /^!\.agents\/plugins\/\*\*$/m);
+  assert.match(dockerignore, /^!plugins\/\*\*$/m);
+  const pkgRelease = await readFile(join(root, 'scripts/package-release.mjs'), 'utf8');
+  assert.match(pkgRelease, /'\.agents\/plugins'/);
+  assert.match(pkgRelease, /'plugins'/);
 
   const temp = await mkdtemp(join(tmpdir(), 'rcm-bump-version-'));
   try {

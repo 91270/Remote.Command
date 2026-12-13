@@ -18,5 +18,10 @@
 !README.md
 !scripts/
 !scripts/package-client.mjs
+!.agents/
+!.agents/plugins/
+!.agents/plugins/**
+!plugins/
+!plugins/**
 **/._*
 **/.DS_Store
