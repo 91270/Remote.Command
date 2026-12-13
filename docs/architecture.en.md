@@ -43,18 +43,9 @@ The Agent comes online once its local tools are ready. It polls `/device/sync` f
 
 By default each device can run 4 tasks and queue 64. The per-account limits are 8 running and 128 queued. Queued calls expire after 15 minutes. The gateway clears arguments and results 30 minutes after completion by default and retains summaries and counts.
 
-## Where the tools come from
+## Where local tools come from
 
-`src/dc-core.ts` connects to Desktop Commander 0.3.3 over standard input and output. It provides 25 tools and two UI resources and preserves text, images and structured results. Local adapters replace upstream telemetry, feature rollouts, feedback submission and welcome pages. Configuration and history stay in the Agent's private directory.
+`src/dc-core.ts` connects over stdio to the first-party local execution core under `core/`, providing 24 file, search, PDF, and terminal tools alongside two MCP App UI resources (`ui://remote-command/file-preview` and `ui://remote-command/config-editor`). Configuration, command history, and UI resources are maintained independently by `Remote.Command`, with config persisted under the Agent private `RCM_CORE_STATE` directory.
 
-- [@wonderwhy-er/desktop-commander@0.3.3](https://www.npmjs.com/package/@wonderwhy-er/desktop-commander/v/0.3.3) (MIT, commit `bce370e9395f5bc74eda34913e5ae1dee48df8f8`).
-- [MIT License](../vendor/desktop-commander-full/LICENSE) · [Local Notice](../vendor/desktop-commander-full/NOTICE.md) · [Manifest](../vendor/desktop-commander-full/manifest.json) · [Build Script](../scripts/prepare-dc-core.mjs)
-
-For the earlier hosted design, see the archived [client analysis](client-analysis.md) and [architecture notes](official-architecture.md) in Chinese.
-
-| Aspect | Upstream Hosted Design (0.3.3/0.3.4) | Remote.Command Self-Hosted |
-| --- | --- | --- |
-| **Auth & Accounts** | Hosted accounts & OAuth | Google Sign-In isolation + OAuth 2.0 DCR / PKCE |
-| **Task Channel** | Supabase Broadcast + PostgREST + MQTT | Single outbound HTTPS long poll (`/device/sync`) + SQLite task leases |
-| **Access Control** | Client flags & preview review | Unified workspace realpath checks + 3-mode dashboard approval |
-| **Operations & Privacy** | Managed dashboard & hosted retention | Self-hosted `/manage`, 30-minute payload purge, online backups, redacted diagnostics |
+- Initial tool implementations and UI widgets were historically derived from MIT-licensed software; original copyright notices and the full license text remain preserved in [MIT License](../core/LICENSE) and [Local Core Notice](../core/NOTICE.md).
+- Authentication isolation, outbound HTTPS long-polling sync, three-tier approval modes, workspace symlink checks, and the `/manage` console are implemented natively in `Remote.Command` with no external hosted dependencies.

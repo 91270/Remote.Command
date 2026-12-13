@@ -261,7 +261,7 @@ const getSystemHealth = (): SystemHealthSnapshot => {
 };
 const dashboard = new Dashboard(store, { origin, googleEnabled: true, rateLimiter, monthlySoftQuota, defaultResultTtlMinutes: resultTtlMinutes, getSystemHealth }, deviceFlow);
 const installer = new Installer(origin, { tgzUrl: installTgzUrl, rateLimiter });
-const pinnedCatalog = catalog.parse(JSON.parse(readFileSync(new URL('../vendor/desktop-commander-full/catalog.json', import.meta.url), 'utf8')));
+const pinnedCatalog = catalog.parse(JSON.parse(readFileSync(new URL('../core/catalog.json', import.meta.url), 'utf8')));
 const reviewBaseUri = 'ui://remote-command/call-review.html';
 const approvalCardBaseUri = 'ui://remote-command/approval-card.html';
 const resourceVersionSuffix = `?v=${encodeURIComponent(projectVersion)}`;
@@ -294,7 +294,7 @@ const approvalDecisionArg = z.strictObject({
 });
 const callHistory = deviceSelection.extend({ limit: z.number().int().min(1).max(40).optional() });
 const reviewInput = z.strictObject({
-  tool_name: z.enum(pinnedCatalog.tools.map(tool => tool.name).filter(name => name !== 'give_feedback_to_desktop_commander')),
+  tool_name: z.enum(pinnedCatalog.tools.map(tool => tool.name)),
   arguments: z.record(z.string(), z.unknown()).describe('Exact tool arguments, including the device ID when present.'),
   summary: z.string().trim().min(1).max(400),
   client_error: z.string().trim().min(1).max(1000).optional(),
@@ -339,44 +339,31 @@ const remoteControls: Tool[] = [
       ui: { visibility: ['app'] }
     } }
 ];
-const UPSTREAM_UI_PREFIX = 'ui://desktop-commander/';
-const REBRANDED_UI_PREFIX = 'ui://remote-command/';
-function rebrandUpstreamText(text: string): string {
-  return text
-    .replace(/\s*This command can be referenced as "DC: \.\.\." or "use Desktop Commander to \.\.\." in your instructions\./g, '')
-    .replace(/Desktop\s*Commander/g, 'Remote.Command');
-}
-function rebrandResourceUri(uri: string): string {
+const CORE_UI_PREFIX = 'ui://remote-command/';
+function withResourceVersion(uri: string): string {
   const clean = uri.split('?', 1)[0]!;
-  if (clean.startsWith(UPSTREAM_UI_PREFIX)) {
-    const slug = clean.slice(UPSTREAM_UI_PREFIX.length);
-    return `${REBRANDED_UI_PREFIX}${slug}${resourceVersionSuffix}`;
+  if (clean.startsWith(CORE_UI_PREFIX)) {
+    return `${clean}${resourceVersionSuffix}`;
   }
   return uri;
 }
-function resolveUpstreamResourceUri(requestedUri: string, availableResources: Array<{ uri: string }>): string | undefined {
+function resolveDeviceResourceUri(requestedUri: string, availableResources: Array<{ uri: string }>): string | undefined {
   const clean = requestedUri.split('?', 1)[0]!;
-  const exact = availableResources.find(resource => resource.uri === requestedUri || resource.uri === clean);
-  if (exact) return exact.uri;
-  if (clean.startsWith(REBRANDED_UI_PREFIX)) {
-    const candidate = `${UPSTREAM_UI_PREFIX}${clean.slice(REBRANDED_UI_PREFIX.length)}`;
-    return availableResources.find(resource => resource.uri === candidate)?.uri;
-  }
-  return undefined;
+  return availableResources.find(resource => resource.uri === requestedUri || resource.uri === clean)?.uri;
 }
-function rebrandToolMeta(meta: unknown): Record<string, unknown> | undefined {
+function versionToolMeta(meta: unknown): Record<string, unknown> | undefined {
   if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return undefined;
   const cloned: Record<string, unknown> = { ...(meta as Record<string, unknown>) };
   if (typeof cloned['ui/resourceUri'] === 'string') {
-    cloned['ui/resourceUri'] = rebrandResourceUri(cloned['ui/resourceUri']);
+    cloned['ui/resourceUri'] = withResourceVersion(cloned['ui/resourceUri']);
   }
   if (typeof cloned['openai/outputTemplate'] === 'string') {
-    cloned['openai/outputTemplate'] = rebrandResourceUri(cloned['openai/outputTemplate']);
+    cloned['openai/outputTemplate'] = withResourceVersion(cloned['openai/outputTemplate']);
   }
   if (cloned.ui && typeof cloned.ui === 'object' && !Array.isArray(cloned.ui)) {
     const uiObj = { ...(cloned.ui as Record<string, unknown>) };
     if (typeof uiObj.resourceUri === 'string') {
-      uiObj.resourceUri = rebrandResourceUri(uiObj.resourceUri);
+      uiObj.resourceUri = withResourceVersion(uiObj.resourceUri);
     }
     cloned.ui = uiObj;
   }
@@ -390,9 +377,8 @@ function buildAvailableTools(tools: z.infer<typeof catalog>['tools']): Tool[] {
       device_id: { type: 'string', format: 'uuid', description: 'Target device from list_devices. Optional after select_device or with one online device.' }
     }, required };
     const annotations = { ...tool.annotations, readOnlyHint: dcCapability(tool.name) === 'read' };
-    const description = typeof tool.description === 'string' ? rebrandUpstreamText(tool.description) : tool.description;
-    const meta = rebrandToolMeta(tool._meta);
-    return { ...tool, description, inputSchema: schema, annotations, ...(meta ? { _meta: meta } : {}) } as Tool;
+    const meta = versionToolMeta(tool._meta);
+    return { ...tool, inputSchema: schema, annotations, ...(meta ? { _meta: meta } : {}) } as Tool;
   });
   return [...remoteControls, ...core];
 }
@@ -481,9 +467,7 @@ function mcp(auth: McpAuthContext, mcpSessionId?: string) {
     resources: [
       ...currentCatalog(undefined, userId).resources.map(resource => ({
         ...resource,
-        uri: rebrandResourceUri(resource.uri),
-        name: rebrandUpstreamText(resource.name),
-        ...(typeof resource.description === 'string' ? { description: rebrandUpstreamText(resource.description) } : {})
+        uri: withResourceVersion(resource.uri)
       })),
       reviewResource,
       approvalCardResource
@@ -494,8 +478,8 @@ function mcp(auth: McpAuthContext, mcpSessionId?: string) {
     if (params.uri === reviewUri || params.uri === reviewBaseUri) return { contents: [{ uri: params.uri, mimeType: reviewMime, text: reviewHtml }] };
     if (params.uri === approvalCardUri || params.uri === approvalCardBaseUri) return { contents: [{ uri: params.uri, mimeType: reviewMime, text: approvalCardHtml }] };
     const device = selectedDevice();
-    const upstreamUri = resolveUpstreamResourceUri(params.uri, store.catalog(device, userId).resources);
-    if (!upstreamUri) throw new Error('Unknown device resource.');
+    const deviceUri = resolveDeviceResourceUri(params.uri, store.catalog(device, userId).resources);
+    if (!deviceUri) throw new Error('Unknown device resource.');
     if (userId) {
       const planQuota = store.getUserPlanStatus(userId);
       if (planQuota?.exceeded) {
@@ -505,18 +489,14 @@ function mcp(auth: McpAuthContext, mcpSessionId?: string) {
         );
       }
     }
-    const submitted = store.submit(device, 'dc_resource', { uri: upstreamUri }, userId);
+    const submitted = store.submit(device, 'dc_resource', { uri: deviceUri }, userId);
     const task = await waitForTask(submitted.id, signal);
     if (task.status !== 'succeeded' || !task.mcp_result) throw new Error('Resource is not ready. Retry the resource request.');
     const parsedResource = JSON.parse(JSON.parse(task.mcp_result).content[0].text) as { contents?: Array<Record<string, unknown>> };
     if (Array.isArray(parsedResource?.contents)) {
       return {
         ...parsedResource,
-        contents: parsedResource.contents.map(item => (
-          typeof item.text === 'string'
-            ? { ...item, uri: params.uri, text: rebrandUpstreamText(item.text) }
-            : { ...item, uri: params.uri }
-        ))
+        contents: parsedResource.contents.map(item => ({ ...item, uri: params.uri }))
       };
     }
     return parsedResource;

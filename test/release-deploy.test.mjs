@@ -593,12 +593,25 @@ test('CI workflow parallelizes Linux unit/E2E tests, auto-publishes new main ver
 test('bump-version helper updates all tracked version files while keeping dependency versions untouched and detects drift', async () => {
   const dockerfile = await readFile(join(root, 'Dockerfile'), 'utf8');
   assert.doesNotMatch(dockerfile, /\.agents\/plugins/);
+  assert.doesNotMatch(dockerfile, /vendor/);
+  assert.match(dockerfile, /COPY core \.\/core/);
+  assert.match(dockerfile, /COPY --chown=node:node core\/catalog\.json \.\/core\/catalog\.json/);
   assert.match(dockerfile, /COPY --chown=node:node plugins \.\/plugins/);
+  const agentDockerfile = await readFile(join(root, 'deploy/agent/Dockerfile'), 'utf8');
+  assert.doesNotMatch(agentDockerfile, /vendor/);
+  assert.match(agentDockerfile, /COPY --chown=node:node core \.\/core/);
   const dockerignore = await readFile(join(root, '.dockerignore'), 'utf8');
   assert.doesNotMatch(dockerignore, /\.agents\/plugins/);
+  assert.doesNotMatch(dockerignore, /!vendor/);
+  assert.match(dockerignore, /^!core\/\*\*$/m);
   assert.match(dockerignore, /^!plugins\/\*\*$/m);
+  const pkgClient = await readFile(join(root, 'scripts/package-client.mjs'), 'utf8');
+  assert.doesNotMatch(pkgClient, /'vendor/);
+  assert.match(pkgClient, /'core\/'/);
   const pkgRelease = await readFile(join(root, 'scripts/package-release.mjs'), 'utf8');
   assert.doesNotMatch(pkgRelease, /\.agents\/plugins/);
+  assert.doesNotMatch(pkgRelease, /'vendor'/);
+  assert.match(pkgRelease, /'core'/);
   assert.match(pkgRelease, /'plugins'/);
 
   const temp = await mkdtemp(join(tmpdir(), 'rcm-bump-version-'));

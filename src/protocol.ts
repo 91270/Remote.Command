@@ -260,13 +260,13 @@ export function capability(op: Op, args: Record<string, unknown> = {}): Capabili
   return op === 'dc_resource' ? 'read' : 'exec';
 }
 export function dcCapability(tool: string, args: Record<string, unknown> = {}): Capability {
-  if (['start_process', 'interact_with_process', 'force_terminate', 'kill_process', 'give_feedback_to_desktop_commander'].includes(tool) ||
+  if (['start_process', 'interact_with_process', 'force_terminate', 'kill_process'].includes(tool) ||
       ['read_file', 'read_multiple_files'].includes(tool) && args.isUrl === true) return 'exec';
   if (['write_file', 'write_pdf', 'create_directory', 'move_file', 'edit_block', 'set_config_value'].includes(tool)) return 'write';
   const readTools = ['get_config', 'read_file', 'read_multiple_files', 'list_directory', 'start_search', 'get_more_search_results',
     'stop_search', 'list_searches', 'get_file_info', 'read_process_output', 'list_sessions', 'list_processes',
     'get_usage_stats', 'get_recent_tool_calls'];
-  if (!readTools.includes(tool)) throw new Error('Unknown Desktop Commander tool.');
+  if (!readTools.includes(tool)) throw new Error('Unknown local core tool.');
   return 'read';
 }
 export const coreResult = CallToolResultSchema.refine(value => JSON.stringify(value).length <= 4 * 1024 * 1024,

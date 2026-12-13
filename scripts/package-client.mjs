@@ -24,7 +24,7 @@ try {
     bin: source.bin,
     dependencies: source.dependencies,
     ...(source.overrides ? { overrides: source.overrides } : {}),
-    files: ['dist/', 'vendor/', 'agent.example.json', 'npm-shrinkwrap.json']
+    files: ['dist/', 'core/', 'agent.example.json', 'npm-shrinkwrap.json']
   };
   delete lock.packages[''].devDependencies;
   for (const [path, item] of Object.entries(lock.packages)) {
@@ -36,7 +36,7 @@ try {
     await copyFile(join(root, path), join(stage, path));
   }
   await chmod(join(stage, 'dist', 'remote-cli.js'), 0o755);
-  await cp(join(root, 'vendor'), join(stage, 'vendor'), { recursive: true });
+  await cp(join(root, 'core'), join(stage, 'core'), { recursive: true });
   await copyFile(join(root, 'agent.example.json'), join(stage, 'agent.example.json'));
   await copyFile(join(root, 'README.md'), join(stage, 'README.md'));
   await writeFile(join(stage, 'package.json'), json(manifest));

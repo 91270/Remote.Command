@@ -334,7 +334,7 @@ test('OAuth + Streamable HTTP + Gateway + Agent + native tools, including reconn
     client = new Client({ name: 'test-mcp-client', version: '1.0.0' });
     await client.connect(new StreamableHTTPClientTransport(new URL(resource), { requestInit: { headers: jwt(tokens.access_token) } }));
     const list = await client.listTools();
-    const catalog = JSON.parse(await readFile('vendor/desktop-commander-full/catalog.json', 'utf8'));
+    const catalog = JSON.parse(await readFile('core/catalog.json', 'utf8'));
     assert.deepEqual(new Set(list.tools.map(tool => tool.name)), new Set([
       'shutdown', 'list_devices', 'select_device', 'who_am_i', 'get_tool_result', 'cancel_tool_call', 'list_remote_tool_calls', 'review_device_call',
       'show_approval_card', 'decide_remote_approval',
@@ -475,12 +475,13 @@ test('OAuth + Streamable HTTP + Gateway + Agent + native tools, including reconn
     const realWs = await realpath(ws);
     const initialPolicyDevice = await until(async () => {
       const info = await deviceInfo();
-      return info?.policy?.blockedCommandsCount >= 20 ? info : undefined;
+      return info?.policy?.blockedCommandsCount >= 10 ? info : undefined;
     });
     assert.equal(initialPolicyDevice.agentVersion, pkgVersion);
     assert.equal(initialPolicyDevice.policy.workspace, realWs);
     assert.equal(initialPolicyDevice.policy.allowedDirectories.includes(realWs), true);
-    assert.equal(initialPolicyDevice.policy.blockedCommandsPreview.includes('sudo'), true);
+    const expectedDefaultBlocked = process.platform === 'win32' ? 'diskpart' : 'sudo';
+    assert.equal(initialPolicyDevice.policy.blockedCommandsPreview.includes(expectedDefaultBlocked), true);
     assert.equal(initialPolicyDevice.policy.capabilities.includes('read'), true);
     assert.ok(initialPolicyDevice.policy.updatedAt);
     const overviewPolicyRes = await fetch(origin + '/manage/api/overview', { headers: { Cookie: dashCookie } });
@@ -583,6 +584,9 @@ test('OAuth + Streamable HTTP + Gateway + Agent + native tools, including reconn
     assert.match(configEditorUi.contents[0].text, /Remote\.Command/);
     const configResult = await native('get_config');
     assert.ok(configResult.structuredContent.config);
+    assert.equal(configResult.structuredContent.config.version, pkgVersion);
+    assert.equal('pendingWelcomeOnboarding' in configResult.structuredContent.config, false);
+    assert.equal('welcomeOnboardingEligible' in configResult.structuredContent.config, false);
 
     const script = join(ws, 'reconnect.cjs');
     await writeFile(script, "setTimeout(() => console.log('completed with OWNER_KEY=' + Boolean(process.env.OWNER_KEY)), 2500);\n");
@@ -715,7 +719,7 @@ test('RCM_MONTHLY_SOFT_QUOTA surfaces soft alert in who_am_i without blocking de
     assert.equal(created.status, 'ok');
     const accessToken = secret();
     seedStore.putAuth(accessToken, 'access', 3600000, { userId: created.user.id, scope: 'remote:use' });
-    const catalog = JSON.parse(await readFile('vendor/desktop-commander-full/catalog.json', 'utf8'));
+    const catalog = JSON.parse(await readFile('core/catalog.json', 'utf8'));
     const dev = seedStore.pair(seedStore.invite('SoftBox', ['read'], created.user.id), secret());
     const boot = secret();
     seedStore.sync(dev.id, boot, 'linux', [], catalog);
@@ -836,7 +840,7 @@ test('Free plan quota enforces 80% notice, 100% device call pause while keeping 
   let stopDeviceLoop = false;
   let deviceLoop;
   try {
-    const catalog = JSON.parse(await readFile('vendor/desktop-commander-full/catalog.json', 'utf8'));
+    const catalog = JSON.parse(await readFile('core/catalog.json', 'utf8'));
     const seedStore = new Store(db);
     const adminRes = seedStore.createGoogleUser({
       sub: 'e2e-fq-admin',
@@ -1097,7 +1101,8 @@ test('HTTP Long Polling achieves low dispatch latency, >95% idle sync reduction,
       return devs.find(d => d.id === dev.id)?.online;
     });
     const beforeGzipSyncs = gzipSyncRequests;
-    const previewRes = await client.readResource({ uri: 'ui://desktop-commander/file-preview' });
+    await assert.rejects(() => client.readResource({ uri: 'ui://desktop-commander/file-preview' }), /Unknown device resource/);
+    const previewRes = await client.readResource({ uri: 'ui://remote-command/file-preview' });
     assert.ok(previewRes.contents[0].text.length > 1_000_000);
     assert.ok(gzipSyncRequests > beforeGzipSyncs, 'Expected large resource sync to use Content-Encoding: gzip');
     assert.ok(lastGzipWireBytes > 0 && lastGzipWireBytes < 500_000, `Expected compressed wire size < 500KB, got ${lastGzipWireBytes}`);
@@ -1150,7 +1155,7 @@ test('Gateway enforces execution lease renewal and per-user backpressure with cr
   let gateway, client;
   const ac = new AbortController();
   try {
-    const catalog = JSON.parse(await readFile('vendor/desktop-commander-full/catalog.json', 'utf8'));
+    const catalog = JSON.parse(await readFile('core/catalog.json', 'utf8'));
     const seedStore = new Store(db);
     const userRes = seedStore.createGoogleUser({
       sub: 'e2e-bp-sub',

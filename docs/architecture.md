@@ -45,16 +45,7 @@ flowchart LR
 
 ## 本地工具从哪里来
 
-`src/dc-core.ts` 通过标准输入输出连接 Desktop Commander 0.3.3，提供 25 个工具和 2 个界面资源。文本、图片和结构化结果都可以返回给客户端。项目用本地实现替换了上游的遥测、功能分发、反馈上报和欢迎页。配置与历史记录保存在设备私有目录。
+`src/dc-core.ts` 通过标准输入输出连接自有本地核心目录 `core/`，提供 24 个本地文件、检索、PDF 与终端工具和 2 个界面资源（`ui://remote-command/file-preview` 与 `ui://remote-command/config-editor`）。配置、历史记录与界面资源均由 `Remote.Command` 独立维护，配置保存于设备私有目录 `RCM_CORE_STATE`。
 
-- 采用 [@wonderwhy-er/desktop-commander@0.3.3](https://www.npmjs.com/package/@wonderwhy-er/desktop-commander/v/0.3.3)（MIT 许可，修订 `bce370e9395f5bc74eda34913e5ae1dee48df8f8`）。
-- [MIT 许可证](../vendor/desktop-commander-full/LICENSE) · [本地改动说明](../vendor/desktop-commander-full/NOTICE.md) · [文件清单](../vendor/desktop-commander-full/manifest.json) · [生成脚本](../scripts/prepare-dc-core.mjs)
-
-早期版本的比较依据见[客户端分析](client-analysis.md)和[官方架构核对](official-architecture.md)。
-
-| 维度 | 早期官方托管方案（0.3.3/0.3.4 调研） | Remote.Command 自建实现 |
-| --- | --- | --- |
-| **认证与账户** | 官方托管账号与 OAuth 服务 | 自建 Google 登录隔离与 OAuth 2.0 DCR / PKCE |
-| **同步通道** | Supabase Broadcast + PostgREST + MQTT | 单一 HTTPS 出站长轮询（`/device/sync`）+ SQLite 事务租约 |
-| **审批控制** | 本地能力开关与控制台审阅预览 | 默认工作区路径解析 + 三档审批方式与控制台一键确认 |
-| **隐私与运维** | 托管控制台与内置隐私清理 | 自建 `/manage` 控制台、30 分钟正文清理、在线备份恢复与脱敏诊断包 |
+- 核心早期工具实现与界面组件衍生自 MIT 协议项目，原始版权声明与完整许可正文保留于 [MIT 许可证](../core/LICENSE) 与 [本地核心说明](../core/NOTICE.md)。
+- 认证隔离、HTTPS 出站同步、三档审批方式、工作区符号链接校验与运维后台均由 `Remote.Command` 原生实现，与早期第三方托管方案无耦合。

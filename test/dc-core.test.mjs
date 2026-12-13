@@ -18,7 +18,7 @@ const nativeTools = [
   'get_more_search_results', 'stop_search', 'list_searches', 'get_file_info',
   'edit_block', 'start_process', 'read_process_output', 'interact_with_process',
   'force_terminate', 'list_sessions', 'list_processes', 'kill_process',
-  'get_usage_stats', 'get_recent_tool_calls', 'give_feedback_to_desktop_commander'
+  'get_usage_stats', 'get_recent_tool_calls'
 ];
 const output = result => result.content.filter(entry => entry.type === 'text').map(entry => entry.text).join('\n');
 const quote = value => '"' + value.replaceAll('"', '\\"') + '"';
@@ -87,13 +87,19 @@ test('full MIT core exposes native tools, resources, sessions, configuration and
     await client.connect(transport, { timeout: 10000 });
     const listed = await client.listTools();
     assert.deepEqual(listed.tools.map(tool => tool.name).sort(), nativeTools.slice().sort());
+    const pkg = JSON.parse(await readFile(resolve('package.json'), 'utf8'));
     const resources = await client.listResources();
-    assert.equal(resources.resources.length, 2);
+    assert.deepEqual(resources.resources.map(resource => resource.uri).sort(), [
+      'ui://remote-command/config-editor',
+      'ui://remote-command/file-preview'
+    ]);
+    assert.equal(resources.resources.some(resource => resource.uri.startsWith('ui://desktop-commander/')), false);
     for (const resource of resources.resources) {
       const html = await client.readResource({ uri: resource.uri });
       assert.equal(html.contents[0].mimeType, 'text/html;profile=mcp-app');
       assert.ok(html.contents[0].text.includes('<html'));
       assert.ok(html.contents[0].text.includes('Content-Security-Policy'));
+      assert.equal(/Desktop\s*Commander/.test(html.contents[0].text), false);
     }
     success(await call('write_file', { path: join(workspace, 'hello.txt'), content: 'needle\r\nsecond line\r\n' }));
     assert.match(success(await call('read_file', { path: join(workspace, 'hello.txt'), offset: -1 })), /second line/);
@@ -133,6 +139,16 @@ test('full MIT core exposes native tools, resources, sessions, configuration and
     success(await call('edit_block', { file_path: join(workspace, 'hello.txt'), old_string: 'needle', new_string: 'changed' }));
     assert.match(await readFile(join(workspace, 'hello.txt'), 'utf8'), /changed\r\n/);
     const configResult = await call('get_config');
+    assert.equal(configResult.structuredContent.config.version, pkg.version);
+    assert.equal('pendingWelcomeOnboarding' in configResult.structuredContent.config, false);
+    assert.equal('welcomeOnboardingEligible' in configResult.structuredContent.config, false);
+    assert.equal(configResult.structuredContent.config.telemetryEnabled, false);
+    if (process.platform !== 'win32') {
+      for (const winCmd of ['diskpart', 'bcdedit', 'netsh', 'reg', 'runas', 'cipher', 'takeown']) {
+        assert.equal(configResult.structuredContent.config.blockedCommands.includes(winCmd), false, `Unexpected Windows default blocked command on ${process.platform}: ${winCmd}`);
+      }
+      assert.equal(configResult.structuredContent.config.blockedCommands.includes('sudo'), true);
+    }
     assert.deepEqual(configResult.structuredContent.config.allowedDirectories, []);
     success(await call('set_config_value', { key: 'fileReadLineLimit', value: 321 }));
     assert.equal((await call('get_config')).structuredContent.config.fileReadLineLimit, 321);
@@ -208,8 +224,6 @@ test('full MIT core exposes native tools, resources, sessions, configuration and
     });
     success(await call('get_usage_stats'));
     assert.match(success(await call('get_recent_tool_calls', { maxResults: 5 })), /read_file|write_pdf/);
-    success(await call('give_feedback_to_desktop_commander'));
-    assert.ok((await readFile(join(privateState, 'feedback.jsonl'), 'utf8')).includes('"at"'));
     assert.deepEqual([...invoked].sort(), nativeTools.slice().sort());
   } catch (error) { t.diagnostic(diagnostics); throw error; }
   finally { await client.close(); await rm(folder, { recursive: true, force: true }); }

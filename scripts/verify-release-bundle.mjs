@@ -277,7 +277,7 @@ export async function verifyReleaseBundle(options = {}) {
     // Step 1: Extract packaged client .tgz, install locked runtime deps, verify CLI entrypoint
     await execFileAsync('tar', ['-xzf', tgzPath, '-C', extractDir], { encoding: 'utf8', timeout: 30000 });
     const cliPath = join(pkgDir, 'dist', 'remote-cli.js');
-    for (const reqFile of ['package.json', 'npm-shrinkwrap.json', join('dist', 'remote-cli.js'), join('vendor', 'desktop-commander-full', 'catalog.json')]) {
+    for (const reqFile of ['package.json', 'npm-shrinkwrap.json', join('dist', 'remote-cli.js'), join('core', 'catalog.json')]) {
       if (!existsSync(join(pkgDir, reqFile))) {
         throw new BundleCheckError('extract-client', `Missing expected packaged file: ${reqFile}`);
       }

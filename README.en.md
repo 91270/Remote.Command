@@ -201,7 +201,7 @@ Only one Agent instance can use a device identity at a time. If the local tool p
 | **PDF Tools** | `write_pdf` (create, edit, merge) |
 | **Terminal & Processes** | `start_process`, `interact_with_process`, `read_process_output`, `list_sessions`, `list_processes`, `kill_process`, `force_terminate` |
 | **Search Sessions** | `start_search`, `get_more_search_results`, `stop_search`, `list_searches` |
-| **Config & Stats** | `get_config`, `set_config_value`, `get_usage_stats`, `get_recent_tool_calls`, `give_feedback_to_desktop_commander` |
+| **Config & Stats** | `get_config`, `set_config_value`, `get_usage_stats`, `get_recent_tool_calls` |
 | **Remote Devices & Tasks** | `list_devices`, `select_device`, `who_am_i`, `get_tool_result`, `cancel_tool_call`, `list_remote_tool_calls`, `review_device_call`, `show_approval_card`, `shutdown` |
 
 </details>
@@ -214,4 +214,4 @@ Only one Agent instance can use a device identity at a time. If the local tool p
 | Limit which folders commands can access | [Run the Agent in Docker](docs/agent-isolation.en.md) · [中文](docs/agent-isolation.md) |
 | Test locally | [Development](docs/development.en.md) · [Verification](docs/verification.en.md) |
 | Follow a request to the computer | [Architecture](docs/architecture.en.md) |
-| Review upstream history and licensing | [Client notes in Chinese](docs/client-analysis.md) · [Architecture notes in Chinese](docs/official-architecture.md) · [MIT license](vendor/desktop-commander-full/LICENSE) · [Local changes](vendor/desktop-commander-full/NOTICE.md) |
+| Review core attribution and licensing | [MIT license](core/LICENSE) · [Local core notice](core/NOTICE.md) |

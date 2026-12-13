@@ -406,8 +406,8 @@ export async function deviceReport(cfg?: AgentConfig, options: DeviceReportOptio
   }
   const records = cfg ? await recentClientEvents(cfg.stateDir) : [];
   if (cfg) {
-    // Local Desktop Commander catalog & ripgrep readiness
-    const catalogPath = fileURLToPath(new URL('../vendor/desktop-commander-full/catalog.json', import.meta.url));
+    // Local core catalog & ripgrep readiness
+    const catalogPath = fileURLToPath(new URL('../core/catalog.json', import.meta.url));
     const catalogPresent = await stat(catalogPath).then(s => s.isFile(), () => false);
     const rgPresent = cfg.ripgrep ? (checks.ripgrep as { exists?: boolean } | undefined)?.exists === true : false;
     const coreReadyCount = records.filter(r => r.event === 'core_ready').length;

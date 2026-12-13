@@ -20,9 +20,9 @@ export function classifyChanges(files) {
     return { installer: true, approval: true, compose: true };
   }
   return {
-    installer: files.some(file => /^(src\/(installer|agent-service|agent-upgrade|remote-cli)\.ts|scripts\/(package-client|package-release|run-tests)\.mjs|test\/(install-recovery|agent-upgrade|service)\.test\.mjs|launch\.(sh|ps1))$/.test(file)),
-    approval: files.some(file => /^(src\/(agent|store|protocol|dashboard|gateway|remote-cli)\.ts|scripts\/run-tests\.mjs|test\/(e2e|store|dashboard|dashboard-browser)\.test\.mjs)$/.test(file)),
-    compose: files.some(file => file.startsWith('deploy/') || /^(Dockerfile|\.dockerignore|compose\.yaml|scripts\/(package-release|bump-version|set-beta-version|verify-deploy|verify-release-bundle|backup)\.mjs|test\/release-deploy\.test\.mjs)$/.test(file)),
+    installer: files.some(file => file.startsWith('core/') || /^(src\/(installer|agent-service|agent-upgrade|remote-cli)\.ts|scripts\/(package-client|package-release|run-tests)\.mjs|test\/(install-recovery|agent-upgrade|service)\.test\.mjs|launch\.(sh|ps1))$/.test(file)),
+    approval: files.some(file => file.startsWith('core/') || /^(src\/(agent|store|protocol|dashboard|gateway|remote-cli)\.ts|scripts\/run-tests\.mjs|test\/(e2e|store|dashboard|dashboard-browser)\.test\.mjs)$/.test(file)),
+    compose: files.some(file => file.startsWith('deploy/') || file.startsWith('core/') || /^(Dockerfile|\.dockerignore|compose\.yaml|scripts\/(package-release|bump-version|set-beta-version|verify-deploy|verify-release-bundle|backup)\.mjs|test\/release-deploy\.test\.mjs)$/.test(file)),
   };
 }
 

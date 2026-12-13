@@ -203,7 +203,7 @@ node dist/agent.js connect agent.local.json
 | **PDF 处理** | `write_pdf`（创建、编辑与合并） |
 | **终端与进程** | `start_process`、`interact_with_process`、`read_process_output`、`list_sessions`、`list_processes`、`kill_process`、`force_terminate` |
 | **全文检索** | `start_search`、`get_more_search_results`、`stop_search`、`list_searches` |
-| **配置与统计** | `get_config`、`set_config_value`、`get_usage_stats`、`get_recent_tool_calls`、`give_feedback_to_desktop_commander` |
+| **配置与统计** | `get_config`、`set_config_value`、`get_usage_stats`、`get_recent_tool_calls` |
 | **远程设备与任务** | `list_devices`、`select_device`、`who_am_i`、`get_tool_result`、`cancel_tool_call`、`list_remote_tool_calls`、`review_device_call`、`show_approval_card`、`shutdown` |
 
 </details>
@@ -216,4 +216,4 @@ node dist/agent.js connect agent.local.json
 | 限制命令能访问的目录 | [用 Docker 运行设备程序](docs/agent-isolation.md) · [English](docs/agent-isolation.en.md) |
 | 在本机调试或运行测试 | [本地开发](docs/development.md) · [验收记录](docs/verification.md) |
 | 了解请求如何到达电脑 | [系统架构](docs/architecture.md) |
-| 了解上游版本和许可 | [客户端分析](docs/client-analysis.md) · [官方架构核对](docs/official-architecture.md) · [MIT 许可证](vendor/desktop-commander-full/LICENSE) · [本地改动](vendor/desktop-commander-full/NOTICE.md) |
+| 了解核心代码与开源许可 | [MIT 许可证](core/LICENSE) · [本地核心说明](core/NOTICE.md) |

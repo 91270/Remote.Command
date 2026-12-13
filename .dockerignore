@@ -5,8 +5,8 @@
 !tsconfig.json
 !src/
 !src/**
-!vendor/
-!vendor/**
+!core/
+!core/**
 !web/
 !web/**
 !deploy/
