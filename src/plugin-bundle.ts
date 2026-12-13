@@ -149,17 +149,7 @@ export function collectPluginFiles(origin: string, version = projectVersion): Pl
     mcpServers: {
       remote_command: {
         type: 'streamable-http',
-        url: `${safeOrigin}/mcp`,
-        extensions: {
-          'com.openai': {
-            auth: {
-              type: 'oauth',
-              client: {
-                mode: 'dcr'
-              }
-            }
-          }
-        }
+        url: `${safeOrigin}/mcp`
       }
     }
   };

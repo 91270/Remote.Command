@@ -86,10 +86,9 @@ test('repository marketplace and plugin manifests follow OpenAI/Codex specs with
 
   const rootMcpJson = JSON.parse(await readFile(join(pluginDir, 'mcp.json'), 'utf8'));
   assert.equal(rootMcpJson.$schema, 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json');
+  assert.deepEqual(Object.keys(rootMcpJson.mcpServers?.remote_command ?? {}).sort(), ['type', 'url']);
   assert.equal(rootMcpJson.mcpServers?.remote_command?.type, 'streamable-http');
   assert.equal(rootMcpJson.mcpServers?.remote_command?.url, 'https://YOUR-GATEWAY-DOMAIN/mcp');
-  assert.equal(rootMcpJson.mcpServers?.remote_command?.extensions?.['com.openai']?.auth?.type, 'oauth');
-  assert.equal(rootMcpJson.mcpServers?.remote_command?.extensions?.['com.openai']?.auth?.client?.mode, 'dcr');
 
   const pluginJson = JSON.parse(await readFile(join(pluginDir, '.codex-plugin/plugin.json'), 'utf8'));
   assert.equal(pluginJson.name, 'remote-command');
@@ -139,8 +138,15 @@ test('buildPluginBundleZip produces a valid zero-secret ZIP with injected origin
   assert.equal(rootManifest.extensions['com.openai'].interface.websiteURL, 'https://mcp.example.com');
 
   const rootMcp = JSON.parse(entries.get('remote-command-plugin/plugins/remote-command/mcp.json').toString('utf8'));
-  assert.equal(rootMcp.mcpServers.remote_command.type, 'streamable-http');
-  assert.equal(rootMcp.mcpServers.remote_command.url, 'https://mcp.example.com/mcp');
+  assert.deepEqual(rootMcp, {
+    $schema: 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json',
+    mcpServers: {
+      remote_command: {
+        type: 'streamable-http',
+        url: 'https://mcp.example.com/mcp'
+      }
+    }
+  });
 
   const plugin = JSON.parse(entries.get('remote-command-plugin/plugins/remote-command/.codex-plugin/plugin.json').toString('utf8'));
   assert.equal(plugin.version, '0.9.0-beta.1');
@@ -206,8 +212,10 @@ test('Installer serves read-only /plugin.git Smart HTTP repository compatible wi
       assert.equal(clonedRootManifest.version, pkg.version);
       assert.equal(clonedRootManifest.extensions['com.openai'].interface.websiteURL, origin);
       const clonedRootMcp = JSON.parse(await readFile(join(dir, 'plugins/remote-command/mcp.json'), 'utf8'));
-      assert.equal(clonedRootMcp.mcpServers.remote_command.type, 'streamable-http');
-      assert.equal(clonedRootMcp.mcpServers.remote_command.url, 'https://mcp.example.com/mcp');
+      assert.deepEqual(clonedRootMcp.mcpServers.remote_command, {
+        type: 'streamable-http',
+        url: 'https://mcp.example.com/mcp'
+      });
       const clonedMcp = JSON.parse(await readFile(join(dir, 'plugins/remote-command/.mcp.json'), 'utf8'));
       assert.deepEqual(clonedMcp, {
         mcpServers: {
