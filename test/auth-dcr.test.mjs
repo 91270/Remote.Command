@@ -282,6 +282,38 @@ test('Installer serves /install.sh, /install.ps1, /install/remote-windows.cmd an
     assert.ok(tgzRes.status === 200 || tgzRes.status === 302);
     assert.equal(tgzRes.headers.get('x-remote-command-version'), versionJson.version);
     await tgzRes.body?.cancel();
+
+    const pluginZipRes = await fetch(localBase + '/install/plugin.zip');
+    assert.equal(pluginZipRes.status, 200);
+    assert.equal(pluginZipRes.headers.get('content-type'), 'application/zip');
+    assert.equal(pluginZipRes.headers.get('content-disposition'), `attachment; filename="remote-command-plugin-${versionJson.version}.zip"`);
+    assert.equal(pluginZipRes.headers.get('x-remote-command-version'), versionJson.version);
+    assert.equal(pluginZipRes.headers.get('cache-control'), 'no-store');
+    assert.equal(pluginZipRes.headers.get('x-content-type-options'), 'nosniff');
+    const pluginZipBytes = Buffer.from(await pluginZipRes.arrayBuffer());
+    assert.equal(pluginZipBytes.readUInt32LE(0), 0x04034b50);
+    assert.equal(pluginZipBytes.includes(Buffer.from('https://mcp.example.com/mcp', 'utf8')), true);
+
+    const limitedInstaller = new Installer(origin, {
+      rateLimiter: new RateLimiter({ rules: { install_tgz: { max: 1, windowMs: 60_000 } } })
+    });
+    const rlServer = createServer(async (req, res) => {
+      const url = new URL(req.url, origin);
+      if (await limitedInstaller.route(req, res, url)) return;
+      res.writeHead(404).end();
+    });
+    rlServer.listen(0, '127.0.0.1');
+    await once(rlServer, 'listening');
+    const rlBase = 'http://127.0.0.1:' + rlServer.address().port;
+    try {
+      const firstZip = await fetch(rlBase + '/install/plugin.zip');
+      assert.equal(firstZip.status, 200);
+      await firstZip.body?.cancel();
+      const secondZip = await fetch(rlBase + '/install/plugin.zip');
+      assert.equal(secondZip.status, 429);
+    } finally {
+      await new Promise(resolve => rlServer.close(resolve));
+    }
   } finally {
     await new Promise(resolve => server.close(resolve));
   }

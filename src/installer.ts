@@ -1,6 +1,14 @@
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { json } from './http.js';
+import { gunzipSync } from 'node:zlib';
+import { HttpError, json } from './http.js';
+import {
+  buildInfoRefsSmartResponse,
+  buildPluginBundleZip,
+  buildPluginGitRepo,
+  buildUploadPackResponse,
+  type PluginGitRepo
+} from './plugin-bundle.js';
 import { projectVersion } from './protocol.js';
 import type { RateLimiter } from './rate-limit.js';
 
@@ -371,11 +379,31 @@ function assertSafeTgzUrl(rawUrl: string): string {
   return url.toString();
 }
 
+async function readRequestBuffer(req: IncomingMessage, limit: number): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > limit) throw new HttpError(413, 'Request too large.');
+    chunks.push(buf);
+  }
+  const raw = Buffer.concat(chunks);
+  if (String(req.headers['content-encoding'] ?? '').toLowerCase() === 'gzip') {
+    const uncompressed = gunzipSync(raw, { maxOutputLength: limit });
+    if (uncompressed.length > limit) throw new HttpError(413, 'Request too large.');
+    return uncompressed;
+  }
+  return raw;
+}
+
 export class Installer {
   private readonly safeOrigin: string;
   private readonly tgzUrl?: string;
   private readonly rateLimiter?: RateLimiter;
   private readonly bundledPath?: string;
+  private pluginZipCache?: Buffer;
+  private pluginGitCache?: PluginGitRepo;
 
   constructor(origin: string, options: { tgzUrl?: string; rateLimiter?: RateLimiter; bundledPath?: string } = {}) {
     this.safeOrigin = assertSafeOrigin(origin);
@@ -384,8 +412,79 @@ export class Installer {
     this.bundledPath = options.bundledPath;
   }
 
+  private getPluginGitRepo(): PluginGitRepo {
+    return this.pluginGitCache ?? (this.pluginGitCache = buildPluginGitRepo(this.safeOrigin, projectVersion));
+  }
+
+  private consumeDownloadRateLimit(req: IncomingMessage, res: ServerResponse): boolean {
+    if (!this.rateLimiter) return true;
+    const ip = this.rateLimiter.clientIp(req);
+    const st = this.rateLimiter.consume('install_tgz', ip);
+    if (!st.allowed) {
+      json(res, 429, { error: `Too many installer downloads. Try again in ${st.retryAfterSec} seconds.` }, { 'Retry-After': String(st.retryAfterSec) });
+      return false;
+    }
+    return true;
+  }
+
   async route(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
+    if (req.method === 'POST' && url.pathname === '/plugin.git/git-upload-pack') {
+      if (!this.consumeDownloadRateLimit(req, res)) return true;
+      const body = await readRequestBuffer(req, 65536);
+      const reply = buildUploadPackResponse(this.getPluginGitRepo(), body);
+      res.writeHead(200, {
+        'Content-Type': 'application/x-git-upload-pack-result',
+        'Content-Length': String(reply.length),
+        'Cache-Control': 'no-cache',
+        'X-Content-Type-Options': 'nosniff'
+      }).end(reply);
+      return true;
+    }
     if (req.method !== 'GET') return false;
+    if (url.pathname === '/plugin.git/info/refs') {
+      if (!this.consumeDownloadRateLimit(req, res)) return true;
+      const repo = this.getPluginGitRepo();
+      if (url.searchParams.get('service') === 'git-upload-pack') {
+        const body = buildInfoRefsSmartResponse(repo, projectVersion);
+        res.writeHead(200, {
+          'Content-Type': 'application/x-git-upload-pack-advertisement',
+          'Content-Length': String(body.length),
+          'Cache-Control': 'no-cache',
+          'X-Content-Type-Options': 'nosniff'
+        }).end(body);
+        return true;
+      }
+      const dumbRefs = `${repo.commitSha}\trefs/heads/main\n`;
+      res.writeHead(200, {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': 'no-cache',
+        'X-Content-Type-Options': 'nosniff'
+      }).end(dumbRefs);
+      return true;
+    }
+    if (url.pathname === '/plugin.git/HEAD') {
+      res.writeHead(200, {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': 'no-cache',
+        'X-Content-Type-Options': 'nosniff'
+      }).end('ref: refs/heads/main\n');
+      return true;
+    }
+    const gitObjMatch = /^\/plugin\.git\/objects\/([0-9a-f]{2})\/([0-9a-f]{38})$/.exec(url.pathname);
+    if (gitObjMatch) {
+      const loose = this.getPluginGitRepo().looseObjects.get(`${gitObjMatch[1]}${gitObjMatch[2]}`);
+      if (!loose) {
+        res.writeHead(404).end();
+        return true;
+      }
+      res.writeHead(200, {
+        'Content-Type': 'application/x-git-loose-object',
+        'Content-Length': String(loose.length),
+        'Cache-Control': 'public, max-age=3600',
+        'X-Content-Type-Options': 'nosniff'
+      }).end(loose);
+      return true;
+    }
     const installService = url.searchParams.get('service') === '1' || url.searchParams.get('install_service') === '1';
     if (url.pathname === '/install.sh') {
       const script = renderShellInstaller(this.safeOrigin, installService);
@@ -428,6 +527,19 @@ export class Installer {
         'Cache-Control': 'no-store',
         'X-Content-Type-Options': 'nosniff'
       }).end(body);
+      return true;
+    }
+    if (url.pathname === '/install/plugin.zip') {
+      if (!this.consumeDownloadRateLimit(req, res)) return true;
+      const zip = this.pluginZipCache ?? (this.pluginZipCache = buildPluginBundleZip(this.safeOrigin, projectVersion));
+      res.writeHead(200, {
+        'Content-Type': 'application/zip',
+        'Content-Length': String(zip.length),
+        'Content-Disposition': `attachment; filename="remote-command-plugin-${projectVersion}.zip"`,
+        'X-Remote-Command-Version': projectVersion,
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff'
+      }).end(zip);
       return true;
     }
     if (url.pathname === '/install/agent.tgz') {

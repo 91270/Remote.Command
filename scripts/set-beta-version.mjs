@@ -11,7 +11,8 @@ export const MANIFEST_FILES = [
   'package.json',
   'package-lock.json',
   'deploy/gateway/package.json',
-  'deploy/gateway/package-lock.json'
+  'deploy/gateway/package-lock.json',
+  'plugins/remote-command/.codex-plugin/plugin.json'
 ];
 
 export function computeBetaVersion(baseVersion, { runNumber, explicitVersion } = {}) {

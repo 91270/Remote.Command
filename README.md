@@ -446,6 +446,7 @@ RCM_TEST_TLS=1 RCM_TEST_TTY=1 npm test
 | [Agent 容器强隔离指南](docs/agent-isolation.md) · [English](docs/agent-isolation.en.md) | 非 root 容器部署、只读挂载与目录强隔离验收 |
 | [本地开发指南](docs/development.md) · [English](docs/development.en.md) | 本地 Gateway、Cloudflare Tunnel、Google 登录配置与排查 |
 | [生产部署与运维指南](docs/production.md) · [English](docs/production.en.md) | 生产部署、OAuth 配置、Nginx 模板、备份恢复与巡检清单 |
+| [插件市场包接入指南](docs/plugin-marketplace.md) · [English](docs/plugin-marketplace.en.md) | OpenAI / Codex 插件市场导入与控制台一键导出本地插件包 |
 | [验收记录](docs/verification.md) · [English](docs/verification.en.md) | 测试覆盖范围、自动化回归命令与实测记录 |
 | [客户端分析（归档）](docs/client-analysis.md) | 历史调研归档：上游 0.3.3 客户端实现解析 |
 | [官方架构核对（归档）](docs/official-architecture.md) | 历史调研归档：上游 0.3.4 传输行为核对 |

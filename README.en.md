@@ -422,6 +422,7 @@ RCM_TEST_TLS=1 RCM_TEST_TTY=1 npm test
 | [Agent Docker Hard Isolation](docs/agent-isolation.en.md) · [中文](docs/agent-isolation.md) | Non-root container deployment, read-only mounts, and verification |
 | [Local Development Guide](docs/development.en.md) · [中文](docs/development.md) | Local Gateway, Cloudflare Tunnel, Google Sign-In, and troubleshooting |
 | [Production & Operations Guide](docs/production.en.md) · [中文](docs/production.md) | Production deployment, Google OAuth, Nginx config, backups, and checklists |
+| [Plugin Marketplace Guide](docs/plugin-marketplace.en.md) · [中文](docs/plugin-marketplace.md) | OpenAI / Codex plugin marketplace import and one-click local bundle export |
 | [Verification Records](docs/verification.en.md) · [中文](docs/verification.md) | Test coverage, reproducible commands, and verification logs |
 | [Client Analysis (Archive)](docs/client-analysis.md) | Historical research note on upstream 0.3.3 client internals |
 | [Official Architecture (Archive)](docs/official-architecture.md) | Historical comparison against upstream 0.3.4 transport |
