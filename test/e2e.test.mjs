@@ -1661,6 +1661,7 @@ test('Multi-tenant hardening: /mcp 413/429, Agent batch splitting, active-job lo
       client1b.connect(new StreamableHTTPClientTransport(new URL(proxyOrigin + '/mcp'), { requestInit: { headers: jwt(tok1) } })),
       client2.connect(new StreamableHTTPClientTransport(new URL(proxyOrigin + '/mcp'), { requestInit: { headers: jwt(tok2) } }))
     ]);
+    await until(() => syncRequests.length > 0);
     await until(async () => {
       const devs = JSON.parse((await client1.callTool({ name: 'list_devices', arguments: {} })).content[0].text);
       return devs.find(d => d.id === dev.id)?.online;

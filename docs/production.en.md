@@ -1,52 +1,26 @@
 [中文](production.md) · [English](production.en.md)
 
-# Remote.Command Production & Operations Guide
+# Deploy and maintain Remote.Command
 
-This guide covers production deployment and day-to-day operations: initial Gateway setup (Google Sign-In, Docker Compose, and HTTPS reverse proxies), offline bundles and source builds, upgrades and rollbacks, release packaging, Agent background services, online SQLite backups, and operational checklists. For local development with Cloudflare Tunnel, see [Local Development Guide](development.en.md).
+If you already have console access, [connect your computer](../README.en.md#install--pair-devices). This guide is for server administrators.
 
-> [!NOTE]
-> A reverse proxy (Nginx, BT/aaPanel, or 1Panel) handles the public domain and HTTPS TLS termination. The Gateway container listens on port `8787`, storing SQLite state and logs in the mounted host volume (default `./data`).
-
-**Quick Links**: [Initial Setup](#1-initial-deployment) · [Offline & Source Builds](#2-offline-images--source-builds) · [Upgrades](#3-upgrades--rollbacks) · [Releases](#4-packaging-version-bumps--releases) · [Agent Services](#5-agent-installation--background-service) · [Backups](#6-online-backup--restore-drills) · [Checklist](#7-routine-operations-checklist)
-
----
+[Setup](#1-initial-deployment) · [Offline images](#2-offline-images--source-builds) · [Upgrades](#3-upgrades--rollbacks) · [Releases](#4-packaging-version-bumps--releases) · [Services](#5-agent-installation--background-service) · [Backups](#6-online-backup--restore-drills) · [Health checks](#7-routine-operations-checklist)
 
 ## 1. Initial Deployment
 
-Pick the deployment option that fits your server. The first three pull the official GHCR image using only a single `compose.yaml` file (~2.6 KB) without a source checkout; choose Section 2 for air-gapped environments, local builds, or bundled verification scripts.
+Start with a Linux server running Docker Compose. Point your domain at the server and configure an HTTPS certificate. Replace `mcp.example.com` throughout this guide with your domain.
 
-| Method | Required Files | Notes |
-| --- | --- | --- |
-| **Docker Compose + Nginx** | `compose.yaml` + Nginx site config | Standard CLI workflow for Linux VPS hosts |
-| **BT / aaPanel · 1Panel** | `compose.yaml` | Paste or import Compose inside the hosting panel |
-| **Offline Image / Source Build** | `deploy.tar.gz` + image tarball | Air-gapped servers or custom image builds |
-| **Local Development** | Source repo + Cloudflare Tunnel | See [Local Development Guide](development.en.md) |
+Only the reverse proxy needs to accept public web traffic. The following setup binds the gateway to `127.0.0.1:8787` on the host. Omitting `GATEWAY_BIND_IP` makes Compose publish the port on all interfaces.
 
-### 1.1 Prerequisites
+### Configure Google sign-in
 
-Provision a Linux host with **Docker Compose** and **Nginx** (or an equivalent HTTPS reverse proxy):
+1. Open [Google Auth Platform](https://console.cloud.google.com/auth) and create a Web application OAuth client for this site.
+2. Set the redirect URI to `https://mcp.example.com/auth/google/callback` with no trailing slash. Save the client ID and secret.
+3. Add test accounts while the app is in testing. Review the audience, branding and domain settings before opening registration. The gateway requests `openid email profile`.
 
-- Point a dedicated production domain (such as `mcp.example.com`, separate from development subdomains) to the host.
-- Provision trusted TLS certificates so all public traffic enters over HTTPS port `443`.
+### Prepare the deployment directory
 
-### 1.2 Configure Google Sign-In
-
-The management console authenticates via Google OAuth. Prepare a Web application OAuth client before starting the Gateway:
-
-1. Open **Google Auth Platform** (`https://console.cloud.google.com/auth`) in [Google Cloud Console](https://console.cloud.google.com/).
-   - Create a dedicated OAuth client for production rather than sharing one with development.
-2. Under **Clients → Create client (Web application)**, set the exact Authorized redirect URI (no trailing slash):
-   ```text
-   https://mcp.example.com/auth/google/callback
-   ```
-3. Save the generated **`Client ID`** and **`Client Secret`**.
-4. Configure **Audience**:
-   - **Personal or invite-only team**: Keep the app in **Testing** and add allowed Gmail addresses under **Test users** (no Google verification review required).
-   - **Open public access**: Complete **Branding** (app info, domain verification, privacy policy link) and publish to **In Production** (only basic `openid email profile` scopes are requested).
-
-### 1.3 Docker Compose + Nginx
-
-1. Create a deployment directory, download `remote-command-0.8.1-compose.yaml`, and prepare `./data` owned by UID/GID `1000:1000` (if using a private GHCR image, run `docker login ghcr.io` first):
+Nginx, aaPanel and 1Panel use the same Compose file. If the server cannot pull an image, start with [offline deployment](#2-offline-images--source-builds).
 
 ```sh
 mkdir -p remote-command && cd remote-command
@@ -54,64 +28,51 @@ curl -fL https://github.com/91270/Remote.Command/releases/download/v0.8.1/remote
 sudo install -d -m 0700 -o 1000 -g 1000 ./data
 ```
 
-2. Create a protected `.env` file (see [1.6 Environment Variables & Post-Login Setup](#16-environment-variables--post-login-setup) and [deploy/production.env.example](../deploy/production.env.example) for all options):
+The container runs as `1000:1000` and needs write access to `./data`. For another disk, set `GATEWAY_DATA_DIR` to the actual directory and give it the same permissions. For private images, run `docker login ghcr.io` first.
 
-```sh
-cat <<'EOF' > .env && chmod 600 .env
+### Configure the site
+
+Create `.env` in the deployment directory with permissions `600`. Replace the example values below. If the file exists, edit only the settings you need.
+
+**Set an administrator email.** On a fresh database, only a listed Google account can claim the first administrator role. Separate multiple addresses with commas. If the list is empty, the first person to sign in becomes administrator.
+
+```dotenv
 PUBLIC_ORIGIN=https://mcp.example.com
 GOOGLE_CLIENT_ID=your_web_client_id
 GOOGLE_CLIENT_SECRET=your_web_client_secret
 ADMIN_GOOGLE_EMAILS=owner@example.com
 TRUST_PROXY=1
 GATEWAY_BIND_IP=127.0.0.1
-EOF
 ```
 
-3. Start the Gateway and confirm healthy startup (the container initializes `gateway.sqlite` and `.owner_key` inside `./data`):
+Use `TRUST_PROXY=1` behind a trusted proxy on this host. See the [environment template](../deploy/production.env.example) for other settings. The default image follows `:latest`. To pin a release, change the tag on the `image:` line to `:0.8.1`.
+
+### Start the gateway
+
+Run these commands in the deployment directory. Skip this step if you start the container using an offline image or the panel's Compose interface.
 
 ```sh
 docker compose up -d --wait
 docker compose logs --tail 50 gateway
 ```
 
-4. Download the [Nginx site template](../deploy/nginx/remote-command.conf), update `mcp.example.com` and certificate paths, and reload Nginx:
+The gateway creates `gateway.sqlite` and `.owner_key` in the data directory. Choose one reverse proxy below.
+
+### Nginx
+
+Download the [site template](../deploy/nginx/remote-command.conf). Back up any existing file at the destination first.
 
 ```sh
 sudo curl -fL https://raw.githubusercontent.com/91270/Remote.Command/v0.8.1/deploy/nginx/remote-command.conf -o /etc/nginx/conf.d/remote-command.conf
+```
+
+Edit the domain and certificate paths in the site file before checking and reloading Nginx.
+
+```sh
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
-Any custom Nginx config must include `client_max_body_size 40m;`, `proxy_buffering off;`, `proxy_cache off;`, and `proxy_read_timeout 65s;` (so 25-second `/device/sync` long polls are not closed prematurely), and forward `Host`, `X-Forwarded-Proto`, `X-Forwarded-For`, and `X-Real-IP`.
-
-5. Verify `curl -fsS http://127.0.0.1:8787/readyz` and `curl -fsS https://mcp.example.com/readyz` return `200`, verify `https://mcp.example.com/.well-known/oauth-protected-resource/mcp` reports `https://mcp.example.com/mcp`, then open `https://mcp.example.com/manage` and sign in with an admin Google account listed in `ADMIN_GOOGLE_EMAILS`.
-
-### 1.4 BT / aaPanel
-
-1. Prepare the deployment folder, `./data` permissions, and `.env`:
-
-```sh
-mkdir -p /www/wwwroot/remote-command && cd /www/wwwroot/remote-command
-sudo install -d -m 0700 -o 1000 -g 1000 ./data
-cat <<'EOF' > .env && chmod 600 .env
-PUBLIC_ORIGIN=https://mcp.example.com
-GOOGLE_CLIENT_ID=your_web_client_id
-GOOGLE_CLIENT_SECRET=your_web_client_secret
-ADMIN_GOOGLE_EMAILS=owner@example.com
-TRUST_PROXY=1
-GATEWAY_BIND_IP=127.0.0.1
-EOF
-```
-
-2. Download `compose.yaml` and start the container (or paste [compose.yaml](../compose.yaml) in **Docker → Compose** referencing this `.env`):
-
-```sh
-curl -fL https://github.com/91270/Remote.Command/releases/download/v0.8.1/remote-command-0.8.1-compose.yaml -o compose.yaml
-docker compose up -d --wait
-docker compose logs --tail 50 gateway
-```
-
-3. Create a static website for `mcp.example.com` (no PHP) and enable SSL.
-4. Add a reverse proxy pointing to `http://127.0.0.1:8787`, then open the rule's **Config** and add these four directives inside `location`:
+For a custom proxy, forward `Host`, `X-Forwarded-Proto`, `X-Forwarded-For` and `X-Real-IP`. Keep these directives in `location /` so the proxy does not cache responses or interrupt long polls.
 
 ```nginx
 client_max_body_size 40m;
@@ -120,7 +81,12 @@ proxy_cache off;
 proxy_read_timeout 65s;
 ```
 
-5. Replace BT/aaPanel's default `.well-known` static rule in the site **Config** so OAuth discovery reaches the Gateway, and ensure `ssl_protocols TLSv1.2 TLSv1.3;` and `ssl_early_data off;`:
+<details>
+<summary>BT / aaPanel</summary>
+
+1. Import `compose.yaml` and `.env` in Docker → Compose. Check that the data directory points to the location you prepared.
+2. Create a static site with HTTPS. Point the proxy to `http://127.0.0.1:8787` and include the proxy settings above.
+3. If the panel treats `.well-known` as static files, forward OAuth requests to the gateway and keep the certificate challenge path. Use TLS 1.2 or 1.3 and disable `ssl_early_data`.
 
 ```nginx
 location ^~ /.well-known/acme-challenge/ { allow all; }
@@ -133,27 +99,14 @@ location ^~ /.well-known/oauth- {
 }
 ```
 
-6. Verify `https://mcp.example.com/readyz` returns `200`, then sign in at `https://mcp.example.com/manage`.
+</details>
 
-### 1.5 1Panel
+<details>
+<summary>1Panel or another containerized proxy</summary>
 
-1. Prepare the deployment folder, `./data`, `compose.yaml`, and `.env`:
+Import the deployment directory in Containers → Compose. If OpenResty can reach the host loopback address, use `http://127.0.0.1:8787`.
 
-```sh
-mkdir -p /opt/remote-command && cd /opt/remote-command
-sudo install -d -m 0700 -o 1000 -g 1000 ./data
-curl -fL https://github.com/91270/Remote.Command/releases/download/v0.8.1/remote-command-0.8.1-compose.yaml -o compose.yaml
-cat <<'EOF' > .env && chmod 600 .env
-PUBLIC_ORIGIN=https://mcp.example.com
-GOOGLE_CLIENT_ID=your_web_client_id
-GOOGLE_CLIENT_SECRET=your_web_client_secret
-ADMIN_GOOGLE_EMAILS=owner@example.com
-TRUST_PROXY=1
-GATEWAY_BIND_IP=127.0.0.1
-EOF
-```
-
-2. Import this folder in **Containers → Compose → Create**. If OpenResty communicates over Docker networking instead of host loopback, remove `GATEWAY_BIND_IP` from `.env` and add `compose.override.yaml`:
+For a proxy in a separate container, put both containers on the same network. Save the following as `compose.override.yaml` and replace `1panel-network` with your existing network. Check that the panel includes the override before starting the service.
 
 ```yaml
 services:
@@ -166,158 +119,94 @@ networks:
     external: true
 ```
 
-3. Under **Websites → Create → Reverse Proxy**, enter `mcp.example.com`, enable HTTPS, and point upstream to `http://127.0.0.1:8787` (loopback) or `http://gateway:8787` (`1panel-network`).
-4. In **Website Config → Reverse Proxy → Source**, verify `client_max_body_size 40m;`, `proxy_buffering off;`, `proxy_cache off;`, and `proxy_read_timeout 65s;` are inside `location /`, and ensure `/.well-known/oauth-` is not blocked.
-5. Verify `https://mcp.example.com/readyz` returns `200`, then sign in at `https://mcp.example.com/manage`.
+Use `http://gateway:8787` as the upstream. Enable HTTPS for the site, check the proxy directives and allow paths starting with `/.well-known/oauth-` to reach the gateway.
 
-### 1.6 Environment Variables & Post-Login Setup
+</details>
 
-- **`ADMIN_GOOGLE_EMAILS` (strongly recommended)**: Comma-separated list of Google emails allowed to claim the initial admin role on a fresh database. If set, all other emails get `403` before initialization; if unset, the first Google user becomes admin.
-- **`TRUST_PROXY=1`**: Enable when running behind Nginx, BT/aaPanel, or 1Panel so rate limiters inspect forwarded IP headers accurately.
-- **`GATEWAY_DATA_DIR` (optional)**: Defaults to `./data` beside `compose.yaml`; override to a custom host directory owned by UID/GID `1000:1000`.
-- **Port binding & containerized proxy overrides**:
-  - Default `compose.yaml` binds `0.0.0.0:8787`; set `GATEWAY_BIND_IP=127.0.0.1` for same-host proxies.
-  - For Caddy, Traefik, or Nginx Proxy Manager sharing a Docker network, create `compose.override.yaml` to remove host port mappings and point upstream to `http://gateway:8787`:
-    ```yaml
-    services:
-      gateway:
-        ports: !reset []
-        networks:
-          - proxy_net
-    networks:
-      proxy_net:
-        external: true
-    ```
-- **`MCP_ICON_URL` (optional)**: Gateway serves built-in brand icons (`/icon.png`, `/favicon.svg`, `/favicon.ico`) and advertises them in `serverInfo.icons`. Set `MCP_ICON_URL` to override with a custom HTTPS icon URL.
-- **OAuth dynamic registration**: ChatGPT and standard MCP clients register dynamically via `/.well-known/oauth-*` and `/oauth/register` with no static Client ID configuration required.
-- **Registration policy & device onboarding**: After signing in to `/manage`, open **System Settings** (Admin) to configure registration mode (`invite_only` by default, `open`, or `closed`) and issue registration codes under **Invites & Codes**. Then follow [Install & Pair Devices](../README.en.md#install--pair-devices) to connect computers and ChatGPT.
+### Check sign-in and discovery
 
----
+Run these checks on the server. Expect `{"ok":true}` from the first request and `https://mcp.example.com/mcp` in the second response's `resource` field.
+
+```sh
+curl -fsS https://mcp.example.com/readyz
+curl -fsS https://mcp.example.com/.well-known/oauth-protected-resource/mcp
+```
+
+Open `https://mcp.example.com/manage` and sign in with the administrator account. Registration requires an invitation by default. Issue a code under Invites & Codes or change registration under System Settings. Then [pair a device](../README.en.md#install--pair-devices).
 
 ## 2. Offline Images & Source Builds
 
-### Using the Bundle & Offline Image Archive
+Transfer the files manually if the server cannot reach GitHub or GHCR. Sign-in still requires access to Google, and ChatGPT needs an HTTPS route to the gateway.
 
-1. On a connected machine, download `remote-command-0.8.1-deploy.tar.gz` and `remote-command-0.8.1-gateway-linux-amd64.tar.gz` from [GitHub Releases](https://github.com/91270/Remote.Command/releases/tag/v0.8.1), copy them to the server, extract the bundle, and prepare `./data`:
+Download `remote-command-0.8.1-deploy.tar.gz` and `remote-command-0.8.1-gateway-linux-amd64.tar.gz` from [GitHub Releases](https://github.com/91270/Remote.Command/releases/tag/v0.8.1) on a connected computer. This example targets Linux amd64. Upload both files to one directory and run the following commands there.
 
 ```sh
 mkdir -p remote-command && cd remote-command
-tar -xzf /path/to/remote-command-0.8.1-deploy.tar.gz --strip-components=1
+tar -xzf ../remote-command-0.8.1-deploy.tar.gz --strip-components=1
 sudo install -d -m 0700 -o 1000 -g 1000 ./data
+cp -n deploy/production.env.example .env && chmod 600 .env
+docker image load -i ../remote-command-0.8.1-gateway-linux-amd64.tar.gz
 ```
 
-2. Copy `.env` from the template and populate required variables:
+Fill in `.env` as in section 1. For a proxy on the host, uncomment `GATEWAY_BIND_IP=127.0.0.1`. **Set `image:` in `compose.yaml` to the exact name printed by the import command**, in the form `remote-command:VERSION`. The default GHCR tag will not select the imported image.
+
+To build from source, skip the image import. Run `docker build -t remote-command:local .` in the checkout or bundle directory and set `image:` to `remote-command:local`. The build needs access to base images and npm dependencies.
+
+Start the service after confirming the image name.
 
 ```sh
-cp deploy/production.env.example .env && chmod 600 .env
-```
-
-3. Load the `linux/amd64` tarball (tag must match `compose.yaml`) and start with `--pull never`:
-
-```sh
-docker image load -i /path/to/remote-command-0.8.1-gateway-linux-amd64.tar.gz
 docker compose up -d --pull never --wait
 ```
 
-4. Copy and reload the bundled [Nginx template](../deploy/nginx/remote-command.conf):
-
-```sh
-sudo cp deploy/nginx/remote-command.conf /etc/nginx/conf.d/remote-command.conf
-sudo nginx -t && sudo systemctl reload nginx
-```
-
-5. If Node.js 24+ is installed, run `node scripts/verify-deploy.mjs --require-loopback` (or `curl -fsS https://mcp.example.com/readyz`), then open `https://mcp.example.com/manage` to claim the initial admin account.
-
-### Building Directly from Source
-
-Build locally from the repository or extracted bundle directory, update `image: remote-command:local` in `compose.yaml`, and start:
-
-```sh
-docker build -t remote-command:local .
-docker compose up -d --pull never --wait
-```
-
----
+Use the bundled `deploy/nginx/remote-command.conf`. Edit the domain and certificate paths, install it and check sign-in as in section 1. With Node.js 24–26 and a loopback port, run `node scripts/verify-deploy.mjs --require-loopback` for additional checks.
 
 ## 3. Upgrades & Rollbacks
 
-1. **Back up first**: Run and verify an online SQLite backup (Section 6) and keep copies of `compose.yaml`, `.env`, and the current image tag.
-2. **Pull & recreate**: Default `compose.yaml` tracks `:latest`; keep the same `./data` mount and `.env` (or pin a version such as `:0.8.1` in `compose.yaml` to lock or roll back):
+Back up and verify the database as described in section 6. Record the running image version and save `compose.yaml` and `.env`. For registry images, check the target tag before pulling.
 
 ```sh
 docker compose pull && docker compose up -d --wait
 ```
 
-3. **Verify upgrade**: Confirm `/readyz` returns `200` and Google sign-in succeeds on `/manage`, then verify a read tool call and background status check in ChatGPT.
-4. **Rollback**: Restore the pre-upgrade SQLite snapshot to a new database path (Section 6) and revert the image tag.
-
----
+Check `/readyz`, sign in, then read a file and check a background task through ChatGPT. To roll back, restore the previous image and configuration. If you also need earlier data, restore the snapshot to a new path and keep the current database.
 
 ## 4. Packaging, Version Bumps & Releases
 
-Use the version helper to keep manifests, lockfiles, and bilingual docs aligned (`--check` validates without modifying files):
+Use Node.js 24–26, npm and tar in the source checkout. Including an image also requires Docker. Enter the target version to update version references in manifests and both languages. Verify test results separately.
 
 ```sh
-npm run version:bump -- <version>
-npm run version:bump -- --check
+printf 'Version: '
+read -r version && npm run version:bump -- "$version" && npm run version:bump -- --check
 ```
 
-Building complete release bundles requires Node.js 24–26, `npm`, and `tar` (plus Docker for `--with-image`, or pass `--prebuilt-image <tag>` to export an existing build):
+To reuse a built image, append `--prebuilt-image` and the image name to the packaging command.
 
 ```sh
-npm run package:release -- --with-image
-cd releases
-shasum -a 256 -c remote-command-<version>-SHA256SUMS
+version=$(node -p 'require("./package.json").version')
+npm run package:release -- --with-image &&
+  (cd releases && shasum -a 256 -c "remote-command-$version-SHA256SUMS")
 ```
 
-When a version bump is merged into `main` without an existing `refs/tags/v<version>`, **CI & Release** automatically verifies PR coverage (re-running tests if needed), pushes the Gateway image to GHCR (both `:<version>` and `:latest` for stable `X.Y.Z`, or `:<version>` only for pre-releases), and publishes the GitHub Release assets and SHA-256 checksums. You can also trigger the workflow manually for dry runs or retries.
+When a new version reaches `main` without a matching tag, **CI & Release** verifies and publishes it. Stable builds update the version tag and `:latest`. Prereleases update only the version tag. You can also run the workflow manually to test packaging or retry publication.
 
-- **Beta test image publishing**: Manually triggering **CI & Release** on `dev` with `publish_beta=true` builds and pushes `ghcr.io/91270/remote.command:beta` alongside the exact pre-release version tag. The Gateway image bundles the matching beta Agent tarball, so running the install script or `remote-command upgrade` against a `:beta` deployment upgrades clients in lockstep.
-- **ChatGPT plugin package export**: Gateway exposes a rate-limited `GET /install/plugin-package.zip` endpoint that injects the current `PUBLIC_ORIGIN` into an Agent Plugins 1.0 standalone ZIP bundle for importing into the OpenAI Developer Portal.
+On `dev`, run the workflow with `publish_beta=true` to publish `ghcr.io/91270/remote.command:beta` and its prerelease tag. Test computers get the matching Agent through the installer or `remote-command upgrade`.
 
----
+Gateways supporting plugin export show a download link under the ChatGPT connection instructions. `/install/plugin-package.zip` uses `PUBLIC_ORIGIN` to create a standalone Agent Plugins 1.0 package for OpenAI Developer Portal submission. This endpoint is absent in v0.8.1. Regular OAuth connections need no plugin download.
 
 ## 5. Agent Installation & Background Service
 
-### One-Step Service Setup (Recommended)
-
-Pass `--install-service` (`?service=1` on Windows PowerShell) during device setup to pair, install, and start a user-level background service automatically:
+To stay online after closing the terminal, select the background service option under Add Device. Alternatively, run the command for your operating system on the target computer. Stop any foreground instance with Ctrl+C first.
 
 ```sh
 # macOS / Linux
 curl -fsSL https://mcp.example.com/install.sh | bash -s -- --install-service
-
-# Or with an installed CLI
-remote-command remote --gateway https://mcp.example.com --install-service
 ```
 
 ```powershell
-# Windows: or download remote-windows.cmd directly from "+ Add Device" in /manage
 irm 'https://mcp.example.com/install.ps1?service=1' | iex
 ```
 
-### Manual Tarball Install & Service Registration
-
-#### macOS / Linux
-
-```sh
-rcm_client="$HOME/.remote-command/client"
-mkdir -p "$rcm_client"
-tar -xzf /path/to/remote-command-<version>.tgz -C "$rcm_client" --strip-components=1
-(cd "$rcm_client" && npm ci --omit=dev --ignore-scripts)
-
-# 1. Pair interactively in foreground, then exit with Ctrl+C
-node "$rcm_client/dist/remote-cli.js" remote
-
-# 2. Register and start the background service
-node "$rcm_client/dist/remote-cli.js" service install "$HOME/.remote-command/agent.json"
-```
-
-#### Windows (PowerShell)
-
-Extract with `tar.exe` into a fixed folder, run `npm ci --omit=dev --ignore-scripts`, then invoke `node dist\remote-cli.js` to pair and run `service install`.
-
-### Service Backends & Client Maintenance
+If you have already paired the device and `remote-command` is on PATH, run `remote-command remote --install-service` to switch to a background service. The service runs as the current user. Reconnection after reboot depends on the user session.
 
 | Platform | Service Backend | Requirement |
 | --- | --- | --- |
@@ -325,22 +214,40 @@ Extract with `tar.exe` into a fixed folder, run `npm ci --omit=dev --ignore-scri
 | **Linux** | `systemd` user unit | Working `systemd --user` session |
 | **Windows** | Task Scheduler (user logon trigger) | PowerShell and user task permissions |
 
-- **Lifecycle commands & fixed launcher**: `service` supports `install`, `render`, `status`, `start`, `stop`, and `remove`, accepting the config path. The installer maintains a fixed launcher (`~/.remote-command/bin/remote-command` on macOS/Linux; `%USERPROFILE%\.remote-command\bin\remote-command.cmd` on Windows) so `remote-command status` always reports the active version, paired device, and service state. Interrupted installs recover safely on retry without losing credentials.
-- **Safe upgrades & rollback**: Run `remote-command upgrade` (or `--check` first) to perform atomic updates with pre-activation startup checks and post-restart service health verification, rolling back automatically on failure.
+`remote-command status` shows pairing and service state. Use `remote-command service` followed by `install`, `render`, `status`, `start`, `stop` or `remove` and the config path. See [troubleshooting](../README.en.md#troubleshooting) for full launcher paths.
 
-### Local Logs & Privacy Controls
+Retry an interrupted installation with the same command to keep your pairing. Check for updates with `remote-command upgrade --check` and install with `remote-command upgrade`. Failed startup or service checks trigger a rollback.
 
-- **No payloads persisted by default**: Foreground terminals display redacted previews, while `--log-file` and background `--service` logs omit tool arguments and outputs by default—recording only operational metrics (timestamps, `taskId`, tool name, terminal status, duration, and reconnect events) so local logs never retain sensitive data longer than the Gateway's 30-minute cleanup window.
-- **Opt-in previews**: Pass `--log-task-previews` or set `"logTaskPreviews": true` in `agent.json` to enable redacted previews when troubleshooting; disable via `--no-log-task-previews` or `"logTaskPreviews": false`.
-- **Rotation & cleanup**: File logs live under `<stateDir>/logs/YYYYMMDD-HHmm.log` (`0600`, 10 MiB × 5 files). Stop the Agent and remove `<stateDir>/logs/*.log` to clear local history immediately.
+<details>
+<summary>Install a background service from a client archive</summary>
 
----
+On macOS or Linux with Node.js 24–26 and npm, run these commands from the download directory.
+
+```sh
+rcm_client="$HOME/.remote-command/client"
+mkdir -p "$rcm_client"
+tar -xzf ./remote-command-0.8.1.tgz -C "$rcm_client" --strip-components=1
+(cd "$rcm_client" && npm ci --omit=dev --ignore-scripts)
+node "$rcm_client/dist/remote-cli.js" remote --install-service
+```
+
+On Windows, extract with `tar.exe` to a permanent directory. From the folder containing `package.json` run `npm ci --omit=dev --ignore-scripts`, then `node dist\remote-cli.js remote --install-service`.
+
+</details>
+
+### Local logs
+
+The foreground display masks sensitive fields. By default, the background service and `--log-file` record operational details such as time, tool name and status. Enable previews with `--log-task-previews` or `"logTaskPreviews": true`. Turn them off with `--no-log-task-previews` or `false`.
+
+Logs use `<stateDir>/logs/YYYYMMDD-HHmm.log` under `~/.remote-command/device/logs/` by default. The Agent keeps up to five 10 MiB files with permissions `0600`. Stop the Agent before deleting old logs.
 
 ## 6. Online Backup & Restore Drills
 
-Snapshots include user accounts, paired devices, security logs, and unpurged recent call payloads (which default to a 30-minute TTL via `RCM_RESULT_TTL_MINUTES`). Restrict backup directory permissions to administrators and keep encrypted off-site copies alongside `.env`, `data/.owner_key`, `compose.yaml`, and Nginx configs.
+Snapshots contain accounts, device pairings, audit logs and any call content still retained. Prepare an administrator-only `/private/backups` directory. Keep protected off-site copies of the snapshot, `.env`, `data/.owner_key`, Compose and Nginx configuration.
 
-### Online Backup & Verification
+### Back up a running gateway
+
+Run from the deployment directory. The dated backup appears only after verification and cannot overwrite an existing file with the same name.
 
 ```sh
 (
@@ -356,7 +263,9 @@ Snapshots include user accounts, paired devices, security logs, and unpurged rec
 
 ### Restore Procedure
 
-Restores write to a **new database path** so live data is never overwritten:
+Restoring preserves accounts, completed calls and audit logs. It clears sessions, AI client authorizations and unused invites, disables paired devices and marks active tasks interrupted.
+
+1. Replace `YYYY-MM-DD` with the backup date and restore to an unused database path.
 
 ```sh
 # 1. Import snapshot into a new file inside /data
@@ -364,20 +273,15 @@ docker compose run --rm --no-deps -T -e STATE_DB=/data/gateway-recovered.sqlite 
   node dist/admin.js restore < /private/backups/rcm-YYYY-MM-DD.sqlite
 ```
 
-2. During maintenance, add `STATE_DB: /data/gateway-recovered.sqlite` under `gateway.environment` in `compose.yaml` and restart:
+2. During maintenance, add `STATE_DB: /data/gateway-recovered.sqlite` under `gateway.environment` in `compose.yaml` and restart.
 
 ```sh
 docker compose up -d --wait gateway
 ```
 
-> [!IMPORTANT]
-> Restoring preserves user accounts, completed tool records, and audit history while **clearing dashboard sessions, OAuth client sessions, and unused invites**, marking all devices revoked, and marking active calls interrupted. Sign back in via Google, re-pair devices, re-authorize AI clients, and confirm old Agent processes are stopped.
-
----
+3. Confirm the old Agent processes have stopped. Sign back in at `/manage`, pair devices again and reauthorize AI clients.
 
 ## 7. Routine Operations Checklist
-
-### Core Health Checks
 
 | Check | Target State | Where to Inspect |
 | --- | --- | --- |
@@ -389,13 +293,46 @@ docker compose up -d --wait gateway
 
 ### Retention & Rate-Limit Defaults
 
-- **Data retention**: Completed call arguments and outputs purge after **30 minutes** (`RCM_RESULT_TTL_MINUTES`, `0` disables); task metadata remains **7 days** (`RCM_TASK_RETENTION_DAYS`); usage trend records stay **210 days**; security logs stay **90 days** (`RCM_AUDIT_RETENTION_DAYS`); DCR clients stay **30 days** (`RCM_DCR_CLIENT_TTL_DAYS`); MCP session device selections stay **24 hours** (`RCM_MCP_SESSION_TTL_MINUTES`).
-- **Long polling & concurrency**: `/device/sync` uses 25-second long polling (`RCM_LONG_POLL_MS=25000`) with a 15-second sync wait window (`RCM_SYNC_WAIT_MS=15000`) and 6-minute renewable task leases (`RCM_TASK_LEASE_MS=360000`). Default per-user limits: 8 concurrent active calls and 128 queued calls.
-- **Rate limits & offload**: Per-user rate limits protect `/mcp` (`RCM_MCP_RATE_LIMIT_PER_MIN=600`) and `/manage/api/*` (`RCM_DASHBOARD_RATE_LIMIT_PER_MIN=180`). Set `INSTALL_TGZ_URL` to offload `/install/agent.tgz` via `302` redirect.
+| Setting | Default | Environment variable |
+| --- | --- | --- |
+| Call arguments and results | 30 minutes, 0 disables cleanup | `RCM_RESULT_TTL_MINUTES` |
+| Call summaries | 7 days | `RCM_TASK_RETENTION_DAYS` |
+| Audit log | 90 days | `RCM_AUDIT_RETENTION_DAYS` |
+| Usage trends | 210 days | None |
+| Dynamically registered clients | 30 days | `RCM_DCR_CLIENT_TTL_DAYS` |
+| Session device selection | 24 hours | `RCM_MCP_SESSION_TTL_MINUTES` |
+| Device long poll | 25 seconds | `RCM_LONG_POLL_MS` |
+| Synchronous wait | 15 seconds | `RCM_SYNC_WAIT_MS` |
+| Renewable task lease | 6 minutes | `RCM_TASK_LEASE_MS` |
+| Running / queued per account | 8 / 128 | `RCM_MAX_USER_ACTIVE` / `RCM_MAX_USER_WAITING` |
+| MCP per account | 600/min | `RCM_MCP_RATE_LIMIT_PER_MIN` |
+| Console per account | 180/min | `RCM_DASHBOARD_RATE_LIMIT_PER_MIN` |
 
-### Plans & Admin Governance
+Use the time unit in each variable name. Session device selection is a development feature and the Compose template does not forward its variable. Use `MCP_ICON_URL` for a custom icon and `INSTALL_TGZ_URL` to redirect package downloads to external storage.
 
-- **Free / Pro plans**: Accounts start on **Free (10,000 billable device calls/month, resetting 00:00 UTC on the 1st)**; control tools and failed calls do not bill. Alerts fire at 80% and device calls pause at 100% while devices remain online; users redeem Pro codes under **Plan & Quota** for unlimited calls. Optional `RCM_MONTHLY_SOFT_QUOTA` emits non-blocking soft alerts at 80%.
-- **Admin console**: Admins use **Users**, **Invites & Codes**, **Fleet Monitor**, and **System Settings** (plus `GET /manage/api/admin/*`, returning `403` for non-admins) to manage accounts, revoke sessions, customize quotas, issue/revoke codes, revoke fleet devices, and update registration policy, default Free quota, and result retention TTL live.
+### Accounts and quotas
 
-Production sign-off should cover valid TLS certificates, admin and invited user Google sign-ins, real ChatGPT OAuth approval and denial flows, read-only and approval-gated calls, background result tracking, and a backup/restore drill. See [Verification Records](verification.en.md) for historical and current checks.
+Free defaults to 10,000 billable device calls per month, resetting at midnight UTC on the first. Control tools, failures and timeouts do not count. Users get a warning at 80%. New calls pause at 100%. Redeem a Pro code under Plan & Quota for unlimited calls. `RCM_MONTHLY_SOFT_QUOTA` only sends warnings.
+
+Administrators manage accounts and sessions, issue or invalidate invitation and redemption codes, and disable devices. System Settings controls registration, the default Free quota and result retention.
+
+<details>
+<summary>Server commands and their scope</summary>
+
+Run the following command in the deployment directory to list devices. Replace `devices` with one of the other subcommands when needed.
+
+```sh
+docker compose exec gateway node dist/admin.js devices
+```
+
+| Subcommand | Effect |
+| --- | --- |
+| `devices` / `audit` | List devices or recent audit events |
+| `invite-user 5` | Create a five-use registration code |
+| `pair laptop read,write,exec` | Issue a single-use pairing token with read, write and command permissions |
+| `revoke DEVICE_ID` | Disable one device after replacing the ID |
+| `oauth-revoke` | **Revoke OAuth access across all accounts** |
+
+</details>
+
+Before release, use the [verification checklist](verification.en.md) to test sign-in, approvals and recovery.

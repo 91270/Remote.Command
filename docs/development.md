@@ -1,110 +1,111 @@
 [中文](development.md) · [English](development.en.md)
 
-# Remote.Command 本地开发与联调指南
+# 在本机运行 Remote.Command
 
-本文档面向开发者，说明如何在本机搭建完整的 **Gateway + Google 登录 + 本地设备 + ChatGPT Remote MCP** 开发联调环境。
+只想检查一次代码改动，完成编译后运行 `npm test` 即可。要从 ChatGPT 访问本机网关，还需要一个测试域名和 Google 登录配置。下文用 Cloudflare Tunnel 把请求转发到本机的 `8787` 端口。
 
-> [!NOTE]
-> 本地测试数据库与敏感环境变量请存放于 `.gitignore` 已忽略的 `state/` 目录，切勿将真实 `GOOGLE_CLIENT_SECRET`、Tunnel Token 或本地数据库提交到仓库。
+## 编译和测试
 
----
-
-## 1. 环境准备
-
-确认本机已安装 Node.js 24–26、npm 与 Git，并在仓库根目录完成编译：
+安装 Git、Node.js 24–26 和 npm，在仓库根目录运行以下命令。
 
 ```bash
 npm ci --include=dev --ignore-scripts
 npm run build
-```
-
-运行自动化测试：
-
-```bash
-# 标准单元测试与端到端测试
 npm test
-
-# macOS / Linux 补充真实 TLS 与终端交互测试（需 OpenSSL 与 Python 3）
-RCM_TEST_TLS=1 RCM_TEST_TTY=1 npm test
 ```
 
----
-
-## 2. 访问方案（推荐使用 HTTPS 隧道）
-
-Gateway 默认仅允许 `https://` 公开来源（见 [protocol.ts](../src/protocol.ts)）；Google Web 应用客户端的回调地址通常也要求真实域名。因此开发联调推荐使用 **Cloudflare Tunnel**：仅需 1 条隧道与 1 个测试子域名（如 `https://dev-mcp.example.com`），即可同时跑通控制台、Google 登录、ChatGPT 接入与设备同步。
+需要验证真实 TLS 和终端交互时，按[验收记录](verification.md)运行扩展测试。
 
 <details>
-<summary>备选方案：仅本机纯后端调试（使用 http://127.0.0.1:8787）</summary>
+<summary>只在本机调试，不连接 ChatGPT</summary>
 
-不连接 ChatGPT 时，可设置 `ALLOW_INSECURE_LOOPBACK=1` 与 `PUBLIC_ORIGIN="http://127.0.0.1:8787"`（不可与 `localhost` 混用，否则 Cookie 无法匹配）；设备配置文件中也需加入 `"allowInsecureLoopback": true`。
+在本机网关环境中设置 `ALLOW_INSECURE_LOOPBACK=1` 和 `PUBLIC_ORIGIN="http://127.0.0.1:8787"`。设备配置中加入 `"allowInsecureLoopback": true`。登录仍需配置 Google 回调地址。全程使用 `127.0.0.1`，混用 `localhost` 会让浏览器找不到登录时保存的 Cookie。
+
+只启动网关时给下方启动脚本加上 `gateway` 参数。
 
 </details>
 
----
+## 用测试域名连接 ChatGPT
 
-## 3. 搭建步骤
+### 1. 把域名指向本机
 
-### 步骤 1：安装 `cloudflared` 并创建隧道
+[启动脚本](../scripts/dev-local.mjs)可将 `cloudflared` 安装到 `~/.local/bin`。按系统选择一条命令。
 
-1. 仓库内置跨平台脚本 [dev-local.mjs](../scripts/dev-local.mjs)（封装入口为 [dev-local.sh](../scripts/dev-local.sh) 与 [dev-local.ps1](../scripts/dev-local.ps1)），可自动下载对应平台二进制文件至 `~/.local/bin`：
-   - macOS / Linux：`./scripts/dev-local.sh install-tunnel`
-   - Windows PowerShell：`.\scripts\dev-local.ps1 install-tunnel`
-2. 登录 [Cloudflare Zero Trust Dashboard](https://one.dash.cloudflare.com/)，进入 **Networks → Tunnels → Create a tunnel**（类型选择 Cloudflared），保存生成的 Tunnel Token。
-3. 在 **Public Hostname** 添加一条路由规则：指定测试子域名（例如 `dev-mcp.example.com`），**Path 留空**，服务类型选 `HTTP`，目标地址填 `127.0.0.1:8787`。
+- macOS / Linux 用 `./scripts/dev-local.sh install-tunnel`
+- Windows PowerShell 用 `.\scripts\dev-local.ps1 install-tunnel`
 
-### 步骤 2：配置 Google Cloud OAuth 客户端
+在 [Cloudflare Zero Trust](https://one.dash.cloudflare.com/) 新建 Cloudflared 隧道，保存 Tunnel Token。将 `dev-mcp.example.com` 指向 `http://127.0.0.1:8787`，路径留空。这样控制台、登录回调和设备请求都能到达网关。
 
-1. 进入 [Google Cloud Console · Google Auth Platform](https://console.cloud.google.com/auth)。
-2. 首次配置点击初始化，填写应用名称与支持邮箱；**目标群体** 选择外部并保持 **测试** 状态。
-3. 在 **目标群体 → 测试用户** 添加参与联调的 Gmail 地址（如需验证受邀注册，可同时添加第二个测试邮箱）。
-4. 在 **客户端 → 创建客户端** 选择 **Web 应用**，授权重定向 URI 精确填写（无尾部斜杠）：
-   ```text
-   https://dev-mcp.example.com/auth/google/callback
-   ```
-5. 记录生成的 `Client ID` 与 `Client Secret`。
+### 2. 给测试账号开通登录
 
-### 步骤 3：配置本地环境变量并一键启动
+在 [Google Auth Platform](https://console.cloud.google.com/auth) 填写应用名称和支持邮箱，选择外部用户并保持测试状态。将参与测试的 Google 账号加入测试用户。
 
-1. 从根目录示例模板 [local-test.env.example](../local-test.env.example) 复制一份至 `state/local-test.env`：
-   - macOS / Linux：
-     ```bash
-     install -d -m 0700 state
-     cp local-test.env.example state/local-test.env
-     chmod 600 state/local-test.env
-     ```
-   - Windows PowerShell：
-     ```powershell
-     New-Item -ItemType Directory -Force state | Out-Null
-     Copy-Item local-test.env.example state\local-test.env
-     ```
-2. 编辑 `state/local-test.env`，填入 `PUBLIC_ORIGIN`、`GOOGLE_CLIENT_ID`、`GOOGLE_CLIENT_SECRET`、`ADMIN_GOOGLE_EMAILS` 与 `CLOUDFLARED_TUNNEL_TOKEN`（如需经代理访问 Google 服务，可取消注释 `NODE_USE_ENV_PROXY="1"` 与 `HTTPS_PROXY`）。
-3. 启动本地开发环境（按 `Ctrl+C` 一并停止）：
-   - macOS / Linux：`./scripts/dev-local.sh`
-   - Windows PowerShell：`.\scripts\dev-local.ps1`
+创建 Web 应用类型的 OAuth 客户端，记录 Client ID 和 Client Secret。将下面的回调地址换成测试域名，末尾不要加斜杠。
 
-> [!NOTE]
-> 启动脚本通过环境变量传递隧道令牌（不写入进程参数列表），并在拉起 Gateway 前自动编译过时的 `dist/` 代码。也可使用 `tunnel` 或 `gateway` 子命令分别启动。
+```text
+https://dev-mcp.example.com/auth/google/callback
+```
 
-### 步骤 4：联调验收
+### 3. 保存本机配置并启动
 
-1. **检查服务就绪**：访问 `https://dev-mcp.example.com/readyz` 确认返回 `200`，检查 `https://dev-mcp.example.com/.well-known/oauth-protected-resource/mcp` 的 `resource` 字段匹配当前域名。
-2. **管理员首次登录**：访问 `https://dev-mcp.example.com/manage`，使用 Google 账号登录并进入控制台，确认左侧出现 **「管理后台」** 分组。
-3. **验证注册与账号隔离（可选）**：在管理后台 **「系统设置」** 切换注册方式（仅凭邀请码 / 开放注册 / 暂停注册），在 **「邀请兑换」** 生成邀请码并使用第二个测试账号激活，验证两账号设备列表互相隔离。
-4. **连接本地设备**：新建独立测试工作区目录（不可设为 `$HOME`、磁盘根目录或仓库目录本身）：
-   ```bash
-   mkdir -p /tmp/rcm-test-workspace
-   node dist/remote-cli.js remote \
-     --config "$HOME/.remote-command/agent-local-test.json" \
-     --gateway "https://dev-mcp.example.com" \
-     --workspace "/tmp/rcm-test-workspace"
-   ```
-   在浏览器配对弹框中选择 **审批方式** 并点击 **「授权设备」**。
-5. **联调 ChatGPT**：在 ChatGPT 添加 MCP Server URL `https://dev-mcp.example.com/mcp`（认证选 OAuth），授权页点击 **「确认授权」** 完成绑定（可同时验证 **「拒绝授权」** 回跳是否正常），随后在对话中依次测试 `who_am_i`、`list_devices` 与读写审批流程。
+首次运行时复制[环境变量模板](../local-test.env.example)。已配置过就直接编辑 `state/local-test.env`，避免覆盖旧值。测试数据库和密钥留在 `state/`，不要提交到 Git。
 
----
+**macOS / Linux**
 
-## 4. 常见问题排查
+```bash
+install -d -m 0700 state
+cp -n local-test.env.example state/local-test.env
+chmod 600 state/local-test.env
+```
+
+**Windows PowerShell**
+
+```powershell
+New-Item -ItemType Directory -Force state | Out-Null
+if (-not (Test-Path state\local-test.env)) { Copy-Item local-test.env.example state\local-test.env }
+```
+
+在 `state/local-test.env` 中填写以下内容。
+
+| 变量 | 填什么 |
+| --- | --- |
+| `PUBLIC_ORIGIN` | 测试站点地址，例如 `https://dev-mcp.example.com` |
+| `GOOGLE_CLIENT_ID` 和 `GOOGLE_CLIENT_SECRET` | 上一步保存的客户端凭据 |
+| `ADMIN_GOOGLE_EMAILS` | 首次登录的管理员邮箱 |
+| `CLOUDFLARED_TUNNEL_TOKEN` | 创建隧道时拿到的令牌 |
+
+macOS / Linux 运行 [`./scripts/dev-local.sh`](../scripts/dev-local.sh)，Windows PowerShell 运行 [`.\scripts\dev-local.ps1`](../scripts/dev-local.ps1)。按 Ctrl+C 一起停止网关和隧道。也可加 `gateway` 或 `tunnel` 单独启动其中一个。
+
+脚本用环境变量传递隧道令牌。缺少 `dist/gateway.js` 时会自动编译。改过源码后请运行 `npm run build` 再重启。
+
+### 4. 验证连接
+
+1. 打开 `https://dev-mcp.example.com/readyz`，应看到 `{"ok":true}`。访问 `/.well-known/oauth-protected-resource/mcp`，确认 `resource` 指向该站点的 `/mcp`。
+2. 在 `/manage` 登录，确认能看到「管理后台」。要验证账号隔离，可在「邀请兑换」生成邀请码，用另一个测试账号注册，确认看不到第一个账号的设备。
+3. 另开终端，使用独立的测试目录和配置文件。不要把主目录、磁盘根目录或仓库本身当作测试工作区。
+
+**macOS / Linux**
+
+```bash
+mkdir -p /tmp/rcm-test-workspace
+node dist/remote-cli.js remote \
+  --config "$HOME/.remote-command/agent-local-test.json" \
+  --gateway "https://dev-mcp.example.com" \
+  --workspace "/tmp/rcm-test-workspace"
+```
+
+**Windows PowerShell**
+
+```powershell
+$workspace = Join-Path $env:TEMP 'rcm-test-workspace'
+New-Item -ItemType Directory -Force $workspace | Out-Null
+node dist/remote-cli.js remote --config "$HOME\.remote-command\agent-local-test.json" --gateway "https://dev-mcp.example.com" --workspace "$workspace"
+```
+
+4. 配对时选「请求批准」，点击「授权设备」。在 ChatGPT 添加 `https://dev-mcp.example.com/mcp`，选择 OAuth。先拒绝一次确认能返回，再重新连接并授权。
+5. 让 ChatGPT 调用 `who_am_i` 和 `list_devices` 核对账号与设备，再列出测试目录。确认网页出现审批请求，批准后能看到结果。
+
+## 常见问题
 
 | 现象 | 常见原因 | 处理方式 |
 | --- | --- | --- |

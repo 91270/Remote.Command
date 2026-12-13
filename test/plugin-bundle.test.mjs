@@ -99,18 +99,18 @@ test('buildStandalonePluginZip produces a valid zero-secret ChatGPT ZIP with inj
   const archive = buildStandalonePluginZip('https://mcp.example.com', '0.9.0-beta.1');
   const entries = parseStoredZip(archive);
   assert.deepEqual([...entries.keys()].sort(), [
-    'remote-command/assets/icon.png',
-    'remote-command/assets/icon.svg',
-    'remote-command/mcp.json',
-    'remote-command/plugin.json',
-    'remote-command/skills/remote-command/SKILL.md'
+    'assets/icon.png',
+    'assets/icon.svg',
+    'mcp.json',
+    'plugin.json',
+    'skills/remote-command/SKILL.md'
   ]);
 
-  const rootManifest = JSON.parse(entries.get('remote-command/plugin.json').toString('utf8'));
+  const rootManifest = JSON.parse(entries.get('plugin.json').toString('utf8'));
   assert.equal(rootManifest.version, '0.9.0-beta.1');
   assert.equal(rootManifest.extensions['com.openai'].interface.websiteURL, 'https://mcp.example.com');
 
-  const rootMcp = JSON.parse(entries.get('remote-command/mcp.json').toString('utf8'));
+  const rootMcp = JSON.parse(entries.get('mcp.json').toString('utf8'));
   assert.deepEqual(rootMcp, {
     $schema: 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json',
     mcpServers: {

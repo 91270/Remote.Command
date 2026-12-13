@@ -166,7 +166,7 @@ export function collectStandalonePluginFiles(origin: string, version = projectVe
 export function buildStandalonePluginZip(origin: string, version = projectVersion): Buffer {
   return buildZipArchive(
     collectStandalonePluginFiles(origin, version).map(file => ({
-      name: `remote-command/${file.path}`,
+      name: file.path,
       data: file.data
     }))
   );
