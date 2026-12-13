@@ -23,6 +23,7 @@ try {
     engines: source.engines,
     bin: source.bin,
     dependencies: source.dependencies,
+    ...(source.overrides ? { overrides: source.overrides } : {}),
     files: ['dist/', 'vendor/', 'agent.example.json', 'npm-shrinkwrap.json']
   };
   delete lock.packages[''].devDependencies;

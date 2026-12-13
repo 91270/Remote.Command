@@ -33,7 +33,7 @@ async function walk(dir) {
     if (entry.isDirectory()) await walk(path);
     else if (entry.name.endsWith('.js')) {
       const s = await readFile(path, 'utf8');
-      await writeFile(path, s.replace(/from (['"])zod\1/g, 'from "zod3"'));
+      await writeFile(path, s.replace(/from (['"])zod\1/g, 'from "zod/v3"'));
     }
   }
 }
@@ -143,7 +143,7 @@ messages use local adapters. Configuration, history and diagnostics are stored
 under RCM_CORE_STATE. Chrome and ripgrep resolve only to locally configured
 executables. node:local temporary scripts run in the selected workspace.
 
-The original tool schemas use the zod3 dependency alias. The independent
+The original tool schemas use the zod/v3 subpath export. The independent
 Gateway uses its own zod 4 schemas. The feedback tool records local feedback.
 `);
 const fileHashes = [];
