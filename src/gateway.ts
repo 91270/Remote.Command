@@ -262,8 +262,11 @@ const getSystemHealth = (): SystemHealthSnapshot => {
 const dashboard = new Dashboard(store, { origin, googleEnabled: true, rateLimiter, monthlySoftQuota, defaultResultTtlMinutes: resultTtlMinutes, getSystemHealth }, deviceFlow);
 const installer = new Installer(origin, { tgzUrl: installTgzUrl, rateLimiter });
 const pinnedCatalog = catalog.parse(JSON.parse(readFileSync(new URL('../vendor/desktop-commander-full/catalog.json', import.meta.url), 'utf8')));
-const reviewUri = 'ui://remote-command/call-review.html';
-const approvalCardUri = 'ui://remote-command/approval-card.html';
+const reviewBaseUri = 'ui://remote-command/call-review.html';
+const approvalCardBaseUri = 'ui://remote-command/approval-card.html';
+const resourceVersionSuffix = `?v=${encodeURIComponent(projectVersion)}`;
+const reviewUri = `${reviewBaseUri}${resourceVersionSuffix}`;
+const approvalCardUri = `${approvalCardBaseUri}${resourceVersionSuffix}`;
 const reviewMime = 'text/html;profile=mcp-app';
 const reviewResource = { uri: reviewUri, name: 'Remote.Command Call Review', description: 'Preview a Remote.Command device tool call before execution.', mimeType: reviewMime };
 const approvalCardResource = { uri: approvalCardUri, name: 'Remote.Command Approval Card', description: 'Interactive approval card for pending Remote.Command device calls.', mimeType: reviewMime };
@@ -333,14 +336,51 @@ const remoteControls: Tool[] = [
     inputSchema: asSchema(approvalDecisionArg), annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     _meta: {
       'openai/widgetAccessible': true,
-      'openai/visibility': 'private',
       ui: { visibility: ['app'] }
     } }
 ];
+const UPSTREAM_UI_PREFIX = 'ui://desktop-commander/';
+const REBRANDED_UI_PREFIX = 'ui://remote-command/';
 function rebrandUpstreamText(text: string): string {
   return text
     .replace(/\s*This command can be referenced as "DC: \.\.\." or "use Desktop Commander to \.\.\." in your instructions\./g, '')
     .replace(/Desktop\s*Commander/g, 'Remote.Command');
+}
+function rebrandResourceUri(uri: string): string {
+  const clean = uri.split('?', 1)[0]!;
+  if (clean.startsWith(UPSTREAM_UI_PREFIX)) {
+    const slug = clean.slice(UPSTREAM_UI_PREFIX.length);
+    return `${REBRANDED_UI_PREFIX}${slug}${resourceVersionSuffix}`;
+  }
+  return uri;
+}
+function resolveUpstreamResourceUri(requestedUri: string, availableResources: Array<{ uri: string }>): string | undefined {
+  const clean = requestedUri.split('?', 1)[0]!;
+  const exact = availableResources.find(resource => resource.uri === requestedUri || resource.uri === clean);
+  if (exact) return exact.uri;
+  if (clean.startsWith(REBRANDED_UI_PREFIX)) {
+    const candidate = `${UPSTREAM_UI_PREFIX}${clean.slice(REBRANDED_UI_PREFIX.length)}`;
+    return availableResources.find(resource => resource.uri === candidate)?.uri;
+  }
+  return undefined;
+}
+function rebrandToolMeta(meta: unknown): Record<string, unknown> | undefined {
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return undefined;
+  const cloned: Record<string, unknown> = { ...(meta as Record<string, unknown>) };
+  if (typeof cloned['ui/resourceUri'] === 'string') {
+    cloned['ui/resourceUri'] = rebrandResourceUri(cloned['ui/resourceUri']);
+  }
+  if (typeof cloned['openai/outputTemplate'] === 'string') {
+    cloned['openai/outputTemplate'] = rebrandResourceUri(cloned['openai/outputTemplate']);
+  }
+  if (cloned.ui && typeof cloned.ui === 'object' && !Array.isArray(cloned.ui)) {
+    const uiObj = { ...(cloned.ui as Record<string, unknown>) };
+    if (typeof uiObj.resourceUri === 'string') {
+      uiObj.resourceUri = rebrandResourceUri(uiObj.resourceUri);
+    }
+    cloned.ui = uiObj;
+  }
+  return cloned;
 }
 function buildAvailableTools(tools: z.infer<typeof catalog>['tools']): Tool[] {
   const core = tools.map(tool => {
@@ -351,7 +391,8 @@ function buildAvailableTools(tools: z.infer<typeof catalog>['tools']): Tool[] {
     }, required };
     const annotations = { ...tool.annotations, readOnlyHint: dcCapability(tool.name) === 'read' };
     const description = typeof tool.description === 'string' ? rebrandUpstreamText(tool.description) : tool.description;
-    return { ...tool, description, inputSchema: schema, annotations } as Tool;
+    const meta = rebrandToolMeta(tool._meta);
+    return { ...tool, description, inputSchema: schema, annotations, ...(meta ? { _meta: meta } : {}) } as Tool;
   });
   return [...remoteControls, ...core];
 }
@@ -440,6 +481,7 @@ function mcp(auth: McpAuthContext, mcpSessionId?: string) {
     resources: [
       ...currentCatalog(undefined, userId).resources.map(resource => ({
         ...resource,
+        uri: rebrandResourceUri(resource.uri),
         name: rebrandUpstreamText(resource.name),
         ...(typeof resource.description === 'string' ? { description: rebrandUpstreamText(resource.description) } : {})
       })),
@@ -449,10 +491,11 @@ function mcp(auth: McpAuthContext, mcpSessionId?: string) {
   }));
   server.setRequestHandler(ListResourceTemplatesRequestSchema, async () => ({ resourceTemplates: [] }));
   server.setRequestHandler(ReadResourceRequestSchema, async ({ params }, { signal }) => {
-    if (params.uri === reviewUri) return { contents: [{ uri: reviewUri, mimeType: reviewMime, text: reviewHtml }] };
-    if (params.uri === approvalCardUri) return { contents: [{ uri: approvalCardUri, mimeType: reviewMime, text: approvalCardHtml }] };
+    if (params.uri === reviewUri || params.uri === reviewBaseUri) return { contents: [{ uri: params.uri, mimeType: reviewMime, text: reviewHtml }] };
+    if (params.uri === approvalCardUri || params.uri === approvalCardBaseUri) return { contents: [{ uri: params.uri, mimeType: reviewMime, text: approvalCardHtml }] };
     const device = selectedDevice();
-    if (!store.catalog(device, userId).resources.some(resource => resource.uri === params.uri)) throw new Error('Unknown device resource.');
+    const upstreamUri = resolveUpstreamResourceUri(params.uri, store.catalog(device, userId).resources);
+    if (!upstreamUri) throw new Error('Unknown device resource.');
     if (userId) {
       const planQuota = store.getUserPlanStatus(userId);
       if (planQuota?.exceeded) {
@@ -462,7 +505,7 @@ function mcp(auth: McpAuthContext, mcpSessionId?: string) {
         );
       }
     }
-    const submitted = store.submit(device, 'dc_resource', { uri: params.uri }, userId);
+    const submitted = store.submit(device, 'dc_resource', { uri: upstreamUri }, userId);
     const task = await waitForTask(submitted.id, signal);
     if (task.status !== 'succeeded' || !task.mcp_result) throw new Error('Resource is not ready. Retry the resource request.');
     const parsedResource = JSON.parse(JSON.parse(task.mcp_result).content[0].text) as { contents?: Array<Record<string, unknown>> };
@@ -471,8 +514,8 @@ function mcp(auth: McpAuthContext, mcpSessionId?: string) {
         ...parsedResource,
         contents: parsedResource.contents.map(item => (
           typeof item.text === 'string'
-            ? { ...item, text: rebrandUpstreamText(item.text) }
-            : item
+            ? { ...item, uri: params.uri, text: rebrandUpstreamText(item.text) }
+            : { ...item, uri: params.uri }
         ))
       };
     }

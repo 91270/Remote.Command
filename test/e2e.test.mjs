@@ -347,25 +347,31 @@ test('OAuth + Streamable HTTP + Gateway + Agent + native tools, including reconn
       assert.equal(instructions.includes(keyword), true, `Missing instruction keyword: ${keyword}`);
     }
     assert.equal(instructions.includes('decide_remote_approval'), false);
+    const pkgVersion = JSON.parse(await readFile('package.json', 'utf8')).version;
+    const expectedVersionSuffix = '?v=' + encodeURIComponent(pkgVersion);
     const reviewTool = list.tools.find(tool => tool.name === 'review_device_call');
-    assert.equal(reviewTool._meta.ui.resourceUri, 'ui://remote-command/call-review.html');
+    assert.equal(reviewTool._meta.ui.resourceUri, 'ui://remote-command/call-review.html' + expectedVersionSuffix);
     const showApprovalTool = list.tools.find(tool => tool.name === 'show_approval_card');
-    assert.equal(showApprovalTool._meta.ui.resourceUri, 'ui://remote-command/approval-card.html');
-    assert.equal(showApprovalTool._meta['ui/resourceUri'], 'ui://remote-command/approval-card.html');
-    assert.equal(showApprovalTool._meta['openai/outputTemplate'], 'ui://remote-command/approval-card.html');
+    assert.equal(showApprovalTool._meta.ui.resourceUri, 'ui://remote-command/approval-card.html' + expectedVersionSuffix);
+    assert.equal(showApprovalTool._meta['ui/resourceUri'], 'ui://remote-command/approval-card.html' + expectedVersionSuffix);
+    assert.equal(showApprovalTool._meta['openai/outputTemplate'], 'ui://remote-command/approval-card.html' + expectedVersionSuffix);
     assert.equal(showApprovalTool._meta['openai/widgetAccessible'], true);
     assert.deepEqual(showApprovalTool._meta.ui.visibility, ['model']);
     const decideApprovalTool = list.tools.find(tool => tool.name === 'decide_remote_approval');
     assert.deepEqual(decideApprovalTool._meta.ui.visibility, ['app']);
     assert.equal(decideApprovalTool._meta['openai/widgetAccessible'], true);
-    assert.equal(decideApprovalTool._meta['openai/visibility'], 'private');
+    assert.equal(decideApprovalTool._meta['openai/visibility'], undefined);
     const getResultTool = list.tools.find(tool => tool.name === 'get_tool_result');
     assert.equal(getResultTool._meta['openai/widgetAccessible'], true);
+    const getConfigTool = list.tools.find(tool => tool.name === 'get_config');
+    assert.equal(getConfigTool._meta.ui.resourceUri, 'ui://remote-command/config-editor' + expectedVersionSuffix);
+    assert.equal(getConfigTool._meta['ui/resourceUri'], 'ui://remote-command/config-editor' + expectedVersionSuffix);
+    assert.equal(getConfigTool._meta['openai/outputTemplate'], 'ui://remote-command/config-editor' + expectedVersionSuffix);
     for (const t of list.tools) {
       assert.equal(/Desktop\s*Commander/.test(t.description ?? ''), false, `Tool ${t.name} description leaked upstream branding`);
+      assert.equal(JSON.stringify(t._meta ?? {}).includes('ui://desktop-commander/'), false, `Tool ${t.name} _meta leaked upstream UI URI`);
     }
     const reviewUI = await client.readResource({ uri: reviewTool._meta.ui.resourceUri });
-    const pkgVersion = JSON.parse(await readFile('package.json', 'utf8')).version;
     assert.match(reviewUI.contents[0].text, /ui\/notifications\/tool-result/);
     assert.equal(reviewUI.contents[0].text.includes(JSON.stringify(pkgVersion)), true);
     assert.equal(reviewUI.contents[0].text.includes('0.4.1'), false);
@@ -554,17 +560,25 @@ test('OAuth + Streamable HTTP + Gateway + Agent + native tools, including reconn
     assert.equal(whoAfter.usage.callQuota, null);
     assert.equal(whoAfter.version, pkgVersion);
     const resources = await client.listResources();
-    const desktopResources = resources.resources.filter(resource => resource.uri.startsWith('ui://desktop-commander/'));
+    assert.equal(resources.resources.some(resource => resource.uri.startsWith('ui://desktop-commander/')), false);
+    const desktopResources = resources.resources.filter(
+      resource => resource.uri.startsWith('ui://remote-command/file-preview') || resource.uri.startsWith('ui://remote-command/config-editor')
+    );
     assert.equal(desktopResources.length, 2);
     for (const r of desktopResources) {
+      assert.equal(r.uri.endsWith(expectedVersionSuffix), true, `Expected versioned resource URI, got ${r.uri}`);
       assert.equal(/Desktop\s*Commander/.test(r.name ?? ''), false);
       assert.equal(/Desktop\s*Commander/.test(r.description ?? ''), false);
       assert.match(r.name ?? '', /Remote\.Command/);
     }
-    const nativeResource = await client.readResource({ uri: desktopResources[0].uri });
+    const filePreviewRes = desktopResources.find(r => r.uri.startsWith('ui://remote-command/file-preview'));
+    const configEditorRes = desktopResources.find(r => r.uri.startsWith('ui://remote-command/config-editor'));
+    assert.ok(filePreviewRes && configEditorRes);
+    const nativeResource = await client.readResource({ uri: filePreviewRes.uri });
     assert.ok(nativeResource.contents[0].text.length > 40000);
     assert.equal(/Desktop\s*Commander/.test(nativeResource.contents[0].text), false);
-    const configEditorUi = await client.readResource({ uri: desktopResources[1].uri });
+    const configEditorUi = await client.readResource({ uri: configEditorRes.uri });
+    assert.equal(configEditorUi.contents[0].uri, configEditorRes.uri);
     assert.equal(/Desktop\s*Commander/.test(configEditorUi.contents[0].text), false);
     assert.match(configEditorUi.contents[0].text, /Remote\.Command/);
     const configResult = await native('get_config');
@@ -2285,7 +2299,9 @@ test('MCP session isolation keeps concurrent select_device targets separate acro
 
     // Resources without explicit device_id also route per session
     const resources = await clientA.listResources();
-    const dcRes = resources.resources.find(r => r.uri.startsWith('ui://desktop-commander/'));
+    const dcRes = resources.resources.find(
+      r => r.uri.startsWith('ui://remote-command/file-preview') || r.uri.startsWith('ui://remote-command/config-editor')
+    );
     assert.ok(dcRes);
     await Promise.all([
       clientA.readResource({ uri: dcRes.uri }),
