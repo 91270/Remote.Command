@@ -11,7 +11,6 @@ export const VERSION_FILES = [
   'deploy/gateway/package.json',
   'deploy/gateway/package-lock.json',
   'plugins/remote-command/plugin.json',
-  'plugins/remote-command/.codex-plugin/plugin.json',
   'deploy/production.env.example',
   'README.md',
   'README.en.md',
@@ -46,8 +45,7 @@ export function updateVersionInContent(relPath, content, nextVersion) {
   if (
     relPath === 'package.json' ||
     relPath === 'deploy/gateway/package.json' ||
-    relPath === 'plugins/remote-command/plugin.json' ||
-    relPath === 'plugins/remote-command/.codex-plugin/plugin.json'
+    relPath === 'plugins/remote-command/plugin.json'
   ) {
     return applyRule(
       content,
@@ -126,8 +124,7 @@ export function checkVersionInContent(relPath, content, expectedVersion) {
   if (
     relPath === 'package.json' ||
     relPath === 'deploy/gateway/package.json' ||
-    relPath === 'plugins/remote-command/plugin.json' ||
-    relPath === 'plugins/remote-command/.codex-plugin/plugin.json'
+    relPath === 'plugins/remote-command/plugin.json'
   ) {
     const pkg = JSON.parse(content);
     return pkg.version === expectedVersion ? [] : [`${relPath}: expected ${expectedVersion}, got ${pkg.version}`];

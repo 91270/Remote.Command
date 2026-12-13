@@ -274,6 +274,9 @@ shasum -a 256 -c remote-command-<version>-SHA256SUMS
 
 将新版本合并至 `main` 后，若对应 `refs/tags/v<version>` 尚未创建，GitHub Actions 中的 **CI & Release** 工作流会自动完成验证、镜像推送（稳定版同时打入具体版本号与 `:latest`，预发布版仅打入具体版本号）与发布包上传。也可手动触发该工作流进行打包验证或补发。
 
+- **Beta 测试镜像发布**：在 `dev` 分支手动触发 **CI & Release**（设置 `publish_beta=true`）可构建并推送 `ghcr.io/91270/remote.command:beta` 及对应预发布版本号标签。Gateway 容器内置同步版本化的测试版 Agent 安装包，部署 `:beta` 后执行安装脚本或 `remote-command upgrade` 即可同步获取测试版客户端。
+- **ChatGPT 插件包导出**：Gateway 提供限流保护的 `GET /install/plugin-package.zip` 端点，按当前 `PUBLIC_ORIGIN` 动态生成 Agent Plugins 1.0 独立插件压缩包，供导入 OpenAI 开发者后台使用。
+
 ---
 
 ## 5. 设备端安装、后台服务与本机日志

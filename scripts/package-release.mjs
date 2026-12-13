@@ -38,7 +38,7 @@ const releases = join(root, 'releases');
 const sourceFiles = ['.dockerignore', '.npmrc', 'Dockerfile', 'compose.yaml', 'package.json', 'package-lock.json',
   'tsconfig.json', 'agent.example.json', 'README.md', 'scripts/backup.mjs', 'scripts/package-client.mjs',
   'scripts/verify-deploy.mjs', 'docs/production.md', 'docs/production.en.md', 'docs/verification.md', 'docs/verification.en.md',
-  '.agents/plugins', 'plugins', 'src', 'web', 'deploy/gateway', 'deploy/production.env.example', 'deploy/nginx/remote-command.conf', 'vendor'];
+  'plugins', 'src', 'web', 'deploy/gateway', 'deploy/production.env.example', 'deploy/nginx/remote-command.conf', 'vendor'];
 
 async function stageEntry(path) {
   const from = join(root, path), to = join(directory, path);

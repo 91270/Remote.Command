@@ -293,6 +293,9 @@ npx --yes --ignore-scripts --package=./remote-command-0.8.1.tgz remote-command r
 3. 跳转至授权页面后确认你的账号与客户端信息，点击 **「确认授权」** 完成连接（如需取消可点击 **「拒绝授权」**）。
 4. 在新对话中让 AI 列出你的在线设备并尝试只读操作，例如：「使用 Remote.Command 列出我当前在线的设备，不要修改任何文件。」
 
+> [!TIP]
+> 如需向 OpenAI 开发者后台导入草稿插件包，可在控制台连接弹窗底部或直接访问 `https://mcp.example.com/install/plugin-package.zip` 下载当前站点预配置的 ChatGPT 独立插件包（Agent Plugins 1.0 格式）。
+
 ---
 
 ## 审批方式与后台任务
@@ -305,7 +308,7 @@ npx --yes --ignore-scripts --package=./remote-command-0.8.1.tgz remote-command r
 - **帮我审批**：默认工作区与本机信任目录内按操作风险自动判断，危险写入或命令需在控制台确认，批准时可勾选记住此类放行规则；涉及工作区及信任目录以外的路径时，每次均需在控制台批准且不会记住放行规则。
 - **请求批准**：所有文件读写及命令执行均需先在控制台确认后方可运行。
 
-当某项操作需要确认时，AI 客户端会收到包含批准链接（`/manage?approve=<taskId>`）的提示；用户在控制台核对目标设备、默认工作目录与完整调用参数后，可一键批准或拒绝。如需查看本机配置的信任目录、拦截命令清单、客户端版本与诊断命令，或进行重命名与停用设备操作，可在设备卡片点击 **「设置」** 展开查看。
+当某项操作需要确认时，ChatGPT 对话内会弹出内嵌审批卡片，核对目标设备、默认工作目录与调用参数后可直接点击批准并自动继续，同时也会提供专用网页审批链接（`/approve/<taskId>`）。如需查看本机配置的信任目录、拦截命令清单、客户端版本与诊断命令，或进行重命名与停用设备操作，可在设备卡片点击 **「设置」** 展开查看。
 
 ### 后台任务与断线恢复
 
@@ -426,7 +429,7 @@ docker compose exec gateway node dist/admin.js audit
 | **终端与进程** | `start_process`、`interact_with_process`、`read_process_output`、`list_sessions`、`list_processes`、`kill_process`、`force_terminate` |
 | **全文检索** | `start_search`、`get_more_search_results`、`stop_search`、`list_searches` |
 | **配置与统计** | `get_config`、`set_config_value`、`get_usage_stats`、`get_recent_tool_calls`、`give_feedback_to_desktop_commander` |
-| **远程设备与任务** | `list_devices`、`select_device`、`who_am_i`、`get_tool_result`、`cancel_tool_call`、`list_remote_tool_calls`、`review_device_call`、`shutdown` |
+| **远程设备与任务** | `list_devices`、`select_device`、`who_am_i`、`get_tool_result`、`cancel_tool_call`、`list_remote_tool_calls`、`review_device_call`、`show_approval_card`、`shutdown` |
 
 ---
 
@@ -446,7 +449,6 @@ RCM_TEST_TLS=1 RCM_TEST_TTY=1 npm test
 | [Agent 容器强隔离指南](docs/agent-isolation.md) · [English](docs/agent-isolation.en.md) | 非 root 容器部署、只读挂载与目录强隔离验收 |
 | [本地开发指南](docs/development.md) · [English](docs/development.en.md) | 本地 Gateway、Cloudflare Tunnel、Google 登录配置与排查 |
 | [生产部署与运维指南](docs/production.md) · [English](docs/production.en.md) | 生产部署、OAuth 配置、Nginx 模板、备份恢复与巡检清单 |
-| [插件市场包接入指南](docs/plugin-marketplace.md) · [English](docs/plugin-marketplace.en.md) | OpenAI / Codex 插件市场导入与控制台一键导出本地插件包 |
 | [验收记录](docs/verification.md) · [English](docs/verification.en.md) | 测试覆盖范围、自动化回归命令与实测记录 |
 | [客户端分析（归档）](docs/client-analysis.md) | 历史调研归档：上游 0.3.3 客户端实现解析 |
 | [官方架构核对（归档）](docs/official-architecture.md) | 历史调研归档：上游 0.3.4 传输行为核对 |

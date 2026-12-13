@@ -592,13 +592,13 @@ test('CI workflow parallelizes Linux unit/E2E tests, auto-publishes new main ver
 
 test('bump-version helper updates all tracked version files while keeping dependency versions untouched and detects drift', async () => {
   const dockerfile = await readFile(join(root, 'Dockerfile'), 'utf8');
-  assert.match(dockerfile, /COPY --chown=node:node \.agents\/plugins \.\/\.agents\/plugins/);
+  assert.doesNotMatch(dockerfile, /\.agents\/plugins/);
   assert.match(dockerfile, /COPY --chown=node:node plugins \.\/plugins/);
   const dockerignore = await readFile(join(root, '.dockerignore'), 'utf8');
-  assert.match(dockerignore, /^!\.agents\/plugins\/\*\*$/m);
+  assert.doesNotMatch(dockerignore, /\.agents\/plugins/);
   assert.match(dockerignore, /^!plugins\/\*\*$/m);
   const pkgRelease = await readFile(join(root, 'scripts/package-release.mjs'), 'utf8');
-  assert.match(pkgRelease, /'\.agents\/plugins'/);
+  assert.doesNotMatch(pkgRelease, /\.agents\/plugins/);
   assert.match(pkgRelease, /'plugins'/);
 
   const temp = await mkdtemp(join(tmpdir(), 'rcm-bump-version-'));
@@ -626,8 +626,6 @@ test('bump-version helper updates all tracked version files while keeping depend
     assert.equal(after.version, nextVersion);
     assert.deepEqual(after.mismatches, []);
 
-    const pluginManifest = JSON.parse(await readFile(join(temp, 'plugins/remote-command/.codex-plugin/plugin.json'), 'utf8'));
-    assert.equal(pluginManifest.version, nextVersion);
     const rootPluginManifest = JSON.parse(await readFile(join(temp, 'plugins/remote-command/plugin.json'), 'utf8'));
     assert.equal(rootPluginManifest.version, nextVersion);
 

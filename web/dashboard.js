@@ -103,14 +103,6 @@ async function showApp(session) {
   const mcpUrl = session.mcpUrl || location.origin + '/mcp';
   byId('mcp-url').textContent = mcpUrl;
   byId('overview-mcp-url').textContent = mcpUrl;
-  const pluginGitUrl = byId('plugin-git-url');
-  if (pluginGitUrl) {
-    try {
-      pluginGitUrl.textContent = new URL(mcpUrl).origin + '/plugin.git';
-    } catch {
-      pluginGitUrl.textContent = location.origin + '/plugin.git';
-    }
-  }
 
   applyTheme(getTheme());
   loadOnboardingTracker(session.userId);
@@ -515,7 +507,6 @@ byId('deny-device').addEventListener('click', () => act(() => submitDeviceDecisi
 byId('copy-token').addEventListener('click', () => act(() => copyElement('pair-token', '已复制一次性令牌。')));
 byId('copy-mcp').addEventListener('click', () => act(() => copyElement('mcp-url', '已复制连接地址。')));
 byId('copy-overview-mcp').addEventListener('click', () => act(() => copyElement('overview-mcp-url', '已复制连接地址。')));
-byId('copy-plugin-git')?.addEventListener('click', () => act(() => copyElement('plugin-git-url', '已复制插件市场地址。')));
 byId('copy-task-id').addEventListener('click', () => act(() => copyElement('task-id', '已复制任务 ID。')));
 
 byId('sidebar-upgrade-btn').addEventListener('click', () => { switchPanel('plan'); act(refresh); });

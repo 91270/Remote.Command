@@ -18,7 +18,6 @@ COPY --chown=node:node --from=build /app/node_modules ./node_modules
 COPY --chown=node:node --from=build /app/dist ./dist
 COPY --chown=node:node --from=build /app/assets ./assets
 COPY --chown=node:node vendor/desktop-commander-full/catalog.json ./vendor/desktop-commander-full/catalog.json
-COPY --chown=node:node .agents/plugins ./.agents/plugins
 COPY --chown=node:node plugins ./plugins
 COPY --chown=node:node web ./web
 USER node

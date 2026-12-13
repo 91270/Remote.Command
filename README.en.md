@@ -273,6 +273,9 @@ npx --yes --ignore-scripts --package=./remote-command-0.8.1.tgz remote-command r
 3. Review the authorization screen and click **Approve** (or **Deny** to cancel cleanly).
 4. Start a chat and ask ChatGPT to list your online devices read-only before running changes.
 
+> [!TIP]
+> To upload a draft plugin package in the OpenAI Developer Portal, download the preconfigured ChatGPT standalone plugin bundle (Agent Plugins 1.0 format) from the bottom of the connection drawer in `/manage` or directly at `https://mcp.example.com/install/plugin-package.zip`.
+
 ---
 
 ## Approvals & Background Tasks
@@ -285,7 +288,7 @@ Every device's execution boundary is controlled in real time via its **Approval 
 - **Smart (`smart`)**: Evaluates operations inside the default workspace and local trusted directories by risk and allows saving remembered approval rules; any access outside the workspace and trusted directories always pauses for console approval without remembering allow rules.
 - **Ask Every Time (`ask`)**: Requires explicit console approval for every read, write, and command.
 
-Calls awaiting confirmation return an approval link (`/manage?approve=<taskId>`). Opening it in `/manage` lets you inspect the target device, default workspace, and exact arguments before approving or denying. Click **Settings** on any device row to inspect read-only local trusted directories, blocked commands, client version diagnostics, or rename/revoke the device.
+When an operation requires confirmation, ChatGPT renders an inline approval card so you can review the target device, default workspace, and exact arguments, approve inline, and continue automatically, alongside a dedicated web approval link (`/approve/<taskId>`). Click **Settings** on any device row to inspect read-only local trusted directories, blocked commands, client version diagnostics, or rename/revoke the device.
 
 ### Background Tasks & Disconnect Recovery
 
@@ -402,7 +405,7 @@ See [Production & Operations Guide](docs/production.en.md#6-online-backup--resto
 | **Terminal & Processes** | `start_process`, `interact_with_process`, `read_process_output`, `list_sessions`, `list_processes`, `kill_process`, `force_terminate` |
 | **Search Sessions** | `start_search`, `get_more_search_results`, `stop_search`, `list_searches` |
 | **Config & Stats** | `get_config`, `set_config_value`, `get_usage_stats`, `get_recent_tool_calls`, `give_feedback_to_desktop_commander` |
-| **Remote Devices & Tasks** | `list_devices`, `select_device`, `who_am_i`, `get_tool_result`, `cancel_tool_call`, `list_remote_tool_calls`, `review_device_call`, `shutdown` |
+| **Remote Devices & Tasks** | `list_devices`, `select_device`, `who_am_i`, `get_tool_result`, `cancel_tool_call`, `list_remote_tool_calls`, `review_device_call`, `show_approval_card`, `shutdown` |
 
 ---
 
@@ -422,7 +425,6 @@ RCM_TEST_TLS=1 RCM_TEST_TTY=1 npm test
 | [Agent Docker Hard Isolation](docs/agent-isolation.en.md) · [中文](docs/agent-isolation.md) | Non-root container deployment, read-only mounts, and verification |
 | [Local Development Guide](docs/development.en.md) · [中文](docs/development.md) | Local Gateway, Cloudflare Tunnel, Google Sign-In, and troubleshooting |
 | [Production & Operations Guide](docs/production.en.md) · [中文](docs/production.md) | Production deployment, Google OAuth, Nginx config, backups, and checklists |
-| [Plugin Marketplace Guide](docs/plugin-marketplace.en.md) · [中文](docs/plugin-marketplace.md) | OpenAI / Codex plugin marketplace import and one-click local bundle export |
 | [Verification Records](docs/verification.en.md) · [中文](docs/verification.md) | Test coverage, reproducible commands, and verification logs |
 | [Client Analysis (Archive)](docs/client-analysis.md) | Historical research note on upstream 0.3.3 client internals |
 | [Official Architecture (Archive)](docs/official-architecture.md) | Historical comparison against upstream 0.3.4 transport |

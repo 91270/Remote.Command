@@ -272,6 +272,9 @@ shasum -a 256 -c remote-command-<version>-SHA256SUMS
 
 When a version bump is merged into `main` without an existing `refs/tags/v<version>`, **CI & Release** automatically verifies PR coverage (re-running tests if needed), pushes the Gateway image to GHCR (both `:<version>` and `:latest` for stable `X.Y.Z`, or `:<version>` only for pre-releases), and publishes the GitHub Release assets and SHA-256 checksums. You can also trigger the workflow manually for dry runs or retries.
 
+- **Beta test image publishing**: Manually triggering **CI & Release** on `dev` with `publish_beta=true` builds and pushes `ghcr.io/91270/remote.command:beta` alongside the exact pre-release version tag. The Gateway image bundles the matching beta Agent tarball, so running the install script or `remote-command upgrade` against a `:beta` deployment upgrades clients in lockstep.
+- **ChatGPT plugin package export**: Gateway exposes a rate-limited `GET /install/plugin-package.zip` endpoint that injects the current `PUBLIC_ORIGIN` into an Agent Plugins 1.0 standalone ZIP bundle for importing into the OpenAI Developer Portal.
+
 ---
 
 ## 5. Agent Installation & Background Service

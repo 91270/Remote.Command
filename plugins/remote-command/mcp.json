@@ -3,7 +3,17 @@
   "mcpServers": {
     "remote_command": {
       "type": "streamable-http",
-      "url": "https://YOUR-GATEWAY-DOMAIN/mcp"
+      "url": "https://YOUR-GATEWAY-DOMAIN/mcp",
+      "extensions": {
+        "com.openai": {
+          "auth": {
+            "type": "oauth",
+            "client": {
+              "mode": "dcr"
+            }
+          }
+        }
+      }
     }
   }
 }
