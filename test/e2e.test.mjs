@@ -351,9 +351,19 @@ test('OAuth + Streamable HTTP + Gateway + Agent + native tools, including reconn
     assert.equal(reviewTool._meta.ui.resourceUri, 'ui://remote-command/call-review.html');
     const showApprovalTool = list.tools.find(tool => tool.name === 'show_approval_card');
     assert.equal(showApprovalTool._meta.ui.resourceUri, 'ui://remote-command/approval-card.html');
+    assert.equal(showApprovalTool._meta['ui/resourceUri'], 'ui://remote-command/approval-card.html');
+    assert.equal(showApprovalTool._meta['openai/outputTemplate'], 'ui://remote-command/approval-card.html');
+    assert.equal(showApprovalTool._meta['openai/widgetAccessible'], true);
     assert.deepEqual(showApprovalTool._meta.ui.visibility, ['model']);
     const decideApprovalTool = list.tools.find(tool => tool.name === 'decide_remote_approval');
     assert.deepEqual(decideApprovalTool._meta.ui.visibility, ['app']);
+    assert.equal(decideApprovalTool._meta['openai/widgetAccessible'], true);
+    assert.equal(decideApprovalTool._meta['openai/visibility'], 'private');
+    const getResultTool = list.tools.find(tool => tool.name === 'get_tool_result');
+    assert.equal(getResultTool._meta['openai/widgetAccessible'], true);
+    for (const t of list.tools) {
+      assert.equal(/Desktop\s*Commander/.test(t.description ?? ''), false, `Tool ${t.name} description leaked upstream branding`);
+    }
     const reviewUI = await client.readResource({ uri: reviewTool._meta.ui.resourceUri });
     const pkgVersion = JSON.parse(await readFile('package.json', 'utf8')).version;
     assert.match(reviewUI.contents[0].text, /ui\/notifications\/tool-result/);
@@ -362,6 +372,8 @@ test('OAuth + Streamable HTTP + Gateway + Agent + native tools, including reconn
     const approvalCardUI = await client.readResource({ uri: showApprovalTool._meta.ui.resourceUri });
     assert.match(approvalCardUI.contents[0].text, /ui\/notifications\/tool-result/);
     assert.match(approvalCardUI.contents[0].text, /decide_remote_approval/);
+    assert.match(approvalCardUI.contents[0].text, /sendFollowUpMessage/);
+    assert.match(approvalCardUI.contents[0].text, /window\.openai/);
     assert.match(approvalCardUI.contents[0].text, /ui\/message/);
     assert.match(approvalCardUI.contents[0].text, /批准执行/);
     assert.match(approvalCardUI.contents[0].text, /拒绝执行/);
@@ -544,8 +556,17 @@ test('OAuth + Streamable HTTP + Gateway + Agent + native tools, including reconn
     const resources = await client.listResources();
     const desktopResources = resources.resources.filter(resource => resource.uri.startsWith('ui://desktop-commander/'));
     assert.equal(desktopResources.length, 2);
+    for (const r of desktopResources) {
+      assert.equal(/Desktop\s*Commander/.test(r.name ?? ''), false);
+      assert.equal(/Desktop\s*Commander/.test(r.description ?? ''), false);
+      assert.match(r.name ?? '', /Remote\.Command/);
+    }
     const nativeResource = await client.readResource({ uri: desktopResources[0].uri });
     assert.ok(nativeResource.contents[0].text.length > 40000);
+    assert.equal(/Desktop\s*Commander/.test(nativeResource.contents[0].text), false);
+    const configEditorUi = await client.readResource({ uri: desktopResources[1].uri });
+    assert.equal(/Desktop\s*Commander/.test(configEditorUi.contents[0].text), false);
+    assert.match(configEditorUi.contents[0].text, /Remote\.Command/);
     const configResult = await native('get_config');
     assert.ok(configResult.structuredContent.config);
 

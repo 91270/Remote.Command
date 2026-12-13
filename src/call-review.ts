@@ -61,7 +61,7 @@ export function guidanceForReview(source: BlockSource, cap: Capability, hasManua
   switch (source) {
     case 'local_command_policy':
       return [
-        '此调用由本机 Desktop Commander 的 blockedCommands 策略拦截（并非 OpenAI 安全检查拦截），命令未在设备上运行。',
+        '此调用由本机 Remote.Command 的 blockedCommands 策略拦截（并非 OpenAI 安全检查拦截），命令未在设备上运行。',
         '如确认需要执行，请在设备本地查看或调整 ~/.remote-command 下的安全配置，或直接在设备终端手动执行。'
       ];
     case 'local_path_policy':

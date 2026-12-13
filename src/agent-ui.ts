@@ -297,11 +297,11 @@ export function createAgentUi(options: AgentUiOptions = {}) {
       emit('INFO', green(`🔄 Reconnected to Gateway (offline for ${formatDuration(offlineMs)}). Device is back online.`));
     },
     coreDisconnected() {
-      emit('WARN', yellow('⚠️ Local Desktop Commander core disconnected; restarting...'));
+      emit('WARN', yellow('⚠️ Remote.Command local core disconnected; restarting...'));
     },
     coreRecovered(toolsCount?: number) {
       const suffix = toolsCount !== undefined ? ` (${toolsCount} tools ready)` : '';
-      emit('INFO', green(`✅ Local Desktop Commander core recovered${suffix}.`));
+      emit('INFO', green(`✅ Remote.Command local core recovered${suffix}.`));
     },
     disconnecting(reason?: string) {
       emit('INFO', `👋 Disconnecting Agent${reason ? ` (${reason})` : ''}...`);

@@ -280,12 +280,51 @@
   const send = data => window.parent.postMessage({ jsonrpc: '2.0', ...data }, hostOrigin);
   const notify = (method, params) => send({ method, params });
 
+  function hasToolBridge() {
+    return Boolean(
+      canCall ||
+      typeof window.openai?.callTool === 'function' ||
+      typeof window.mcp?.callTool === 'function'
+    );
+  }
+
+  function isHelperUnavailableError(error) {
+    if (!error || typeof error !== 'object') return false;
+    const code = typeof error.code === 'string' ? error.code.toLowerCase() : '';
+    if (code === 'not_implemented' || code === 'not_supported' || code === 'unavailable') return true;
+    const msg = String(error.message || error).toLowerCase();
+    return msg.includes('not implemented') || msg.includes('not supported') || msg.includes('unavailable') || msg.includes('not available');
+  }
+
   function requestHost(method, params) {
     const id = nextRpcId++;
     return new Promise((resolve, reject) => {
-      pendingRpc.set(id, { resolve, reject });
+      const timer = setTimeout(() => {
+        pendingRpc.delete(id);
+        reject(new Error('Host request timed out'));
+      }, 15_000);
+      pendingRpc.set(id, {
+        resolve: value => { clearTimeout(timer); resolve(value); },
+        reject: err => { clearTimeout(timer); reject(err); }
+      });
       send({ id, method, params });
     });
+  }
+
+  async function callHostTool(name, args) {
+    const candidates = [window.openai, window.mcp].filter(helper => typeof helper?.callTool === 'function');
+    for (const helper of candidates) {
+      try {
+        return await helper.callTool(name, args);
+      } catch (error) {
+        if (isHelperUnavailableError(error)) continue;
+        throw error;
+      }
+    }
+    if (window.parent !== window) {
+      return requestHost('tools/call', { name, arguments: args });
+    }
+    throw new Error('No tool bridge available in this host.');
   }
 
   function stopTimers() {
@@ -345,14 +384,28 @@
     if (continuationSent) return;
     continuationSent = true;
     try {
-      await requestHost('ui/message', {
-        role: 'user',
-        content: [{ type: 'text', text: decisionText }]
-      });
-      messageEl.textContent = '已通知对话继续处理。';
-    } catch {
-      messageEl.textContent = '已完成操作，如对话未自动继续请回复「继续」。';
+      if (typeof window.openai?.sendFollowUpMessage === 'function') {
+        await window.openai.sendFollowUpMessage({ prompt: decisionText });
+        messageEl.textContent = '已通知对话继续处理。';
+        return;
+      }
+    } catch (error) {
+      if (!isHelperUnavailableError(error) && window.parent === window) {
+        messageEl.textContent = '已完成操作，如对话未自动继续请回复「继续」。';
+        return;
+      }
     }
+    try {
+      if (window.parent !== window) {
+        await requestHost('ui/message', {
+          role: 'user',
+          content: [{ type: 'text', text: decisionText }]
+        });
+        messageEl.textContent = '已通知对话继续处理。';
+        return;
+      }
+    } catch { /* fallback below */ }
+    messageEl.textContent = '已完成操作，如对话未自动继续请回复「继续」。';
   }
 
   function continuationPromptForStatus(status, callId) {
@@ -363,12 +416,19 @@
   }
 
   function extractToolPayload(params) {
-    if (params?.structuredContent && typeof params.structuredContent === 'object') {
+    if (!params || typeof params !== 'object') return null;
+    if (params.structuredContent && typeof params.structuredContent === 'object') {
       return params.structuredContent;
     }
-    const text = params?.content?.[0]?.text;
+    const text = params.content?.[0]?.text;
     if (typeof text === 'string') {
       try { return JSON.parse(text); } catch { /* ignore non-JSON text */ }
+    }
+    if (typeof params.result === 'string') {
+      try { return JSON.parse(params.result); } catch { /* ignore non-JSON result */ }
+    }
+    if (typeof params.call_id === 'string') {
+      return params;
     }
     return null;
   }
@@ -432,7 +492,8 @@
       openLinkBtn.hidden = true;
     }
 
-    const canAct = !decided && value.status === 'awaiting_approval' && value.approval_source === 'remote' && canCall;
+    const bridgeReady = hasToolBridge();
+    const canAct = !decided && value.status === 'awaiting_approval' && value.approval_source === 'remote' && bridgeReady;
     denyBtn.hidden = !canAct && value.status !== 'awaiting_approval';
     approveBtn.hidden = !canAct && value.status !== 'awaiting_approval';
     setButtonsDisabled(!canAct);
@@ -459,14 +520,14 @@
       feedbackEl.hidden = false;
     } else {
       feedbackEl.hidden = true;
-      if (!canCall && value.approval_url) {
+      if (!bridgeReady && value.approval_url) {
         messageEl.textContent = '当前环境不支持卡片内直接操作，请点击「浏览器打开」完成审批。';
       } else {
         messageEl.textContent = '';
       }
       updateCountdown();
       if (!countdownTimer) countdownTimer = setInterval(updateCountdown, 1000);
-      if (canCall && !pollTimer) startExternalPoll(value.call_id);
+      if (bridgeReady && !pollTimer) startExternalPoll(value.call_id);
     }
   }
 
@@ -482,7 +543,7 @@
         return;
       }
       try {
-        const res = await requestHost('tools/call', { name: 'get_tool_result', arguments: { call_id: callId } });
+        const res = await callHostTool('get_tool_result', { call_id: callId });
         if (decided || res?.isError) return;
         const payload = extractToolPayload(res);
         const nextStatus = payload && typeof payload.status === 'string' ? payload.status : 'succeeded';
@@ -508,20 +569,17 @@
   }
 
   async function submitDecision(decision) {
-    if (decided || !canCall || !current?.call_id || !current?.args_digest) return;
+    if (decided || !hasToolBridge() || !current?.call_id || !current?.args_digest) return;
     setButtonsDisabled(true);
     messageEl.textContent = decision === 'approve' ? '正在提交批准并唤醒设备执行…' : '正在提交拒绝决定…';
 
     const remember = decision === 'approve' && Boolean(rememberCheck.checked);
     try {
-      const res = await requestHost('tools/call', {
-        name: 'decide_remote_approval',
-        arguments: {
-          call_id: current.call_id,
-          decision,
-          digest: current.args_digest,
-          ...(decision === 'approve' ? { remember } : {})
-        }
+      const res = await callHostTool('decide_remote_approval', {
+        call_id: current.call_id,
+        decision,
+        digest: current.args_digest,
+        ...(decision === 'approve' ? { remember } : {})
       });
       if (res?.isError) {
         const errObj = extractToolPayload(res);
@@ -550,9 +608,24 @@
     }
   }
 
+  function syncOpenAiGlobals() {
+    const payload = extractToolPayload(window.openai?.toolOutput);
+    if (payload && (!current || current.call_id !== payload.call_id)) {
+      showCard(payload);
+    } else if (current && !decided) {
+      showCard(current);
+    }
+  }
+
   openLinkBtn.addEventListener('click', async () => {
     const url = current?.approval_url;
     if (!url) return;
+    if (typeof window.openai?.openExternal === 'function') {
+      try {
+        await window.openai.openExternal({ href: url });
+        return;
+      } catch { /* try next method */ }
+    }
     if (initialized) {
       try {
         await requestHost('ui/open-link', { url });
@@ -564,6 +637,7 @@
 
   denyBtn.addEventListener('click', () => void submitDecision('deny'));
   approveBtn.addEventListener('click', () => void submitDecision('approve'));
+  window.addEventListener('openai:set_globals', syncOpenAiGlobals);
 
   window.addEventListener('message', event => {
     if (event.source !== window.parent || event.data?.jsonrpc !== '2.0') return;
@@ -576,6 +650,7 @@
       canCall = !!data.result.hostCapabilities?.serverTools;
       initialized = true;
       notify('ui/notifications/initialized');
+      if (current && !decided) showCard(current);
       return;
     }
 
@@ -594,6 +669,8 @@
       send({ id: data.id, result: {} });
     }
   });
+
+  syncOpenAiGlobals();
 
   if (window.parent !== window) {
     send({

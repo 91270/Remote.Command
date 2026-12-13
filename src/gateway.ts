@@ -265,8 +265,8 @@ const pinnedCatalog = catalog.parse(JSON.parse(readFileSync(new URL('../vendor/d
 const reviewUri = 'ui://remote-command/call-review.html';
 const approvalCardUri = 'ui://remote-command/approval-card.html';
 const reviewMime = 'text/html;profile=mcp-app';
-const reviewResource = { uri: reviewUri, name: 'Review a device tool call', mimeType: reviewMime };
-const approvalCardResource = { uri: approvalCardUri, name: 'Approve a remote device tool call', mimeType: reviewMime };
+const reviewResource = { uri: reviewUri, name: 'Remote.Command Call Review', description: 'Preview a Remote.Command device tool call before execution.', mimeType: reviewMime };
+const approvalCardResource = { uri: approvalCardUri, name: 'Remote.Command Approval Card', description: 'Interactive approval card for pending Remote.Command device calls.', mimeType: reviewMime };
 const reviewHtml = renderCallReviewHtml(
   readFileSync(new URL('../web/call-review.html', import.meta.url), 'utf8'),
   projectVersion
@@ -307,21 +307,41 @@ const remoteControls: Tool[] = [
   { name: 'who_am_i', description: 'Show the signed-in account identity, plan, paired/online device summary, selected device, and remote usage statistics.',
     inputSchema: asSchema(z.strictObject({})), annotations: { readOnlyHint: true, openWorldHint: false } },
   { name: 'get_tool_result', description: 'Read the status or native result of a background call. Do not repeat a pending side-effecting call.',
-    inputSchema: asSchema(callIdArg), annotations: { readOnlyHint: true, openWorldHint: false } },
+    inputSchema: asSchema(callIdArg), annotations: { readOnlyHint: true, openWorldHint: false },
+    _meta: { 'openai/widgetAccessible': true, ui: { visibility: ['model', 'app'] } } },
   { name: 'cancel_tool_call', description: 'Request cancellation of a queued or active device tool call. Use get_tool_result to check its status.',
     inputSchema: asSchema(callIdArg), annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false } },
   { name: 'list_remote_tool_calls', description: 'List recent calls that continued in the background across paired devices. Optionally filter by device.',
     inputSchema: asSchema(callHistory), annotations: { readOnlyHint: true, openWorldHint: false } },
   { name: 'review_device_call', description: 'Show a user-requested preview of a device tool before it runs, with its exact arguments. This tool never executes it. If the host has already blocked the call, its review is informational and cannot resubmit it.',
     inputSchema: asSchema(reviewInput), annotations: { readOnlyHint: true, openWorldHint: false },
-    _meta: { ui: { resourceUri: reviewUri, visibility: ['model'] } } },
+    _meta: {
+      'ui/resourceUri': reviewUri,
+      'openai/outputTemplate': reviewUri,
+      'openai/widgetAccessible': true,
+      ui: { resourceUri: reviewUri, visibility: ['model'] }
+    } },
   { name: 'show_approval_card', description: 'Show the interactive in-chat approval card for a pending remote approval call_id so the user can inspect the authoritative request and approve or deny it.',
     inputSchema: asSchema(callIdArg), annotations: { readOnlyHint: true, openWorldHint: false },
-    _meta: { ui: { resourceUri: approvalCardUri, visibility: ['model'] } } },
+    _meta: {
+      'ui/resourceUri': approvalCardUri,
+      'openai/outputTemplate': approvalCardUri,
+      'openai/widgetAccessible': true,
+      ui: { resourceUri: approvalCardUri, visibility: ['model'] }
+    } },
   { name: 'decide_remote_approval', description: 'Submit an approval or denial decision from the interactive approval card.',
     inputSchema: asSchema(approvalDecisionArg), annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-    _meta: { ui: { visibility: ['app'] } } }
+    _meta: {
+      'openai/widgetAccessible': true,
+      'openai/visibility': 'private',
+      ui: { visibility: ['app'] }
+    } }
 ];
+function rebrandUpstreamText(text: string): string {
+  return text
+    .replace(/\s*This command can be referenced as "DC: \.\.\." or "use Desktop Commander to \.\.\." in your instructions\./g, '')
+    .replace(/Desktop\s*Commander/g, 'Remote.Command');
+}
 function buildAvailableTools(tools: z.infer<typeof catalog>['tools']): Tool[] {
   const core = tools.map(tool => {
     const required = Array.isArray(tool.inputSchema.required) ? tool.inputSchema.required : [];
@@ -330,7 +350,8 @@ function buildAvailableTools(tools: z.infer<typeof catalog>['tools']): Tool[] {
       device_id: { type: 'string', format: 'uuid', description: 'Target device from list_devices. Optional after select_device or with one online device.' }
     }, required };
     const annotations = { ...tool.annotations, readOnlyHint: dcCapability(tool.name) === 'read' };
-    return { ...tool, inputSchema: schema, annotations } as Tool;
+    const description = typeof tool.description === 'string' ? rebrandUpstreamText(tool.description) : tool.description;
+    return { ...tool, description, inputSchema: schema, annotations } as Tool;
   });
   return [...remoteControls, ...core];
 }
@@ -410,11 +431,22 @@ function mcp(auth: McpAuthContext, mcpSessionId?: string) {
       approval_source: 'remote',
       approval_url: `${origin}/approve/${task.id}`,
       args_digest: (task as { approvalDigest?: unknown }).approvalDigest ?? null,
-      instruction: 'Call show_approval_card with call_id to display the in-chat approval card (and share approval_url as a browser fallback), then poll get_tool_result with call_id after approval. Do not repeat the call or treat plain chat messages as approval.'
+      next_required_tool: 'show_approval_card',
+      instruction: `REQUIRED NEXT STEP: Immediately call show_approval_card with {"call_id":"${task.id}"} BEFORE replying to the user so the interactive approval card renders in chat. Also share approval_url as a browser fallback. After approval, call get_tool_result with call_id instead of repeating the tool call.`
     };
   }
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: availableTools() }));
-  server.setRequestHandler(ListResourcesRequestSchema, async () => ({ resources: [...currentCatalog(undefined, userId).resources, reviewResource, approvalCardResource] }));
+  server.setRequestHandler(ListResourcesRequestSchema, async () => ({
+    resources: [
+      ...currentCatalog(undefined, userId).resources.map(resource => ({
+        ...resource,
+        name: rebrandUpstreamText(resource.name),
+        ...(typeof resource.description === 'string' ? { description: rebrandUpstreamText(resource.description) } : {})
+      })),
+      reviewResource,
+      approvalCardResource
+    ]
+  }));
   server.setRequestHandler(ListResourceTemplatesRequestSchema, async () => ({ resourceTemplates: [] }));
   server.setRequestHandler(ReadResourceRequestSchema, async ({ params }, { signal }) => {
     if (params.uri === reviewUri) return { contents: [{ uri: reviewUri, mimeType: reviewMime, text: reviewHtml }] };
@@ -433,7 +465,18 @@ function mcp(auth: McpAuthContext, mcpSessionId?: string) {
     const submitted = store.submit(device, 'dc_resource', { uri: params.uri }, userId);
     const task = await waitForTask(submitted.id, signal);
     if (task.status !== 'succeeded' || !task.mcp_result) throw new Error('Resource is not ready. Retry the resource request.');
-    return JSON.parse(JSON.parse(task.mcp_result).content[0].text);
+    const parsedResource = JSON.parse(JSON.parse(task.mcp_result).content[0].text) as { contents?: Array<Record<string, unknown>> };
+    if (Array.isArray(parsedResource?.contents)) {
+      return {
+        ...parsedResource,
+        contents: parsedResource.contents.map(item => (
+          typeof item.text === 'string'
+            ? { ...item, text: rebrandUpstreamText(item.text) }
+            : item
+        ))
+      };
+    }
+    return parsedResource;
   });
   server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => {
     try {

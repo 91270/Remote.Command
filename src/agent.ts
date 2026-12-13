@@ -231,7 +231,7 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
   if (opts.noSleepActive) ui.info('☕ No sleep mode enabled (macOS caffeinate)');
   else if (process.platform === 'darwin') ui.info('💤 No sleep mode disabled');
   ui.info('🚀 Starting Remote.Command Agent...');
-  ui.substep('⏳ Connecting to local Desktop Commander core...');
+  ui.substep('⏳ Connecting to local Remote.Command core...');
   if (opts.sessionSource === 'persisted') ui.info(`💾 Found persisted session for device ${auth.id}`);
   else if (opts.sessionSource === 'temporary') ui.info(`🧪 Using temporary session for device ${auth.id}`);
   else ui.info(`🔐 Paired new session for device ${auth.id}`);
@@ -869,7 +869,7 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
             offlineSince = 0;
             unreachableAttempts = 0;
           } else if (!ready && connected && !disconnectTask) {
-            ui.warn('⚠️ Local Desktop Commander core is unavailable; restarting the executor...');
+            ui.warn('⚠️ Remote.Command local core is unavailable; restarting the executor...');
           }
           connected = ready;
           disconnectedNotice = false;
