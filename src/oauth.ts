@@ -134,7 +134,7 @@ export class OAuth {
     });
   }
 
-  authenticateAccess(req: IncomingMessage): { token: string; userId?: string } | null {
+  authenticateAccess(req: IncomingMessage): { token: string; userId?: string; oauthSessionId?: string; tokenDigest: string } | null {
     const token = bearer(req);
     if (!token) return null;
     const record = this.store.getAuth(token, 'access');
@@ -148,7 +148,8 @@ export class OAuth {
     if (clientId) {
       this.store.recordOAuthActivity(userId, clientId, record.digest);
     }
-    return { token, userId };
+    const oauthSessionId = typeof record.data.sessionId === 'string' && record.data.sessionId ? record.data.sessionId : undefined;
+    return { token, userId, oauthSessionId, tokenDigest: record.digest };
   }
 
   authenticated(req: IncomingMessage) {

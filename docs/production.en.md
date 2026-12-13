@@ -386,7 +386,7 @@ docker compose up -d --wait gateway
 
 ### Retention & Rate-Limit Defaults
 
-- **Data retention**: Completed call arguments and outputs purge after **30 minutes** (`RCM_RESULT_TTL_MINUTES`, `0` disables); task metadata remains **7 days** (`RCM_TASK_RETENTION_DAYS`); usage trend records stay **210 days**; security logs stay **90 days** (`RCM_AUDIT_RETENTION_DAYS`); DCR clients stay **30 days** (`RCM_DCR_CLIENT_TTL_DAYS`).
+- **Data retention**: Completed call arguments and outputs purge after **30 minutes** (`RCM_RESULT_TTL_MINUTES`, `0` disables); task metadata remains **7 days** (`RCM_TASK_RETENTION_DAYS`); usage trend records stay **210 days**; security logs stay **90 days** (`RCM_AUDIT_RETENTION_DAYS`); DCR clients stay **30 days** (`RCM_DCR_CLIENT_TTL_DAYS`); MCP session device selections stay **24 hours** (`RCM_MCP_SESSION_TTL_MINUTES`).
 - **Long polling & concurrency**: `/device/sync` uses 25-second long polling (`RCM_LONG_POLL_MS=25000`) with a 15-second sync wait window (`RCM_SYNC_WAIT_MS=15000`) and 6-minute renewable task leases (`RCM_TASK_LEASE_MS=360000`). Default per-user limits: 8 concurrent active calls and 128 queued calls.
 - **Rate limits & offload**: Per-user rate limits protect `/mcp` (`RCM_MCP_RATE_LIMIT_PER_MIN=600`) and `/manage/api/*` (`RCM_DASHBOARD_RATE_LIMIT_PER_MIN=180`). Set `INSTALL_TGZ_URL` to offload `/install/agent.tgz` via `302` redirect.
 

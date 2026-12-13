@@ -388,7 +388,7 @@ docker compose up -d --wait gateway
 
 ### 数据保留与限流默认值
 
-- **数据保留周期**：调用参数与结果正文默认保留 30 分钟（`RCM_RESULT_TTL_MINUTES`，设为 `0` 关闭清理）；调用记录摘要保留 7 天（`RCM_TASK_RETENTION_DAYS`）；用量趋势记录保留 210 天；安全日志保留 90 天（`RCM_AUDIT_RETENTION_DAYS`）；OAuth 注册客户端保留 30 天（`RCM_DCR_CLIENT_TTL_DAYS`）。
+- **数据保留周期**：调用参数与结果正文默认保留 30 分钟（`RCM_RESULT_TTL_MINUTES`，设为 `0` 关闭清理）；调用记录摘要保留 7 天（`RCM_TASK_RETENTION_DAYS`）；用量趋势记录保留 210 天；安全日志保留 90 天（`RCM_AUDIT_RETENTION_DAYS`）；OAuth 注册客户端保留 30 天（`RCM_DCR_CLIENT_TTL_DAYS`）；MCP 会话设备选择默认保留 24 小时（`RCM_MCP_SESSION_TTL_MINUTES`）。
 - **长轮询与并发上限**：`/device/sync` 长轮询 25 秒（`RCM_LONG_POLL_MS=25000`），同步等待 15 秒（`RCM_SYNC_WAIT_MS=15000`），任务租约 6 分钟并自动续期（`RCM_TASK_LEASE_MS=360000`）；单账号默认上限 8 并发、128 排队任务。
 - **频率限制与分流**：`/mcp` 默认限流 600 次/分钟（`RCM_MCP_RATE_LIMIT_PER_MIN`），`/manage/api/*` 默认限流 180 次/分钟（`RCM_DASHBOARD_RATE_LIMIT_PER_MIN`）。设置 `INSTALL_TGZ_URL` 可将 `/install/agent.tgz` 302 重定向至外部存储节省带宽。
 

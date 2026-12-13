@@ -2084,4 +2084,214 @@ test('Unified workspace, symlink escalation, internal stateDir/configFile hard b
     await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
+
+test('MCP session isolation keeps concurrent select_device targets separate across one OAuth grant', { timeout: 45000 }, async () => {
+  const temp = await realpath(await mkdtemp(join(tmpdir(), 'rcm-e2e-mcp-session-')));
+  const wsA = join(temp, 'ws-a'), wsB = join(temp, 'ws-b');
+  const stateA = join(temp, 'state-a'), stateB = join(temp, 'state-b');
+  const cfgA = join(temp, 'agent-a.local.json'), cfgB = join(temp, 'agent-b.local.json');
+  const db = join(temp, 'gateway.sqlite');
+  const p = await port();
+  const origin = `http://127.0.0.1:${p}`;
+
+  let gateway, agentA, agentB, clientA, clientB, transportA, transportB;
+  try {
+    await Promise.all([
+      mkdir(wsA, { recursive: true }),
+      mkdir(wsB, { recursive: true }),
+      mkdir(stateA, { mode: 0o700, recursive: true }),
+      mkdir(stateB, { mode: 0o700, recursive: true })
+    ]);
+    await writeFile(join(wsA, 'device-marker.txt'), 'marker-from-device-a');
+    await writeFile(join(wsB, 'device-marker.txt'), 'marker-from-device-b');
+    await writeFile(cfgA, JSON.stringify({ gateway: origin, workspace: wsA, stateDir: stateA, allowInsecureLoopback: true }));
+    await writeFile(cfgB, JSON.stringify({ gateway: origin, workspace: wsB, stateDir: stateB, allowInsecureLoopback: true }));
+
+    const oauthClientSecret = secret();
+    const oauthSessionId = randomUUID();
+    const accessTok = secret(), refreshTok = secret(), dashTok = secret(), dashCsrf = secret();
+
+    const seed = new Store(db);
+    const adminRes = seed.createGoogleUser({ sub: 'e2e-mcp-session-sub', email: 'session-e2e@example.com', displayName: 'Session E2E', avatarUrl: null, adminEmails: new Set() });
+    assert.equal(adminRes.status, 'ok');
+    const user = adminRes.user;
+    seed.putAuth(accessTok, 'access', 3600_000, { userId: user.id, clientId: 'fixture_client', sessionId: oauthSessionId, scope: 'remote:use' });
+    seed.putAuth(refreshTok, 'refresh', 3600_000, { userId: user.id, clientId: 'fixture_client', sessionId: oauthSessionId, scope: 'remote:use' });
+    seed.putAuth(dashTok, 'dashboard', 3600_000, { userId: user.id, username: user.email, role: user.role, csrf: dashCsrf });
+    seed.db.close();
+
+    const env = {
+      ...process.env,
+      STATE_DB: db,
+      PUBLIC_ORIGIN: origin,
+      ALLOW_INSECURE_LOOPBACK: '1',
+      PORT: String(p),
+      BIND_HOST: '127.0.0.1',
+      OWNER_KEY: secret(),
+      OAUTH_CLIENT_ID: 'fixture_client',
+      OAUTH_CLIENT_SECRET: oauthClientSecret,
+      OAUTH_REDIRECT_URIS: 'http://127.0.0.1:9990/callback',
+      GOOGLE_CLIENT_ID: 'fixture-google-client',
+      GOOGLE_CLIENT_SECRET: 'fixture-google-secret',
+      RCM_LONG_POLL_MS: '5000',
+      RCM_SYNC_WAIT_MS: '5000',
+      RCM_AGENT_LONG_POLL_MS: '5000'
+    };
+
+    gateway = start(['dist/gateway.js'], { env });
+    await until(async () => (await fetch(origin + '/healthz')).ok);
+
+    const dashHeaders = { Cookie: `rcm_dashboard=${dashTok}`, 'X-CSRF-Token': dashCsrf, 'Content-Type': 'application/json', Origin: origin };
+    const pairDevice = async (name, stateDir) => {
+      const invRes = await fetch(`${origin}/manage/api/invites`, {
+        method: 'POST',
+        headers: dashHeaders,
+        body: JSON.stringify({ name, remoteApprovalMode: 'smart' })
+      });
+      assert.equal(invRes.status, 201);
+      const { token: invite } = await invRes.json();
+      const credential = secret();
+      const pairRes = await fetch(`${origin}/device/pair`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ invite, credential })
+      });
+      assert.equal(pairRes.status, 201);
+      const { id } = await pairRes.json();
+      await writeFile(join(stateDir, 'identity.json'), JSON.stringify({ origin, id, credential }), { mode: 0o600 });
+      return id;
+    };
+
+    const devA = await pairDevice('box-alpha', stateA);
+    const devB = await pairDevice('box-beta', stateB);
+
+    agentA = start(['dist/agent.js', 'run', cfgA], { env });
+    agentB = start(['dist/agent.js', 'run', cfgB], { env });
+    await until(async () => {
+      const ov = await (await fetch(origin + '/manage/api/overview', { headers: { Cookie: `rcm_dashboard=${dashTok}` } })).json();
+      const a = ov.devices?.find(d => d.id === devA);
+      const b = ov.devices?.find(d => d.id === devB);
+      return a?.online && a?.policySyncStatus === 'synced' && b?.online && b?.policySyncStatus === 'synced';
+    });
+
+    clientA = new Client({ name: 'session-client-a', version: '1.0.0' });
+    clientB = new Client({ name: 'session-client-b', version: '1.0.0' });
+    transportA = new StreamableHTTPClientTransport(new URL(origin + '/mcp'), { requestInit: { headers: jwt(accessTok) } });
+    transportB = new StreamableHTTPClientTransport(new URL(origin + '/mcp'), { requestInit: { headers: jwt(accessTok) } });
+    await Promise.all([clientA.connect(transportA), clientB.connect(transportB)]);
+
+    assert.ok(transportA.sessionId && transportB.sessionId);
+    assert.notEqual(transportA.sessionId, transportB.sessionId);
+
+    const selA = JSON.parse((await clientA.callTool({ name: 'select_device', arguments: { device_id: devA } })).content[0].text);
+    const selB = JSON.parse((await clientB.callTool({ name: 'select_device', arguments: { device_id: devB } })).content[0].text);
+    assert.equal(selA.selectedDevice, devA);
+    assert.equal(selA.scope, 'session');
+    assert.equal(selB.selectedDevice, devB);
+    assert.equal(selB.scope, 'session');
+
+    // Concurrent tool calls & who_am_i without device_id hit each session's target without overwriting
+    const [whoA, whoB, readA, readB] = await Promise.all([
+      clientA.callTool({ name: 'who_am_i', arguments: {} }).then(r => JSON.parse(r.content[0].text)),
+      clientB.callTool({ name: 'who_am_i', arguments: {} }).then(r => JSON.parse(r.content[0].text)),
+      clientA.callTool({ name: 'read_file', arguments: { path: join(wsA, 'device-marker.txt') } }),
+      clientB.callTool({ name: 'read_file', arguments: { path: join(wsB, 'device-marker.txt') } })
+    ]);
+    assert.equal(whoA.devices.selectedDevice?.id, devA);
+    assert.equal(whoB.devices.selectedDevice?.id, devB);
+    assert.equal(readA.isError, undefined, JSON.stringify(readA));
+    assert.equal(readB.isError, undefined, JSON.stringify(readB));
+    assert.match(readA.content[0].text, /marker-from-device-a/);
+    assert.match(readB.content[0].text, /marker-from-device-b/);
+
+    // Resources without explicit device_id also route per session
+    const resources = await clientA.listResources();
+    const dcRes = resources.resources.find(r => r.uri.startsWith('ui://desktop-commander/'));
+    assert.ok(dcRes);
+    await Promise.all([
+      clientA.readResource({ uri: dcRes.uri }),
+      clientB.readResource({ uri: dcRes.uri })
+    ]);
+    const checkStore = new Store(db);
+    try {
+      const aResTasks = checkStore.recentTaskSummaries(10, devA, user.id).filter(t => t.operation === 'dc_resource');
+      const bResTasks = checkStore.recentTaskSummaries(10, devB, user.id).filter(t => t.operation === 'dc_resource');
+      assert.ok(aResTasks.length >= 1);
+      assert.ok(bResTasks.length >= 1);
+    } finally {
+      checkStore.db.close();
+    }
+
+    // Legacy client omitting Mcp-Session-Id falls back to token-level selectedDevice without disturbing active sessions
+    const rawMcp = async (token, method, params, sessionId) => {
+      const headers = {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        Authorization: 'Bearer ' + token,
+        ...(sessionId ? { 'Mcp-Session-Id': sessionId } : {})
+      };
+      const res = await fetch(origin + '/mcp', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })
+      });
+      assert.equal(res.status, 200);
+      const rpc = await res.json();
+      assert.equal(rpc.error, undefined, JSON.stringify(rpc));
+      return JSON.parse(rpc.result.content[0].text);
+    };
+
+    const legacySel = await rawMcp(accessTok, 'tools/call', { name: 'select_device', arguments: { device_id: devA } });
+    assert.equal(legacySel.selectedDevice, devA);
+    assert.equal(legacySel.scope, 'token');
+    const legacyWho = await rawMcp(accessTok, 'tools/call', { name: 'who_am_i', arguments: {} });
+    assert.equal(legacyWho.devices.selectedDevice?.id, devA);
+    // Session B still retains devB despite token-level update
+    const whoBStill = JSON.parse((await clientB.callTool({ name: 'who_am_i', arguments: {} })).content[0].text);
+    assert.equal(whoBStill.devices.selectedDevice?.id, devB);
+
+    // OAuth refresh_token rotation preserves session B's device binding via oauthSessionId
+    const refreshed = await (await fetch(origin + '/oauth/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'refresh_token',
+        refresh_token: refreshTok,
+        client_id: 'fixture_client',
+        client_secret: oauthClientSecret,
+        resource: origin + '/mcp'
+      })
+    })).json();
+    assert.ok(refreshed.access_token);
+    const whoBAfterRefresh = await rawMcp(refreshed.access_token, 'tools/call', { name: 'who_am_i', arguments: {} }, transportB.sessionId);
+    assert.equal(whoBAfterRefresh.devices.selectedDevice?.id, devB);
+
+    // DELETE /mcp terminates session B binding and falls back to token default (devA)
+    const delRes = await fetch(origin + '/mcp', {
+      method: 'DELETE',
+      headers: {
+        Authorization: 'Bearer ' + refreshed.access_token,
+        'Mcp-Session-Id': transportB.sessionId
+      }
+    });
+    assert.equal(delRes.status, 200);
+    const whoBAfterDelete = await rawMcp(refreshed.access_token, 'tools/call', { name: 'who_am_i', arguments: {} }, transportB.sessionId);
+    assert.equal(whoBAfterDelete.devices.selectedDevice?.id, devA);
+
+    // Revoking devA invalidates clientA's session binding immediately
+    const revokeRes = await fetch(`${origin}/manage/api/devices/${devA}/revoke`, {
+      method: 'POST',
+      headers: dashHeaders,
+      body: '{}'
+    });
+    assert.equal(revokeRes.status, 200);
+    const whoAAfterRevoke = await rawMcp(refreshed.access_token, 'tools/call', { name: 'who_am_i', arguments: {} }, transportA.sessionId);
+    assert.equal(whoAAfterRevoke.devices.selectedDevice, null);
+  } finally {
+    await clientA?.close().catch(() => {});
+    await clientB?.close().catch(() => {});
+    await Promise.all([stop(agentA), stop(agentB), stop(gateway)]);
+    await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
 });
