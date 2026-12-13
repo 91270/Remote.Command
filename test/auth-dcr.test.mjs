@@ -294,6 +294,15 @@ test('Installer serves /install.sh, /install.ps1, /install/remote-windows.cmd an
     assert.equal(pluginZipBytes.readUInt32LE(0), 0x04034b50);
     assert.equal(pluginZipBytes.includes(Buffer.from('https://mcp.example.com/mcp', 'utf8')), true);
 
+    const standaloneZipRes = await fetch(localBase + '/install/plugin-package.zip');
+    assert.equal(standaloneZipRes.status, 200);
+    assert.equal(standaloneZipRes.headers.get('content-type'), 'application/zip');
+    assert.equal(standaloneZipRes.headers.get('content-disposition'), `attachment; filename="remote-command-package-${versionJson.version}.zip"`);
+    assert.equal(standaloneZipRes.headers.get('x-remote-command-version'), versionJson.version);
+    const standaloneZipBytes = Buffer.from(await standaloneZipRes.arrayBuffer());
+    assert.equal(standaloneZipBytes.readUInt32LE(0), 0x04034b50);
+    assert.equal(standaloneZipBytes.includes(Buffer.from('https://mcp.example.com/mcp', 'utf8')), true);
+
     const limitedInstaller = new Installer(origin, {
       rateLimiter: new RateLimiter({ rules: { install_tgz: { max: 1, windowMs: 60_000 } } })
     });

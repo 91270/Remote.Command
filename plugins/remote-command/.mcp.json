@@ -1,7 +1,6 @@
 {
   "mcpServers": {
     "remote_command": {
-      "type": "http",
       "url": "https://YOUR-GATEWAY-DOMAIN/mcp"
     }
   }

@@ -6,6 +6,7 @@ import {
   buildInfoRefsSmartResponse,
   buildPluginBundleZip,
   buildPluginGitRepo,
+  buildStandalonePluginZip,
   buildUploadPackResponse,
   type PluginGitRepo
 } from './plugin-bundle.js';
@@ -403,6 +404,7 @@ export class Installer {
   private readonly rateLimiter?: RateLimiter;
   private readonly bundledPath?: string;
   private pluginZipCache?: Buffer;
+  private standalonePluginZipCache?: Buffer;
   private pluginGitCache?: PluginGitRepo;
 
   constructor(origin: string, options: { tgzUrl?: string; rateLimiter?: RateLimiter; bundledPath?: string } = {}) {
@@ -536,6 +538,19 @@ export class Installer {
         'Content-Type': 'application/zip',
         'Content-Length': String(zip.length),
         'Content-Disposition': `attachment; filename="remote-command-plugin-${projectVersion}.zip"`,
+        'X-Remote-Command-Version': projectVersion,
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff'
+      }).end(zip);
+      return true;
+    }
+    if (url.pathname === '/install/plugin-package.zip') {
+      if (!this.consumeDownloadRateLimit(req, res)) return true;
+      const zip = this.standalonePluginZipCache ?? (this.standalonePluginZipCache = buildStandalonePluginZip(this.safeOrigin, projectVersion));
+      res.writeHead(200, {
+        'Content-Type': 'application/zip',
+        'Content-Length': String(zip.length),
+        'Content-Disposition': `attachment; filename="remote-command-package-${projectVersion}.zip"`,
         'X-Remote-Command-Version': projectVersion,
         'Cache-Control': 'no-store',
         'X-Content-Type-Options': 'nosniff'

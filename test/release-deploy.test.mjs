@@ -628,6 +628,8 @@ test('bump-version helper updates all tracked version files while keeping depend
 
     const pluginManifest = JSON.parse(await readFile(join(temp, 'plugins/remote-command/.codex-plugin/plugin.json'), 'utf8'));
     assert.equal(pluginManifest.version, nextVersion);
+    const rootPluginManifest = JSON.parse(await readFile(join(temp, 'plugins/remote-command/plugin.json'), 'utf8'));
+    assert.equal(rootPluginManifest.version, nextVersion);
 
     const rootLock = JSON.parse(await readFile(join(temp, 'package-lock.json'), 'utf8'));
     assert.equal(rootLock.version, nextVersion);

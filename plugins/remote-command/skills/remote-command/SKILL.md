@@ -7,7 +7,8 @@ description: Safely inspect and operate paired local devices through the Remote.
 
 Follow this workflow whenever operating a paired device via Remote.Command:
 
-1. **Check device availability first**
+1. **Use bundled `remote_command` MCP tools directly and check device availability first**
+   - Tools such as `who_am_i`, `list_devices`, `select_device`, `get_config`, `start_process`, `show_approval_card`, `get_tool_result`, and device filesystem/process tools are provided directly by this plugin's bundled `remote_command` MCP server. Do NOT call cloud `plugin-management` or `search_plugins` to verify installation status, and never substitute another remote desktop integration.
    - Call `list_devices` or `who_am_i` first to confirm online paired devices.
    - If multiple devices are online, call `select_device` for the current session or pass `device_id` explicitly.
 2. **Read first, plan before changing**

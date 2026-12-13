@@ -122,21 +122,61 @@ function readBundledAsset(relPath: string): Buffer {
 /** Collect canonical plugin marketplace files configured with the target Gateway origin and version. */
 export function collectPluginFiles(origin: string, version = projectVersion): PluginFile[] {
   const safeOrigin = assertSafeOrigin(origin);
+  const websiteUrl = safeOrigin.startsWith('https://') ? safeOrigin : 'https://github.com/91270/Remote.Command';
   const marketplaceRaw = readBundledAsset('.agents/plugins/marketplace.json');
-  const pluginManifest = JSON.parse(readBundledAsset('plugins/remote-command/.codex-plugin/plugin.json').toString('utf8')) as {
+
+  const rootManifest = JSON.parse(readBundledAsset('plugins/remote-command/plugin.json').toString('utf8')) as {
+    version?: string;
+    extensions?: Record<string, unknown>;
+    [key: string]: unknown;
+  };
+  rootManifest.version = version;
+  const openAiExt = (rootManifest.extensions?.['com.openai'] ?? {}) as Record<string, unknown>;
+  const rootInterface = (openAiExt.interface ?? {}) as Record<string, unknown>;
+  rootManifest.extensions = {
+    ...(rootManifest.extensions ?? {}),
+    'com.openai': {
+      ...openAiExt,
+      interface: {
+        ...rootInterface,
+        websiteURL: websiteUrl
+      }
+    }
+  };
+
+  const rootMcpConfig = {
+    $schema: 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json',
+    mcpServers: {
+      remote_command: {
+        type: 'streamable-http',
+        url: `${safeOrigin}/mcp`,
+        extensions: {
+          'com.openai': {
+            auth: {
+              type: 'oauth',
+              client: {
+                mode: 'dcr'
+              }
+            }
+          }
+        }
+      }
+    }
+  };
+
+  const compatManifest = JSON.parse(readBundledAsset('plugins/remote-command/.codex-plugin/plugin.json').toString('utf8')) as {
     version?: string;
     interface?: Record<string, unknown>;
     [key: string]: unknown;
   };
-  pluginManifest.version = version;
-  pluginManifest.interface = {
-    ...(pluginManifest.interface ?? {}),
-    websiteURL: safeOrigin
+  compatManifest.version = version;
+  compatManifest.interface = {
+    ...(compatManifest.interface ?? {}),
+    websiteURL: websiteUrl
   };
-  const mcpConfig = {
+  const compatMcpConfig = {
     mcpServers: {
       remote_command: {
-        type: 'http',
         url: `${safeOrigin}/mcp`
       }
     }
@@ -144,8 +184,10 @@ export function collectPluginFiles(origin: string, version = projectVersion): Pl
 
   return [
     { path: '.agents/plugins/marketplace.json', data: marketplaceRaw },
-    { path: 'plugins/remote-command/.codex-plugin/plugin.json', data: Buffer.from(JSON.stringify(pluginManifest, null, 2) + '\n', 'utf8') },
-    { path: 'plugins/remote-command/.mcp.json', data: Buffer.from(JSON.stringify(mcpConfig, null, 2) + '\n', 'utf8') },
+    { path: 'plugins/remote-command/plugin.json', data: Buffer.from(JSON.stringify(rootManifest, null, 2) + '\n', 'utf8') },
+    { path: 'plugins/remote-command/mcp.json', data: Buffer.from(JSON.stringify(rootMcpConfig, null, 2) + '\n', 'utf8') },
+    { path: 'plugins/remote-command/.codex-plugin/plugin.json', data: Buffer.from(JSON.stringify(compatManifest, null, 2) + '\n', 'utf8') },
+    { path: 'plugins/remote-command/.mcp.json', data: Buffer.from(JSON.stringify(compatMcpConfig, null, 2) + '\n', 'utf8') },
     { path: 'plugins/remote-command/skills/remote-command/SKILL.md', data: readBundledAsset('plugins/remote-command/skills/remote-command/SKILL.md') },
     { path: 'plugins/remote-command/assets/icon.png', data: readBundledAsset('plugins/remote-command/assets/icon.png') },
     { path: 'plugins/remote-command/assets/icon.svg', data: readBundledAsset('plugins/remote-command/assets/icon.svg') }
@@ -159,6 +201,19 @@ export function buildPluginBundleZip(origin: string, version = projectVersion): 
       name: `${BUNDLE_ROOT}/${file.path}`,
       data: file.data
     }))
+  );
+}
+
+/** Generate a standalone single-plugin ZIP archive (without marketplace wrapper) for direct account upload. */
+export function buildStandalonePluginZip(origin: string, version = projectVersion): Buffer {
+  const pluginPrefix = 'plugins/remote-command/';
+  return buildZipArchive(
+    collectPluginFiles(origin, version)
+      .filter(file => file.path.startsWith(pluginPrefix))
+      .map(file => ({
+        name: `remote-command/${file.path.slice(pluginPrefix.length)}`,
+        data: file.data
+      }))
   );
 }
 

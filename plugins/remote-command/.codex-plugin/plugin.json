@@ -2,11 +2,14 @@
   "name": "remote-command",
   "version": "0.8.1",
   "description": "Self-hosted Remote MCP gateway for safely operating paired local devices with workspace isolation and human-in-the-loop approvals.",
+  "author": {
+    "name": "Remote.Command"
+  },
   "skills": "./skills/",
   "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "Remote.Command",
-    "shortDescription": "Connect ChatGPT and Codex to your paired local devices through a self-hosted Remote MCP gateway.",
+    "shortDescription": "Operate local devices by MCP",
     "longDescription": "Remote.Command connects ChatGPT, Codex, and other Remote MCP clients to paired macOS, Linux, and Windows devices via outbound HTTPS long polling, enforcing workspace boundaries, approval modes (full/smart/ask), and interactive approval cards.",
     "developerName": "Remote.Command",
     "category": "Developer Tools",
