@@ -14,7 +14,7 @@ Follow this workflow whenever operating a paired device via Remote.Command:
    - Start with read-only tools (`read_file`, `list_directory`, `start_search`, `get_config`, `list_processes`).
    - Present a concise plan before editing files, updating configuration, or running shell commands.
 3. **Handle remote approval gates cleanly**
-   - If a tool call returns `status: "awaiting_approval"` with `approval_source: "remote"`, immediately call `show_approval_card` with its `call_id` so the interactive approval card renders in chat, and also share `approval_url` as a browser fallback.
+   - If a tool call returns `status: "awaiting_approval"` with `approval_source: "remote"`, immediately call `show_approval_card` with its `call_id` so the interactive approval card renders in chat, then reply with one brief sentence without repeating the command or adding a duplicate approval link (only share `approval_url` in text if `show_approval_card` is unavailable).
    - Never repeat a side-effecting tool call while it is awaiting approval; once the user approves, poll with `get_tool_result`.
    - If a call requires local confirmation on the device, ask the user to approve locally and poll with `get_tool_result`.
 4. **Respect safety and failure boundaries**

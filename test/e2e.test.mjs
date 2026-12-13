@@ -1842,6 +1842,8 @@ test('Remote approval modes (smart without terminal) and live tightening cancell
 
     const cardRes = await client.callTool({ name: 'show_approval_card', arguments: { call_id: writePending1.call_id } });
     assert.equal(cardRes.isError, undefined);
+    assert.match(cardRes.content[0].text, /do not repeat/i);
+    assert.equal(cardRes.content[0].text.includes(writePending1.approval_url), false);
     assert.equal(cardRes.structuredContent.call_id, writePending1.call_id);
     assert.equal(cardRes.structuredContent.approval_url, `${origin}/approve/${writePending1.call_id}`);
     assert.equal(cardRes.structuredContent.args_digest, writePending1.args_digest);
