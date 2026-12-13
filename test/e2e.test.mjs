@@ -337,21 +337,35 @@ test('OAuth + Streamable HTTP + Gateway + Agent + native tools, including reconn
     const catalog = JSON.parse(await readFile('vendor/desktop-commander-full/catalog.json', 'utf8'));
     assert.deepEqual(new Set(list.tools.map(tool => tool.name)), new Set([
       'shutdown', 'list_devices', 'select_device', 'who_am_i', 'get_tool_result', 'cancel_tool_call', 'list_remote_tool_calls', 'review_device_call',
+      'show_approval_card', 'decide_remote_approval',
       ...catalog.tools.map(tool => tool.name)
     ]));
     assert.equal(client.getServerVersion().name, 'remote-command');
     assert.equal(client.getServerVersion().version, JSON.parse(await readFile('package.json', 'utf8')).version);
     const instructions = client.getInstructions() ?? '';
-    for (const keyword of ['list_devices', 'select_device', 'get_tool_result', 'awaiting_approval', 'review_device_call', 'untrusted data']) {
+    for (const keyword of ['list_devices', 'select_device', 'get_tool_result', 'awaiting_approval', 'show_approval_card', 'review_device_call', 'untrusted data']) {
       assert.equal(instructions.includes(keyword), true, `Missing instruction keyword: ${keyword}`);
     }
+    assert.equal(instructions.includes('decide_remote_approval'), false);
     const reviewTool = list.tools.find(tool => tool.name === 'review_device_call');
     assert.equal(reviewTool._meta.ui.resourceUri, 'ui://remote-command/call-review.html');
+    const showApprovalTool = list.tools.find(tool => tool.name === 'show_approval_card');
+    assert.equal(showApprovalTool._meta.ui.resourceUri, 'ui://remote-command/approval-card.html');
+    assert.deepEqual(showApprovalTool._meta.ui.visibility, ['model']);
+    const decideApprovalTool = list.tools.find(tool => tool.name === 'decide_remote_approval');
+    assert.deepEqual(decideApprovalTool._meta.ui.visibility, ['app']);
     const reviewUI = await client.readResource({ uri: reviewTool._meta.ui.resourceUri });
     const pkgVersion = JSON.parse(await readFile('package.json', 'utf8')).version;
     assert.match(reviewUI.contents[0].text, /ui\/notifications\/tool-result/);
     assert.equal(reviewUI.contents[0].text.includes(JSON.stringify(pkgVersion)), true);
     assert.equal(reviewUI.contents[0].text.includes('0.4.1'), false);
+    const approvalCardUI = await client.readResource({ uri: showApprovalTool._meta.ui.resourceUri });
+    assert.match(approvalCardUI.contents[0].text, /ui\/notifications\/tool-result/);
+    assert.match(approvalCardUI.contents[0].text, /decide_remote_approval/);
+    assert.match(approvalCardUI.contents[0].text, /ui\/message/);
+    assert.match(approvalCardUI.contents[0].text, /批准执行/);
+    assert.match(approvalCardUI.contents[0].text, /拒绝执行/);
+    assert.equal(approvalCardUI.contents[0].text.includes(JSON.stringify(pkgVersion)), true);
     const input = { tool_name: 'write_file', arguments: { path: 'preview-only.txt', content: 'never queued' }, summary: 'Inspect the proposed write.' };
     const proposed = await client.callTool({ name: 'review_device_call', arguments: input });
     assert.deepEqual(proposed.structuredContent.arguments, input.arguments);
@@ -1778,12 +1792,31 @@ test('Remote approval modes (smart without terminal) and live tightening cancell
     assert.equal(readRes.isError, undefined);
     assert.match(readRes.content[0].text, /hello-33/);
 
-    // 2. Write returns awaiting_approval + approval_url without touching disk; deny leaves zero side effects
+    // 2. Write returns awaiting_approval + /approve/<id> approval_url without touching disk; show_approval_card returns authoritative details; deny leaves zero side effects
     const denyTarget = join(ws, 'should-not-exist.txt');
     const writePending1 = JSON.parse((await client.callTool({ name: 'write_file', arguments: { device_id: dev.id, path: denyTarget, content: 'nope' } })).content[0].text);
     assert.equal(writePending1.status, 'awaiting_approval');
     assert.equal(writePending1.approval_source, 'remote');
-    assert.equal(writePending1.approval_url, `${origin}/manage?approve=${writePending1.call_id}`);
+    assert.equal(writePending1.approval_url, `${origin}/approve/${writePending1.call_id}`);
+
+    const cardRes = await client.callTool({ name: 'show_approval_card', arguments: { call_id: writePending1.call_id } });
+    assert.equal(cardRes.isError, undefined);
+    assert.equal(cardRes.structuredContent.call_id, writePending1.call_id);
+    assert.equal(cardRes.structuredContent.approval_url, `${origin}/approve/${writePending1.call_id}`);
+    assert.equal(cardRes.structuredContent.args_digest, writePending1.args_digest);
+    assert.equal(cardRes.structuredContent.tool_name, 'write_file');
+    assert.equal(cardRes.structuredContent.outside_workspace, false);
+    assert.equal(cardRes.structuredContent.arguments.path, denyTarget);
+
+    const approvePageRes = await fetch(writePending1.approval_url);
+    assert.equal(approvePageRes.status, 200);
+    assert.match(await approvePageRes.text(), /approve\.js/);
+
+    const badDigestDecide = await client.callTool({
+      name: 'decide_remote_approval',
+      arguments: { call_id: writePending1.call_id, decision: 'approve', digest: 'wrong-digest' }
+    });
+    assert.equal(badDigestDecide.isError, true);
 
     const denyHttp = await fetch(`${origin}/manage/api/tasks/${writePending1.call_id}/deny`, {
       method: 'POST', headers: dashHeaders, body: JSON.stringify({ digest: writePending1.args_digest })
@@ -1805,6 +1838,31 @@ test('Remote approval modes (smart without terminal) and live tightening cancell
       return check.content?.[0]?.text?.includes('Successfully wrote');
     });
     assert.equal(await readFile(approveTarget, 'utf8'), 'approved-33');
+
+    // 3b. Approval card inline tool (decide_remote_approval) can both approve execution and deny safely
+    const cardTarget = join(ws, 'approved-via-card.txt');
+    const writePendingCard = JSON.parse((await client.callTool({ name: 'write_file', arguments: { device_id: dev.id, path: cardTarget, content: 'card-ok' } })).content[0].text);
+    const cardApproveRes = await client.callTool({
+      name: 'decide_remote_approval',
+      arguments: { call_id: writePendingCard.call_id, decision: 'approve', digest: writePendingCard.args_digest }
+    });
+    assert.equal(cardApproveRes.isError, undefined);
+    assert.equal(cardApproveRes.structuredContent.status, 'queued');
+    await until(async () => {
+      const check = await client.callTool({ name: 'get_tool_result', arguments: { call_id: writePendingCard.call_id } });
+      return check.content?.[0]?.text?.includes('Successfully wrote');
+    });
+    assert.equal(await readFile(cardTarget, 'utf8'), 'card-ok');
+
+    const cardDenyTarget = join(ws, 'denied-via-card.txt');
+    const writePendingDenyCard = JSON.parse((await client.callTool({ name: 'write_file', arguments: { device_id: dev.id, path: cardDenyTarget, content: 'card-nope' } })).content[0].text);
+    const cardDenyRes = await client.callTool({
+      name: 'decide_remote_approval',
+      arguments: { call_id: writePendingDenyCard.call_id, decision: 'deny', digest: writePendingDenyCard.args_digest }
+    });
+    assert.equal(cardDenyRes.isError, undefined);
+    assert.equal(cardDenyRes.structuredContent.status, 'denied');
+    await assert.rejects(readFile(cardDenyTarget, 'utf8'));
 
     // 4. Enable local strict mode, trigger local awaiting_approval, then tighten device to read-only -> Agent cancels local approval and even calling decide approve cannot run it!
     assert.equal((await fetch(`${origin}/manage/api/devices/${dev.id}/policy`, {

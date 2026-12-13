@@ -91,7 +91,7 @@ Verify the device code: ABCDE-12345
 ## 4. Usage Recommendations
 
 - **Read-only code audits**: Set `AGENT_WORKSPACE_MODE=ro` in `deploy/agent/.env` and recreate the container so neither file tools nor shell commands can modify the host directory.
-- **Controlled edits & builds**: Set the device to **Smart** or **Ask Every Time** in `/manage`. Operations requiring approval return a direct `/manage?approve=<taskId>` link for one-click confirmation.
+- **Controlled edits & builds**: Set the device to **Smart** or **Ask Every Time** in `/manage`. Operations requiring approval present an interactive in-chat approval card (with inline approval and automatic continuation) alongside a dedicated `/approve/<taskId>` page link for browser confirmation.
 - **Inspect active boundaries**: Open **Settings → Advanced** on the device card in `/manage` to inspect the read-only `/workspace` path, local trusted directories, blocked commands, and client version.
 
 ---

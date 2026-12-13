@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Remote.Command · 操作审批</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="/icon.png" type="image/png" sizes="256x256">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <script src="/manage/assets/theme-init.js"></script>
+  <link rel="stylesheet" href="/manage/assets/dashboard.css">
+  <link rel="stylesheet" href="/manage/assets/approve.css">
+  <script type="module" src="/manage/assets/approve.js"></script>
+</head>
+<body class="approve-page">
+  <header class="approve-topbar">
+    <a class="brand" href="/manage">
+      <span class="brand-mark" aria-hidden="true">RC</span>
+      <span>Remote.Command</span>
+    </a>
+    <div class="approve-topbar-actions">
+      <button id="approve-theme-toggle" type="button" class="secondary approve-theme-toggle" aria-label="切换浅色或深色主题">主题：跟随系统</button>
+      <a class="secondary button-link approve-theme-toggle" href="/manage">前往控制台</a>
+    </div>
+  </header>
+
+  <main class="approve-shell">
+    <section id="approve-loading" class="approve-card" aria-live="polite">
+      <div class="dialog-heading">
+        <h1>操作审批确认</h1>
+        <span class="pill">加载中</span>
+      </div>
+      <p class="dialog-sub">正在核对登录会话与待审批请求…</p>
+    </section>
+
+    <section id="approve-login" class="login-card approve-login-card" hidden>
+      <h2>登录后确认操作</h2>
+      <p>为保障设备安全，请先使用 Google 账号登录，登录后将自动返回当前审批页面。</p>
+      <a id="approve-google-btn" class="primary button-link" href="/auth/google/start?return_to=%2Fmanage">使用 Google 账号继续</a>
+      <p class="login-footer-link"><a href="/manage">前往控制台</a></p>
+    </section>
+
+    <section id="approve-error-card" class="approve-card" hidden>
+      <div class="dialog-heading">
+        <h1>无法加载审批请求</h1>
+        <span class="pill danger">不可用</span>
+      </div>
+      <p id="approve-fatal-error" class="error" role="alert"></p>
+      <div class="dialog-actions">
+        <a class="secondary button-link" href="/manage">前往控制台</a>
+      </div>
+    </section>
+
+    <section id="approve-card" class="approve-card" hidden>
+      <div class="dialog-heading">
+        <h1>操作审批确认</h1>
+        <span id="approve-status-pill" class="pill">等待审批</span>
+      </div>
+
+      <div class="pairing-preview">
+        <div class="pairing-preview-main">
+          <span class="subtle">执行设备</span>
+          <strong id="approve-device"></strong>
+          <small id="approve-workspace" class="subtle" hidden></small>
+          <small id="approve-countdown" class="subtle approve-countdown"></small>
+        </div>
+        <div class="remote-approval-badges">
+          <span id="approve-tool" class="pill"></span>
+          <span id="approve-cap" class="pill"></span>
+        </div>
+      </div>
+
+      <p id="approve-outside" class="notice warning" hidden></p>
+      <p class="notice info">本次批准仅对当前设备与下方参数生效。模型生成内容或对话回复均不能代替此处确认。</p>
+
+      <div id="approve-command-wrap" hidden>
+        <h2>待执行命令</h2>
+        <pre id="approve-command" class="output"></pre>
+        <details id="approve-details" class="approve-details">
+          <summary>查看完整调用参数</summary>
+          <pre id="approve-args-detail" class="output"></pre>
+          <p class="subtle">参数摘要：<code id="approve-digest-detail"></code></p>
+        </details>
+      </div>
+
+      <div id="approve-args-wrap">
+        <h2>调用参数</h2>
+        <pre id="approve-args" class="output"></pre>
+        <p class="subtle">参数摘要：<code id="approve-digest"></code></p>
+      </div>
+
+      <label id="approve-remember-wrap" class="checkbox-row" hidden>
+        <input id="approve-remember" type="checkbox">
+        <span id="approve-remember-label"></span>
+      </label>
+
+      <p id="approve-result-notice" class="notice" hidden role="status"></p>
+      <p id="approve-action-error" class="error" role="alert"></p>
+
+      <div class="dialog-actions">
+        <button id="approve-deny-btn" type="button" class="danger">拒绝执行</button>
+        <button id="approve-confirm-btn" type="button" class="primary">批准执行</button>
+      </div>
+      <p id="approve-footer-note" class="approve-footer-note" hidden>
+        可关闭此页面返回对话，或<a href="/manage">前往控制台</a>查看记录。
+      </p>
+    </section>
+  </main>
+</body>
+</html>

@@ -8,6 +8,7 @@ import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 import { Dashboard } from '../dist/dashboard.js';
+import { sanitizeReturnTo } from '../dist/google-auth.js';
 import { OAuth } from '../dist/oauth.js';
 import { RateLimiter } from '../dist/rate-limit.js';
 import { Store } from '../dist/store.js';
@@ -1563,6 +1564,54 @@ test('dashboard remote approval API, orthogonal mode switching, rule deletion, a
     assert.equal(typeof adminOv.devices?.currentVersion, 'number');
     assert.equal(typeof adminOv.devices?.outdated, 'number');
     assert.equal(typeof adminOv.devices?.unknownVersion, 'number');
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    store.db.close();
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('dedicated /approve/<uuid> page, assets, and Google OAuth return_to sanitization (#59)', async () => {
+  const validId = randomUUID();
+  assert.equal(sanitizeReturnTo(`/approve/${validId}`), `/approve/${validId}`);
+  assert.equal(sanitizeReturnTo(`/approve/${validId.toUpperCase()}`), `/approve/${validId.toUpperCase()}`);
+  assert.equal(sanitizeReturnTo('/approve/not-a-uuid'), '/manage');
+  assert.equal(sanitizeReturnTo(`/approve/${validId}/extra`), '/manage');
+  assert.equal(sanitizeReturnTo(`//evil.example/approve/${validId}`), '/manage');
+  assert.equal(sanitizeReturnTo(`/approve/${validId}?foo=bar`), '/manage');
+
+  const temp = await mkdtemp(join(tmpdir(), 'rcm-approve-page-'));
+  const store = new Store(join(temp, 'gateway.sqlite'));
+  const server = createServer(async (req, res) => {
+    const origin = 'http://127.0.0.1:' + server.address().port;
+    const d = new Dashboard(store, { origin });
+    if (!await d.route(req, res, new URL(req.url, origin))) res.writeHead(404).end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const origin = 'http://127.0.0.1:' + server.address().port;
+
+  try {
+    const pageRes = await fetch(`${origin}/approve/${validId}`);
+    assert.equal(pageRes.status, 200);
+    assert.match(pageRes.headers.get('content-type') || '', /text\/html/);
+    assert.match(pageRes.headers.get('content-security-policy') || '', /script-src 'self'/);
+    const html = await pageRes.text();
+    assert.match(html, /\/manage\/assets\/approve\.js/);
+    assert.match(html, /\/manage\/assets\/approve\.css/);
+    assert.match(html, /批准执行/);
+    assert.match(html, /拒绝执行/);
+
+    const jsRes = await fetch(`${origin}/manage/assets/approve.js`);
+    assert.equal(jsRes.status, 200);
+    assert.match(await jsRes.text(), /\/auth\/google\/start\?return_to=/);
+
+    const cssRes = await fetch(`${origin}/manage/assets/approve.css`);
+    assert.equal(cssRes.status, 200);
+    assert.match(await cssRes.text(), /\.approve-card/);
+
+    assert.equal((await fetch(`${origin}/approve/not-a-uuid`)).status, 404);
+    assert.equal((await fetch(`${origin}/approve/${validId}/extra`)).status, 404);
   } finally {
     await new Promise(resolve => server.close(resolve));
     store.db.close();
