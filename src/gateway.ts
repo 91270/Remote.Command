@@ -191,7 +191,8 @@ const store = new Store(stateFile, {
   limits: {
     maxUserActive: configuredMaxUserActive,
     maxUserWaiting: configuredMaxUserWaiting,
-    taskLeaseMs
+    taskLeaseMs,
+    defaultResultTtlMinutes: resultTtlMinutes
   }
 });
 if (store.userCount() === 0) {

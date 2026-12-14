@@ -321,6 +321,11 @@ export function createAgentUi(options: AgentUiOptions = {}) {
     },
     pendingResultsLoaded(count: number) {
       emit('INFO', `📦 Loaded ${count} buffered task result(s) to sync with Gateway.`);
+    },
+    pendingResultDiscarded(taskId: string, status: 'expired' | 'unrecoverable', reason?: string) {
+      const label = status === 'expired' ? 'retention window expired' : 'task is not recoverable';
+      const detail = reason ? ` (${reason})` : '';
+      emit('WARN', yellow(`⚠️ Discarded buffered result for task ${taskId}: ${label}${detail}. Local copy removed; operation will not be retried.`));
     }
   };
 }

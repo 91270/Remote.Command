@@ -327,10 +327,19 @@ export const sync = z.strictObject({
   agentVersion: semverVersion.optional(),
   appliedPolicyRevision: z.number().int().nonnegative().optional()
 });
+export const syncAckStatus = ['accepted', 'duplicate', 'expired', 'unrecoverable'] as const;
+export type SyncAckStatus = (typeof syncAckStatus)[number];
+export const syncAckOutcome = z.strictObject({
+  id: uuid,
+  status: z.enum(syncAckStatus),
+  reason: z.string().max(128).optional()
+});
+export type SyncAckOutcome = z.infer<typeof syncAckOutcome>;
 export const syncReply = z.strictObject({
   jobs: z.array(work).max(8),
   cancel: z.array(uuid).max(8),
   ack: z.array(uuid).max(8),
+  ackResults: z.array(syncAckOutcome).max(8).optional(),
   approvalMode: z.enum(approvalModes).optional(),
   capabilities: z.array(z.enum(capabilities)).min(1).max(3).optional(),
   deviceName: z.string().max(128).optional(),

@@ -1364,3 +1364,115 @@ test('store: unified full/smart/ask workspace & trusted-dir approval rules, esca
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('store: sync ackResults distinguishes accepted, duplicate, expired, and unrecoverable across retention windows (#63)', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'rcm-store-63-'));
+  let now = 1_700_000_000_000;
+  const store = new Store(join(tmp, 'state.sqlite'), {
+    now: () => now,
+    limits: { defaultResultTtlMinutes: 1 }
+  });
+  try {
+    const owner = store.createGoogleUser({
+      sub: 'sub-63',
+      email: 'u63@example.com',
+      displayName: 'User 63',
+      avatarUrl: null,
+      adminEmails: new Set(['u63@example.com'])
+    });
+    assert.equal(owner.status, 'ok');
+    const userId = owner.user.id;
+    const dev = store.pair(store.invite('Box-63', ['read', 'write'], userId, 'client'), secret());
+    assert.ok(dev);
+    const boot1 = randomUUID();
+    store.sync(dev.id, boot1, 'linux', []);
+
+    // 1. Expired upload after 90s under 1-minute retention (before maintain() runs)
+    const tExpiredLive = store.submit(dev.id, 'dc_call', { tool: 'write_file', arguments: { path: 'a.txt', content: '1' } }, userId);
+    assert.equal(store.sync(dev.id, boot1, 'linux', []).jobs.length, 1);
+    store.markOffline(dev.id, boot1);
+
+    now += 90_000;
+    const boot2 = randomUUID();
+    const expiredReply = store.sync(dev.id, boot2, 'linux', [
+      { id: tExpiredLive.id, seq: 2, status: 'succeeded', boot: boot1, output: 'wrote a.txt', result: { content: [{ type: 'text', text: 'wrote a.txt' }] } }
+    ]);
+    assert.deepEqual(expiredReply.ack, [tExpiredLive.id]);
+    assert.deepEqual(expiredReply.ackResults, [{ id: tExpiredLive.id, status: 'expired', reason: 'retention_expired' }]);
+    const expiredRow = store.task(tExpiredLive.id, userId);
+    assert.equal(expiredRow?.status, 'interrupted');
+    assert.equal(expiredRow?.payload_purged, 1);
+    assert.equal(expiredRow?.output, null);
+    assert.equal(expiredRow?.mcp_result, null);
+    assert.equal(store.getUserPlanStatus(userId, now).used, 0);
+
+    // 2. Expired upload when purgeExpiredPayloads() already ran
+    const tPurged = store.submit(dev.id, 'dc_call', { tool: 'write_file', arguments: { path: 'b.txt', content: '2' } }, userId);
+    assert.equal(store.sync(dev.id, boot2, 'linux', []).jobs.length, 1);
+    store.markOffline(dev.id, boot2);
+    now += 90_000;
+    assert.equal(store.purgeExpiredPayloads(1, now), 1);
+    const boot3 = randomUUID();
+    const purgedReply = store.sync(dev.id, boot3, 'linux', [
+      { id: tPurged.id, seq: 2, status: 'succeeded', boot: boot2, output: 'wrote b.txt' }
+    ]);
+    assert.deepEqual(purgedReply.ackResults, [{ id: tPurged.id, status: 'expired', reason: 'payload_purged' }]);
+    assert.equal(store.task(tPurged.id, userId)?.status, 'interrupted');
+    assert.equal(store.getUserPlanStatus(userId, now).used, 0);
+
+    // 3. In-window recovery (+30s under 1-minute retention across restart) succeeds once; duplicate does not double-count
+    const tInWindow = store.submit(dev.id, 'dc_call', { tool: 'write_file', arguments: { path: 'c.txt', content: '3' } }, userId);
+    assert.equal(store.sync(dev.id, boot3, 'linux', []).jobs.length, 1);
+    store.markOffline(dev.id, boot3);
+    now += 30_000;
+    const boot4 = randomUUID();
+    const okReply = store.sync(dev.id, boot4, 'linux', [
+      { id: tInWindow.id, seq: 2, status: 'succeeded', boot: boot3, output: 'wrote c.txt', result: { content: [{ type: 'text', text: 'wrote c.txt' }] } }
+    ]);
+    assert.deepEqual(okReply.ackResults, [{ id: tInWindow.id, status: 'accepted' }]);
+    assert.equal(store.task(tInWindow.id, userId)?.status, 'succeeded');
+    assert.equal(store.task(tInWindow.id, userId)?.result_recovered, 1);
+    assert.equal(store.getUserPlanStatus(userId, now).used, 1);
+
+    const dupReply = store.sync(dev.id, boot4, 'linux', [
+      { id: tInWindow.id, seq: 2, status: 'succeeded', boot: boot3, output: 'wrote c.txt' }
+    ]);
+    assert.deepEqual(dupReply.ackResults, [{ id: tInWindow.id, status: 'duplicate', reason: 'already_terminal' }]);
+    assert.equal(store.getUserPlanStatus(userId, now).used, 1);
+
+    // 4. Retention disabled (0 minutes) allows recovery even after 2 hours
+    store.updateSystemPolicies({ resultTtlMinutes: 0 }, userId);
+    const tNoTtl = store.submit(dev.id, 'dc_call', { tool: 'write_file', arguments: { path: 'd.txt', content: '4' } }, userId);
+    assert.equal(store.sync(dev.id, boot4, 'linux', []).jobs.length, 1);
+    store.markOffline(dev.id, boot4);
+    now += 2 * 3_600_000;
+    const boot5 = randomUUID();
+    const noTtlReply = store.sync(dev.id, boot5, 'linux', [
+      { id: tNoTtl.id, seq: 2, status: 'succeeded', boot: boot4, output: 'wrote d.txt' }
+    ]);
+    assert.deepEqual(noTtlReply.ackResults, [{ id: tNoTtl.id, status: 'accepted' }]);
+    assert.equal(store.task(tNoTtl.id, userId)?.status, 'succeeded');
+    assert.equal(store.getUserPlanStatus(userId, now).used, 2);
+
+    // 5. Unrecoverable reasons (non-recoverable interrupt reason & mismatched boot)
+    const tUnrec = store.submit(dev.id, 'dc_call', { tool: 'write_file', arguments: { path: 'e.txt', content: '5' } }, userId);
+    assert.equal(store.sync(dev.id, boot5, 'linux', []).jobs.length, 1);
+    store.finish(tUnrec.id, 'interrupted', 'Restored DB', undefined, 'database_restored', now);
+    const mismatchReply = store.sync(dev.id, boot5, 'linux', [
+      { id: tUnrec.id, seq: 2, status: 'succeeded', boot: boot4, output: 'wrote e.txt' }
+    ]);
+    assert.equal(mismatchReply.ackResults?.[0]?.status, 'unrecoverable');
+    assert.equal(mismatchReply.ackResults?.[0]?.reason, 'boot_mismatch');
+
+    const unrecReply = store.sync(dev.id, boot5, 'linux', [
+      { id: tUnrec.id, seq: 2, status: 'succeeded', boot: boot5, output: 'wrote e.txt' }
+    ]);
+    assert.equal(unrecReply.ackResults?.[0]?.status, 'unrecoverable');
+    assert.equal(unrecReply.ackResults?.[0]?.reason, 'database_restored');
+    assert.equal(store.task(tUnrec.id, userId)?.status, 'interrupted');
+    assert.equal(store.getUserPlanStatus(userId, now).used, 2);
+  } finally {
+    store.db.close();
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});

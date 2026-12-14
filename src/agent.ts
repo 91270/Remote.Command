@@ -798,11 +798,32 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
     }
     if (catalogToSend && catalogToSend === dcCatalog) catalogSynced = true;
     if (disconnectTask && reply.ack.includes(disconnectTask)) shutdown.abort();
+    const ackOutcomes = new Map((reply.ackResults ?? []).map(item => [item.id, item]));
     for (const id of reply.ack) {
       if (jobs.has(id) && (terminal.some(s => s === jobs.get(id)!.state.status) || jobs.get(id)!.state.escalateRemoteApproval)) jobs.delete(id);
       syncedSeq.delete(id);
       if (pendingTerminals.delete(id)) {
-        if (recoveredPendingIds.delete(id)) {
+        const outcome = ackOutcomes.get(id);
+        const wasRecoveredCandidate = recoveredPendingIds.delete(id);
+        if (outcome?.status === 'expired') {
+          events.record({
+            event: 'pending_result_expired',
+            taskId: id,
+            ...(outcome.reason ? { code: sanitizeDiagnosticCode({ code: outcome.reason }, 'EXPIRED') } : {})
+          });
+          ui.pendingResultDiscarded(id, 'expired', outcome.reason);
+        } else if (outcome?.status === 'unrecoverable') {
+          events.record({
+            event: 'pending_result_unrecoverable',
+            taskId: id,
+            ...(outcome.reason ? { code: sanitizeDiagnosticCode({ code: outcome.reason }, 'UNRECOVERABLE') } : {})
+          });
+          ui.pendingResultDiscarded(id, 'unrecoverable', outcome.reason);
+        } else if (outcome?.status === 'duplicate') {
+          if (wasRecoveredCandidate) {
+            events.record({ event: 'pending_result_duplicate', taskId: id });
+          }
+        } else if (wasRecoveredCandidate) {
           events.record({ event: 'pending_result_recovered', taskId: id });
         }
         void removePendingTerminal(cfg, id);

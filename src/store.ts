@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { hash, secret, uuid, offlineMs, approvalMs, maxActive, maxWaiting, maxUserActive, maxUserWaiting, defaultTaskLeaseMs, maxTaskLifetimeMs, terminal, capability, capabilities, names, approvalModes, remoteApprovalModes, describeApprovalRuleCandidate, evaluateVersionStatus, extractToolPaths, isPathLexicallyOutside, devicePolicy, projectVersion, type ApprovalMode, type RemoteApprovalMode, type Op, type Update, type Capability, type Catalog, type DevicePolicy } from './protocol.js';
+import { hash, secret, uuid, offlineMs, approvalMs, maxActive, maxWaiting, maxUserActive, maxUserWaiting, defaultTaskLeaseMs, maxTaskLifetimeMs, terminal, capability, capabilities, names, approvalModes, remoteApprovalModes, describeApprovalRuleCandidate, evaluateVersionStatus, extractToolPaths, isPathLexicallyOutside, devicePolicy, projectVersion, type ApprovalMode, type RemoteApprovalMode, type Op, type Update, type Capability, type Catalog, type DevicePolicy, type SyncAckOutcome } from './protocol.js';
 
 const day = 86400000;
 const SCHEMA_VERSION = 5;
@@ -274,10 +274,12 @@ export type StoreLimits = {
   maxUserWaiting?: number;
   taskLeaseMs?: number;
   maxTaskLifetimeMs?: number;
+  defaultResultTtlMinutes?: number;
 };
 export type StoreOptions = {
   hooks?: StoreHooks;
   limits?: StoreLimits;
+  now?: () => number;
 };
 export type UserRecord = {
   id: string;
@@ -375,6 +377,8 @@ export class Store {
   private readonly maxUserWaiting: number;
   private readonly taskLeaseMs: number;
   private readonly maxTaskLifetimeMs: number;
+  private readonly defaultResultTtlMinutes: number;
+  private readonly nowFn: () => number;
   private readonly stmtDeviceByToken: ReturnType<DatabaseSync['prepare']>;
   private readonly stmtAuthByDigestKind: ReturnType<DatabaseSync['prepare']>;
   private readonly stmtAuthByDigestAny: ReturnType<DatabaseSync['prepare']>;
@@ -391,6 +395,8 @@ export class Store {
     this.maxUserWaiting = Math.max(1, options?.limits?.maxUserWaiting ?? maxUserWaiting);
     this.taskLeaseMs = Math.max(1000, options?.limits?.taskLeaseMs ?? defaultTaskLeaseMs);
     this.maxTaskLifetimeMs = Math.max(this.taskLeaseMs, options?.limits?.maxTaskLifetimeMs ?? maxTaskLifetimeMs);
+    this.defaultResultTtlMinutes = options?.limits?.defaultResultTtlMinutes ?? 30;
+    this.nowFn = options?.now ?? (() => Date.now());
     this.dbPath = file;
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(file);
@@ -1783,6 +1789,7 @@ export class Store {
     const didMarkOffline = this.tx(() => {
       const dev = this.db.prepare('SELECT user_id, boot FROM devices WHERE id=? AND boot=? AND revoked=0').get(id, boot) as { user_id: string | null; boot: string } | undefined;
       if (!dev) return false;
+      const now = this.nowFn();
       const mem = this.liveSeen.get(id);
       const flushedLastSeen = mem?.seen ?? 0;
       this.db.prepare('UPDATE devices SET seen=0, last_seen=MAX(COALESCE(last_seen,0),?) WHERE id=? AND boot=? AND revoked=0')
@@ -1791,7 +1798,7 @@ export class Store {
       const outstanding = this.db.prepare(`SELECT id,user_id FROM tasks WHERE device=? AND boot=? AND status IN ${liveSql}`).all(id, boot) as { id: string; user_id: string | null }[];
       for (const task of outstanding) {
         const taskId = String(task.id);
-        this.finish(taskId, 'interrupted', 'Agent disconnected before reporting the result.', undefined, 'disconnected');
+        this.finish(taskId, 'interrupted', 'Agent disconnected before reporting the result.', undefined, 'disconnected', now);
         taskEvents.push(taskId);
         if (task.user_id) freedUsers.add(String(task.user_id));
       }
@@ -1934,7 +1941,7 @@ export class Store {
       if (!dev) throw new Error('Unknown or revoked device.');
       const reqCap = capability(op, args as Record<string, unknown>);
       if (!JSON.parse(dev.caps).includes(reqCap)) throw new Error('Device is not paired for this operation.');
-      const now = Date.now();
+      const now = this.nowFn();
       const seen = this.deviceSeen(device, dev.seen);
       if (!this.isDeviceOnline(device, dev.revoked, seen, dev.boot, now)) throw new Error('Device is offline.');
       if (Number((this.db.prepare("SELECT count(*) AS n FROM tasks WHERE device=? AND (status='queued' OR (status='awaiting_approval' AND approval_source='remote'))").get(device) as { n: number }).n) >= maxWaiting)
@@ -2127,10 +2134,10 @@ export class Store {
     }));
   }
 
-  finish(id: string, status: string, output: string, result?: Update['result'], outcomeReason?: string | null) {
+  finish(id: string, status: string, output: string, result?: Update['result'], outcomeReason?: string | null, nowOverride?: number) {
     const row = this.db.prepare('SELECT user_id, op, status, created FROM tasks WHERE id=?')
       .get(id) as { user_id: string | null; op: Op; status: string; created: number } | undefined;
-    const now = Date.now();
+    const now = nowOverride ?? this.nowFn();
     const durationMs = row ? Math.max(0, now - Number(row.created)) : null;
     this.db.prepare("UPDATE tasks SET status=?,changed=?,duration_ms=?,output=?,mcp_result=?,args='{}',outcome_reason=?,result_recovered=0 WHERE id=?")
       .run(status, now, durationMs, output, result ? JSON.stringify(result) : null, outcomeReason ?? null, id);
@@ -2206,7 +2213,7 @@ export class Store {
     }
   }
 
-  purgeExpiredPayloads(resultTtlMinutes = 30, now = Date.now()): number {
+  purgeExpiredPayloads(resultTtlMinutes = this.defaultResultTtlMinutes, now = this.nowFn()): number {
     if (!Number.isFinite(resultTtlMinutes) || resultTtlMinutes <= 0) return 0;
     const cutoff = now - resultTtlMinutes * 60_000;
     const res = this.db.prepare(
@@ -2216,12 +2223,12 @@ export class Store {
     return Number(res.changes);
   }
 
-  maintain(taskDays = 7, auditDays = 90, dcrClientDays = 30, usageDays = 210, resultTtlMinutes = 30) {
+  maintain(taskDays = 7, auditDays = 90, dcrClientDays = 30, usageDays = 210, resultTtlMinutes = this.defaultResultTtlMinutes) {
     const taskEvents: string[] = [];
     const freedUsers = new Set<string>();
     this.tx(() => {
       this.flushLiveSeen();
-      const now = Date.now();
+      const now = this.nowFn();
       this.flushLiveOAuthActivity(now);
       this._downgradeExpiredProUsers(now);
       for (const t of this.db.prepare("SELECT id,user_id FROM tasks WHERE status='awaiting_approval' AND approval_source='remote' AND approval_expires_at IS NOT NULL AND approval_expires_at<? LIMIT 500").all(now) as { id: string; user_id: string | null }[]) {
@@ -2261,27 +2268,64 @@ export class Store {
     expectedBoot: string,
     now: number,
     ack: string[],
+    ackResults: SyncAckOutcome[],
     taskEvents: string[],
     freedUsers: Set<string>,
     options?: { fromPreviousBoot?: boolean; allowOnlyRecovery?: boolean }
   ) {
-    const t = this.task(u.id);
-    if (!t || t.device !== expectedDevice || t.boot !== expectedBoot) {
+    const recordAck = (status: SyncAckOutcome['status'], reason?: string) => {
       ack.push(u.id);
+      ackResults.push({ id: u.id, status, ...(reason ? { reason } : {}) });
+    };
+    const t = this.task(u.id);
+    if (!t) {
+      recordAck('expired', 'task_not_found');
       return;
     }
-    const canReconcile =
-      t.status === 'interrupted' &&
-      !t.payload_purged &&
-      provisionalInterruptReasons.has(String(t.outcome_reason ?? '')) &&
-      terminal.some(s => s === u.status) &&
-      u.status !== 'interrupted';
+    if (t.device !== expectedDevice) {
+      recordAck('unrecoverable', 'device_mismatch');
+      return;
+    }
+    if (t.boot !== expectedBoot) {
+      recordAck(t.payload_purged ? 'expired' : 'unrecoverable', t.payload_purged ? 'payload_purged' : 'boot_mismatch');
+      return;
+    }
+
+    let canReconcile = false;
+    if (t.status === 'interrupted' && terminal.some(s => s === u.status) && u.status !== 'interrupted') {
+      if (!provisionalInterruptReasons.has(String(t.outcome_reason ?? ''))) {
+        recordAck('unrecoverable', String(t.outcome_reason || 'non_recoverable_interrupt'));
+        return;
+      }
+      if (t.payload_purged) {
+        this.audit('task_result_recovery_expired', { id: u.id, reason: 'payload_purged' }, t.user_id);
+        recordAck('expired', 'payload_purged');
+        return;
+      }
+      const ttlMinutes = this.getResultTtlMinutes(this.defaultResultTtlMinutes);
+      if (ttlMinutes > 0 && now - Number(t.changed) >= ttlMinutes * 60_000) {
+        this.db.prepare(
+          "UPDATE tasks SET args='{}', output=NULL, mcp_result=NULL, payload_purged=1, payload_purged_at=? WHERE id=? AND payload_purged=0"
+        ).run(now, u.id);
+        this.audit('task_result_recovery_expired', { id: u.id, reason: 'retention_expired' }, t.user_id);
+        recordAck('expired', 'retention_expired');
+        return;
+      }
+      canReconcile = true;
+    }
+
     if (terminal.some(s => s === t.status) && !canReconcile) {
-      ack.push(u.id);
+      if (t.status === u.status) {
+        recordAck('duplicate', 'already_terminal');
+      } else if (t.payload_purged) {
+        recordAck('expired', 'payload_purged');
+      } else {
+        recordAck('unrecoverable', 'already_terminal_different_status');
+      }
       return;
     }
     if (options?.allowOnlyRecovery && !canReconcile) {
-      ack.push(u.id);
+      recordAck('unrecoverable', 'not_recoverable');
       return;
     }
     if (u.seq <= t.seq || (!canReconcile && t.status === 'running' && u.status === 'awaiting_approval')) return;
@@ -2313,8 +2357,10 @@ export class Store {
         this.audit('task_' + u.status, { id: u.id }, t.user_id);
         taskEvents.push(u.id);
         if (t.user_id) freedUsers.add(String(t.user_id));
+        recordAck('accepted');
+      } else {
+        recordAck('unrecoverable', 'conflict');
       }
-      ack.push(u.id);
       return;
     }
 
@@ -2332,8 +2378,10 @@ export class Store {
         this.db.prepare("UPDATE usage_events SET status='awaiting_approval' WHERE task_id=?").run(u.id);
         taskEvents.push(u.id);
         if (t.user_id) freedUsers.add(String(t.user_id));
+        recordAck('accepted');
+      } else {
+        recordAck('duplicate', 'already_escalated');
       }
-      ack.push(u.id);
       return;
     }
 
@@ -2364,7 +2412,7 @@ export class Store {
     agentVersion?: string,
     appliedPolicyRevision?: number
   ) {
-    const now = Date.now();
+    const now = this.nowFn();
     // Fast read-only path: steady heartbeat with no updates, no catalog change, no policy/version update, and no pending/active work
     if (ready && updates.length === 0 && !catalog && !policy) {
       const mem = this.liveSeen.get(device);
@@ -2409,12 +2457,13 @@ export class Store {
       }
 
       const ack: string[] = [];
+      const ackResults: SyncAckOutcome[] = [];
       if (dev.boot && dev.boot !== boot) {
         // Flush buffered terminal results from the immediately preceding boot before retiring it.
         if (!this.db.prepare('SELECT 1 FROM retired_boots WHERE device=? AND boot=?').get(device, dev.boot)) {
           for (const u of updates) {
             if (u.boot === dev.boot && terminal.some(s => s === u.status)) {
-              this.applyTaskUpdate(u, device, dev.boot, now, ack, taskEvents, freedUsers, { fromPreviousBoot: true });
+              this.applyTaskUpdate(u, device, u.boot, now, ack, ackResults, taskEvents, freedUsers, { fromPreviousBoot: true });
             }
           }
         }
@@ -2465,14 +2514,15 @@ export class Store {
         if (u.boot && u.boot !== boot) {
           if (!ack.includes(u.id)) {
             if (terminal.some(s => s === u.status)) {
-              this.applyTaskUpdate(u, device, u.boot, now, ack, taskEvents, freedUsers, { fromPreviousBoot: true, allowOnlyRecovery: true });
+              this.applyTaskUpdate(u, device, u.boot, now, ack, ackResults, taskEvents, freedUsers, { fromPreviousBoot: true, allowOnlyRecovery: true });
             } else {
               ack.push(u.id);
+              ackResults.push({ id: u.id, status: 'unrecoverable', reason: 'stale_boot_non_terminal' });
             }
           }
           continue;
         }
-        this.applyTaskUpdate(u, device, boot, now, ack, taskEvents, freedUsers);
+        this.applyTaskUpdate(u, device, boot, now, ack, ackResults, taskEvents, freedUsers);
       }
       const ownerRow = dev.user_id
         ? (this.db.prepare('SELECT email FROM users WHERE id=?').get(dev.user_id) as { email?: string | null } | undefined)
@@ -2484,7 +2534,17 @@ export class Store {
         policyRevision: curPolicyRev
       };
       const active = this.db.prepare(`SELECT * FROM tasks WHERE device=? AND boot IS NOT NULL AND status IN ${liveSql} ORDER BY created`).all(device) as TaskRow[];
-      if (!ready) return { jobs: [], cancel: active.filter(task => task.cancel).map(task => task.id), ack, approvalMode, gatewayVersion: projectVersion, ...deviceMeta };
+      if (!ready) {
+        return {
+          jobs: [],
+          cancel: active.filter(task => task.cancel).map(task => task.id),
+          ack,
+          ...(ackResults.length ? { ackResults } : {}),
+          approvalMode,
+          gatewayVersion: projectVersion,
+          ...deviceMeta
+        };
+      }
       const deviceSlots = Math.max(0, maxActive - active.length);
       let dispatchLimit = deviceSlots;
       if (dev.user_id && dispatchLimit > 0) {
@@ -2520,7 +2580,15 @@ export class Store {
         args: JSON.parse(t.args),
         ...(remoteMode === 'full' || t.approval_source === 'remote_approved' ? { allowOutsideWorkspace: true } : {})
       }));
-      return { jobs, cancel: active.filter(t => t.cancel).map(t => t.id), ack, approvalMode, gatewayVersion: projectVersion, ...deviceMeta };
+      return {
+        jobs,
+        cancel: active.filter(t => t.cancel).map(t => t.id),
+        ack,
+        ...(ackResults.length ? { ackResults } : {}),
+        approvalMode,
+        gatewayVersion: projectVersion,
+        ...deviceMeta
+      };
     });
     if (reply) {
       this.emitTaskEvents(taskEvents);

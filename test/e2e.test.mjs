@@ -2782,4 +2782,112 @@ test('MCP resources/read resumes approved requests without duplicate approvals a
     await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
+
+test('Agent expired pending-result upload records pending_result_expired without false recovery and stops retrying (#63)', { timeout: 45000 }, async () => {
+  const temp = await realpath(await mkdtemp(join(tmpdir(), 'rcm-e2e-63-')));
+  const ws = join(temp, 'ws');
+  const stateDir = join(temp, 'state');
+  const pendingDir = join(stateDir, 'pending-results');
+  const cfg = join(temp, 'agent.local.json');
+  const db = join(temp, 'gateway.sqlite');
+  const p = await port();
+  const origin = `http://127.0.0.1:${p}`;
+
+  let gateway, agent;
+  try {
+    await Promise.all([
+      mkdir(ws, { recursive: true }),
+      mkdir(pendingDir, { mode: 0o700, recursive: true })
+    ]);
+    await writeFile(cfg, JSON.stringify({ gateway: origin, workspace: ws, stateDir, allowInsecureLoopback: true }));
+
+    const seed = new Store(db, { limits: { defaultResultTtlMinutes: 1 } });
+    const created = seed.createGoogleUser({ sub: 'e2e-63-sub', email: 'e2e63@example.com', displayName: 'E2E 63', avatarUrl: null, adminEmails: new Set() });
+    assert.equal(created.status, 'ok');
+    const user = created.user;
+    const devCred = secret();
+    const dev = seed.pair(seed.invite('box-63', ['read', 'write'], user.id, 'client'), devCred);
+    assert.ok(dev);
+    const oldBoot = randomUUID();
+    seed.sync(dev.id, oldBoot, process.platform, []);
+    const submitted = seed.submit(dev.id, 'dc_call', { tool: 'write_file', arguments: { path: join(ws, 'expired.txt'), content: 'x' } }, user.id);
+    assert.equal(seed.sync(dev.id, oldBoot, process.platform, []).jobs.length, 1);
+    seed.markOffline(dev.id, oldBoot);
+
+    // Age the interrupted task beyond the 1-minute retention window (90s ago)
+    const ninetySecondsAgo = Date.now() - 90_000;
+    seed.db.prepare('UPDATE tasks SET changed=? WHERE id=?').run(ninetySecondsAgo, submitted.id);
+    seed.db.close();
+
+    await writeFile(join(stateDir, 'identity.json'), JSON.stringify({ origin, id: dev.id, credential: devCred }), { mode: 0o600 });
+    await writeFile(join(pendingDir, `${submitted.id}.json`), JSON.stringify({
+      deviceId: dev.id,
+      origin,
+      boot: oldBoot,
+      savedAt: ninetySecondsAgo,
+      update: {
+        id: submitted.id,
+        seq: 2,
+        status: 'succeeded',
+        output: 'wrote expired.txt',
+        result: { content: [{ type: 'text', text: 'wrote expired.txt' }] },
+        boot: oldBoot
+      }
+    }), { mode: 0o600 });
+
+    const env = {
+      ...process.env,
+      STATE_DB: db,
+      PUBLIC_ORIGIN: origin,
+      ALLOW_INSECURE_LOOPBACK: '1',
+      PORT: String(p),
+      BIND_HOST: '127.0.0.1',
+      OWNER_KEY: secret(),
+      GOOGLE_CLIENT_ID: 'fixture-google-client',
+      GOOGLE_CLIENT_SECRET: 'fixture-google-secret',
+      RCM_RESULT_TTL_MINUTES: '1',
+      RCM_LONG_POLL_MS: '5000',
+      RCM_SYNC_WAIT_MS: '5000',
+      RCM_AGENT_LONG_POLL_MS: '5000'
+    };
+
+    gateway = start(['dist/gateway.js'], { env });
+    await until(async () => (await fetch(origin + '/healthz')).ok);
+
+    agent = start(['dist/agent.js', 'run', cfg], { env });
+    const eventsFile = join(stateDir, 'client-events.jsonl');
+
+    await until(async () => {
+      const files = await readdir(pendingDir).catch(() => []);
+      const evText = await readFile(eventsFile, 'utf8').catch(() => '');
+      return !files.includes(`${submitted.id}.json`) && evText.includes('pending_result_expired');
+    });
+
+    const events = (await readFile(eventsFile, 'utf8'))
+      .trim()
+      .split('\n')
+      .map(line => JSON.parse(line));
+    const expiredEvt = events.find(e => e.event === 'pending_result_expired' && e.taskId === submitted.id);
+    const recoveredEvt = events.find(e => e.event === 'pending_result_recovered' && e.taskId === submitted.id);
+    assert.ok(expiredEvt);
+    assert.ok(expiredEvt.code === 'payload_purged' || expiredEvt.code === 'retention_expired', `Unexpected code: ${expiredEvt.code}`);
+    assert.equal(recoveredEvt, undefined);
+    assert.match(agent.output(), /Discarded buffered result.*retention window expired/i);
+
+    const checkStore = new Store(db);
+    try {
+      const task = checkStore.task(submitted.id, user.id);
+      assert.equal(task?.status, 'interrupted');
+      assert.equal(task?.payload_purged, 1);
+      assert.equal(task?.output, null);
+      assert.equal(task?.mcp_result, null);
+      assert.equal(checkStore.getUserPlanStatus(user.id).used, 0);
+    } finally {
+      checkStore.db.close();
+    }
+  } finally {
+    await Promise.all([stop(agent), stop(gateway)]);
+    await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
 });

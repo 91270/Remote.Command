@@ -8,7 +8,8 @@ const event = z.strictObject({
   event: z.enum([
     'starting', 'core_ready', 'core_disconnected', 'core_retry', 'gateway_online',
     'gateway_unreachable', 'pairing_revoked', 'stopped',
-    'pending_result_save_failed', 'pending_result_load_failed', 'pending_result_evicted', 'pending_result_recovered'
+    'pending_result_save_failed', 'pending_result_load_failed', 'pending_result_evicted',
+    'pending_result_recovered', 'pending_result_duplicate', 'pending_result_expired', 'pending_result_unrecoverable'
   ]),
   pid: z.number().int().positive().optional(),
   taskId: z.uuid().optional(),
