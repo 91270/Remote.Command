@@ -384,6 +384,16 @@ test('OAuth + Streamable HTTP + Gateway + Agent + native tools, including reconn
     assert.match(approvalCardUI.contents[0].text, /批准执行/);
     assert.match(approvalCardUI.contents[0].text, /拒绝执行/);
     assert.equal(approvalCardUI.contents[0].text.includes(JSON.stringify(pkgVersion)), true);
+    const cachedReviewUI = await client.readResource({ uri: 'ui://remote-command/call-review.html?v=0.8.1' });
+    assert.equal(cachedReviewUI.contents[0].uri, 'ui://remote-command/call-review.html?v=0.8.1');
+    assert.equal(cachedReviewUI.contents[0].text.includes(JSON.stringify(pkgVersion)), true);
+    const cachedApprovalUI = await client.readResource({ uri: 'ui://remote-command/approval-card.html?v=0.8.2-beta.97' });
+    assert.equal(cachedApprovalUI.contents[0].uri, 'ui://remote-command/approval-card.html?v=0.8.2-beta.97');
+    assert.match(cachedApprovalUI.contents[0].text, /批准执行/);
+    assert.equal(cachedApprovalUI.contents[0].text.includes(JSON.stringify(pkgVersion)), true);
+    const unversionedApprovalUI = await client.readResource({ uri: 'ui://remote-command/approval-card.html' });
+    assert.equal(unversionedApprovalUI.contents[0].uri, 'ui://remote-command/approval-card.html');
+    await assert.rejects(client.readResource({ uri: 'ui://remote-command/approval-card.html?foo=bar' }));
     const input = { tool_name: 'write_file', arguments: { path: 'preview-only.txt', content: 'never queued' }, summary: 'Inspect the proposed write.' };
     const proposed = await client.callTool({ name: 'review_device_call', arguments: input });
     assert.deepEqual(proposed.structuredContent.arguments, input.arguments);

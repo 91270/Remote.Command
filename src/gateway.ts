@@ -362,6 +362,13 @@ function withResourceVersion(uri: string): string {
   }
   return uri;
 }
+function matchesVersionedUiResource(requestedUri: string, baseUri: string): boolean {
+  if (requestedUri === baseUri) return true;
+  if (!requestedUri.startsWith(`${baseUri}?`)) return false;
+  const query = new URLSearchParams(requestedUri.slice(baseUri.length + 1));
+  const keys = [...query.keys()];
+  return keys.length === 1 && keys[0] === 'v' && Boolean(query.get('v')?.trim());
+}
 function resolveDeviceResourceUri(requestedUri: string, availableResources: Array<{ uri: string }>): string | undefined {
   const clean = requestedUri.split('?', 1)[0]!;
   return availableResources.find(resource => resource.uri === requestedUri || resource.uri === clean)?.uri;
@@ -516,8 +523,8 @@ function mcp(auth: McpAuthContext, mcpSessionId?: string) {
   }));
   server.setRequestHandler(ListResourceTemplatesRequestSchema, async () => ({ resourceTemplates: [] }));
   server.setRequestHandler(ReadResourceRequestSchema, async ({ params }, { signal }) => {
-    if (params.uri === reviewUri || params.uri === reviewBaseUri) return { contents: [{ uri: params.uri, mimeType: reviewMime, text: reviewHtml }] };
-    if (params.uri === approvalCardUri || params.uri === approvalCardBaseUri) return { contents: [{ uri: params.uri, mimeType: reviewMime, text: approvalCardHtml }] };
+    if (matchesVersionedUiResource(params.uri, reviewBaseUri)) return { contents: [{ uri: params.uri, mimeType: reviewMime, text: reviewHtml }] };
+    if (matchesVersionedUiResource(params.uri, approvalCardBaseUri)) return { contents: [{ uri: params.uri, mimeType: reviewMime, text: approvalCardHtml }] };
     const device = selectedDevice();
     const deviceUri = resolveDeviceResourceUri(params.uri, store.catalog(device, userId).resources);
     if (!deviceUri) throw new Error('Unknown device resource.');
