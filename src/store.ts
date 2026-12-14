@@ -134,7 +134,13 @@ export function describeTaskOutcome(
     return { certainty: 'known', execution: 'executed', recoverable: false, recovered };
   }
   if (t.status === 'denied' || t.status === 'cancelled') {
-    return { certainty: 'known', execution: 'not_executed', recoverable: false, recovered };
+    return {
+      certainty: 'known',
+      execution: 'not_executed',
+      recoverable: false,
+      recovered,
+      ...(t.outcome_reason ? { reason: String(t.outcome_reason) } : {})
+    };
   }
   if (t.status === 'timed_out') {
     return {

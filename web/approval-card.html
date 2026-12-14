@@ -349,24 +349,41 @@
     approveBtn.disabled = disabled;
   }
 
+  function normalizeDisplayStatus(status, outcomeReason) {
+    if (status === 'denied' && outcomeReason === 'approval_expired') return 'timed_out';
+    return status;
+  }
+
+  function clearCountdown() {
+    countdownEl.hidden = true;
+    countdownEl.textContent = '';
+    countdownEl.classList.remove('expiring');
+  }
+
   function updateCountdown() {
     if (!current || current.status !== 'awaiting_approval' || !current.expires_at) {
-      countdownEl.hidden = true;
+      clearCountdown();
       return;
     }
     const diffMs = Date.parse(current.expires_at) - Date.now();
     if (!Number.isFinite(diffMs)) {
-      countdownEl.hidden = true;
+      clearCountdown();
       return;
     }
     countdownEl.hidden = false;
     if (diffMs <= 0) {
+      decided = true;
       countdownEl.textContent = '审批已过期';
       countdownEl.classList.add('expiring');
+      current = { ...current, status: 'timed_out' };
       setStatus('timed_out');
       setButtonsDisabled(true);
-      feedbackEl.textContent = '该审批请求已超过有效期，请在对话中重新发起操作。';
-      feedbackEl.className = 'banner warn';
+      denyBtn.hidden = true;
+      approveBtn.hidden = true;
+      rememberWrap.hidden = true;
+      const [fbText, fbClass] = feedbackForStatus('timed_out', 'initial');
+      feedbackEl.textContent = fbText;
+      feedbackEl.className = fbClass;
       feedbackEl.hidden = false;
       stopTimers();
       return;
@@ -408,11 +425,76 @@
     messageEl.textContent = '已完成操作，如对话未自动继续请回复「继续」。';
   }
 
+  function feedbackForStatus(status, source) {
+    if (status === 'queued' || status === 'dispatched' || status === 'running') {
+      if (source === 'external') return ['已检测到网页批准，设备正在执行，正在继续对话。', 'banner ok'];
+      if (source === 'inline') return ['已批准执行，正在等待设备运行并返回结果。', 'banner ok'];
+      return [`当前状态：${statusLabels[status]?.[0] || status}`, 'banner info'];
+    }
+    if (status === 'succeeded') {
+      return [source === 'external' ? '已在网页批准并执行完成，正在继续对话。' : '该操作已完成执行。', 'banner ok'];
+    }
+    if (status === 'failed') {
+      return [source === 'external' ? '操作已执行但返回失败，正在通知对话获取详细结果。' : '该操作执行失败，请查看返回结果。', 'banner warn'];
+    }
+    if (status === 'denied') {
+      if (source === 'external') return ['已在网页拒绝执行该操作。', 'banner warn'];
+      if (source === 'inline') return ['已拒绝执行，该操作未在设备上运行。', 'banner warn'];
+      return ['该操作已拒绝执行。', 'banner warn'];
+    }
+    if (status === 'cancelled') {
+      return ['该操作已取消，未继续执行。', 'banner info'];
+    }
+    if (status === 'timed_out') {
+      return ['该审批请求已过期，未在设备上执行。', 'banner warn'];
+    }
+    if (status === 'interrupted') {
+      return [source === 'external' ? '操作执行已中断，状态不确定，正在通知对话核对设备状态。' : '该操作已中断，状态不确定，请核对设备状态。', 'banner warn'];
+    }
+    return [`当前状态：${statusLabels[status]?.[0] || status}`, 'banner info'];
+  }
+
   function continuationPromptForStatus(status, callId) {
-    if (status === 'denied' || status === 'cancelled' || status === 'timed_out') {
+    if (status === 'denied') {
       return `已拒绝调用 ${callId}，请勿重试该操作并说明下一步建议。`;
     }
+    if (status === 'cancelled') {
+      return `已取消调用 ${callId}，请勿重试该操作并说明下一步建议。`;
+    }
+    if (status === 'timed_out') {
+      return `调用 ${callId} 的审批已过期，未执行该操作，请说明是否需要重新发起。`;
+    }
+    if (status === 'failed') {
+      return `调用 ${callId} 已执行失败，请调用 get_tool_result 查看失败原因并继续。`;
+    }
+    if (status === 'interrupted') {
+      return `调用 ${callId} 执行已中断，请调用 get_tool_result 确认状态，不要自动重试有副作用的操作。`;
+    }
     return `已批准调用 ${callId}，请调用 get_tool_result 获取执行结果并继续。`;
+  }
+
+  function classifyPollResponse(res) {
+    const meta = res?._meta?.remoteCommand || res?.meta?.remoteCommand;
+    if (meta && typeof meta === 'object') {
+      if (meta.lookup_error === true) return { kind: 'transient_error' };
+      if (typeof meta.status === 'string') {
+        return { kind: 'status', status: normalizeDisplayStatus(meta.status, meta.outcome_reason ?? null) };
+      }
+    }
+    const payload = extractToolPayload(res);
+    if (payload && typeof payload.status === 'string') {
+      return {
+        kind: 'status',
+        status: normalizeDisplayStatus(payload.status, payload.outcome?.reason ?? payload.outcome_reason ?? null)
+      };
+    }
+    if (res?.isError) {
+      if (payload && typeof payload.error === 'string' && Object.keys(payload).length === 1) {
+        return { kind: 'transient_error' };
+      }
+      return { kind: 'status', status: 'failed' };
+    }
+    return { kind: 'status', status: 'succeeded' };
   }
 
   function extractToolPayload(params) {
@@ -435,8 +517,10 @@
 
   function showCard(value) {
     if (!value || typeof value !== 'object' || !value.call_id) return;
-    current = value;
-    setStatus(value.status);
+    const displayStatus = normalizeDisplayStatus(value.status, value.outcome_reason ?? value.outcome?.reason ?? null);
+    const normalizedValue = displayStatus === value.status ? value : { ...value, status: displayStatus };
+    current = normalizedValue;
+    setStatus(displayStatus);
 
     deviceNameEl.textContent = value.device_name || value.device_id || '未知设备';
     if (value.workspace) {
@@ -493,77 +577,80 @@
     }
 
     const bridgeReady = hasToolBridge();
-    const canAct = !decided && value.status === 'awaiting_approval' && value.approval_source === 'remote' && bridgeReady;
-    denyBtn.hidden = !canAct && value.status !== 'awaiting_approval';
-    approveBtn.hidden = !canAct && value.status !== 'awaiting_approval';
+    const canAct = !decided && displayStatus === 'awaiting_approval' && normalizedValue.approval_source === 'remote' && bridgeReady;
+    denyBtn.hidden = !canAct && displayStatus !== 'awaiting_approval';
+    approveBtn.hidden = !canAct && displayStatus !== 'awaiting_approval';
     setButtonsDisabled(!canAct);
 
-    if (canAct && !value.outside_workspace && value.remember_candidate?.label) {
+    if (canAct && !normalizedValue.outside_workspace && normalizedValue.remember_candidate?.label) {
       rememberWrap.hidden = false;
       rememberCheck.checked = false;
-      rememberLabel.textContent = `在「智能审批」模式下记住本设备的「${value.remember_candidate.label}」`;
+      rememberLabel.textContent = `在「智能审批」模式下记住本设备的「${normalizedValue.remember_candidate.label}」`;
     } else {
       rememberWrap.hidden = true;
       rememberCheck.checked = false;
       rememberLabel.textContent = '';
     }
 
-    if (value.status !== 'awaiting_approval') {
+    if (displayStatus !== 'awaiting_approval') {
       decided = true;
       stopTimers();
-      feedbackEl.textContent = value.status === 'denied'
-        ? '该操作已拒绝执行。'
-        : value.status === 'succeeded'
-          ? '该操作已完成执行。'
-          : `当前状态：${statusLabels[value.status]?.[0] || value.status}`;
-      feedbackEl.className = value.status === 'denied' ? 'banner warn' : (value.status === 'succeeded' ? 'banner ok' : 'banner info');
+      clearCountdown();
+      const [fbText, fbClass] = feedbackForStatus(displayStatus, 'initial');
+      feedbackEl.textContent = fbText;
+      feedbackEl.className = fbClass;
       feedbackEl.hidden = false;
     } else {
       feedbackEl.hidden = true;
-      if (!bridgeReady && value.approval_url) {
+      if (!bridgeReady && normalizedValue.approval_url) {
         messageEl.textContent = '当前环境不支持卡片内直接操作，请点击「浏览器打开」完成审批。';
       } else {
         messageEl.textContent = '';
       }
       updateCountdown();
       if (!countdownTimer) countdownTimer = setInterval(updateCountdown, 1000);
-      if (bridgeReady && !pollTimer) startExternalPoll(value.call_id);
+      if (bridgeReady && !pollTimer) startExternalPoll(normalizedValue.call_id);
     }
   }
 
   function startExternalPoll(callId) {
     pollCount = 0;
+    let pollInFlight = false;
     pollTimer = setInterval(async () => {
       if (decided || !current || current.call_id !== callId) {
         stopTimers();
         return;
       }
+      if (pollInFlight) return;
       if (++pollCount > 100) {
         stopTimers();
         return;
       }
+      pollInFlight = true;
       try {
         const res = await callHostTool('get_tool_result', { call_id: callId });
-        if (decided || res?.isError) return;
-        const payload = extractToolPayload(res);
-        const nextStatus = payload && typeof payload.status === 'string' ? payload.status : 'succeeded';
-        if (nextStatus === 'awaiting_approval') return;
+        if (decided) return;
+        const classified = classifyPollResponse(res);
+        if (classified.kind === 'transient_error' || classified.status === 'awaiting_approval') return;
+        const nextStatus = classified.status;
         decided = true;
         stopTimers();
+        clearCountdown();
         current = { ...current, status: nextStatus };
         setStatus(nextStatus);
         rememberWrap.hidden = true;
         setButtonsDisabled(true);
         denyBtn.hidden = true;
         approveBtn.hidden = true;
-        feedbackEl.textContent = nextStatus === 'denied'
-          ? '已在网页拒绝执行该操作。'
-          : '已检测到网页确认完成，正在继续对话。';
-        feedbackEl.className = nextStatus === 'denied' ? 'banner warn' : 'banner ok';
+        const [fbText, fbClass] = feedbackForStatus(nextStatus, 'external');
+        feedbackEl.textContent = fbText;
+        feedbackEl.className = fbClass;
         feedbackEl.hidden = false;
         await sendContinuation(continuationPromptForStatus(nextStatus, callId));
       } catch {
         // Ignore transient poll errors while waiting
+      } finally {
+        pollInFlight = false;
       }
     }, 3000);
   }
@@ -588,16 +675,19 @@
       const updated = extractToolPayload(res) || {};
       decided = true;
       stopTimers();
-      const nextStatus = updated.status || (decision === 'approve' ? 'queued' : 'denied');
+      clearCountdown();
+      const nextStatus = normalizeDisplayStatus(
+        updated.status || (decision === 'approve' ? 'queued' : 'denied'),
+        updated.outcome?.reason ?? updated.outcome_reason ?? null
+      );
       current = { ...current, status: nextStatus };
       setStatus(nextStatus);
       rememberWrap.hidden = true;
       denyBtn.hidden = true;
       approveBtn.hidden = true;
-      feedbackEl.textContent = decision === 'approve'
-        ? '已批准执行，正在等待设备运行并返回结果。'
-        : '已拒绝执行，该操作未在设备上运行。';
-      feedbackEl.className = decision === 'approve' ? 'banner ok' : 'banner warn';
+      const [fbText, fbClass] = feedbackForStatus(nextStatus, 'inline');
+      feedbackEl.textContent = fbText;
+      feedbackEl.className = fbClass;
       feedbackEl.hidden = false;
       await sendContinuation(continuationPromptForStatus(nextStatus, current.call_id));
     } catch (err) {

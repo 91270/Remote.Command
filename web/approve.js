@@ -115,10 +115,17 @@ function setActionButtonsDisabled(disabled) {
   if (confirmBtn) confirmBtn.disabled = disabled;
 }
 
+function normalizeTaskStatus(task) {
+  const status = task?.status;
+  const reason = task?.outcome?.reason ?? task?.outcome_reason ?? null;
+  if (status === 'denied' && reason === 'approval_expired') return 'timed_out';
+  return status;
+}
+
 function updateCountdownUI() {
   const el = byId('approve-countdown');
   if (!el || !currentTask) return;
-  if (currentTask.status !== 'awaiting_approval') {
+  if (normalizeTaskStatus(currentTask) !== 'awaiting_approval') {
     el.textContent = '';
     el.classList.remove('expiring');
     return;
@@ -145,7 +152,8 @@ function updateCountdownUI() {
 
 function renderTask(task) {
   currentTask = task;
-  setStatusPill(task.status);
+  const displayStatus = normalizeTaskStatus(task);
+  setStatusPill(displayStatus);
 
   byId('approve-device').textContent = task.deviceName || task.device || '未知设备';
   const wsEl = byId('approve-workspace');
@@ -202,7 +210,7 @@ function renderTask(task) {
     byId('approve-digest').textContent = digestText;
   }
 
-  const canAct = task.status === 'awaiting_approval' && task.approvalSource === 'remote';
+  const canAct = displayStatus === 'awaiting_approval' && task.approvalSource === 'remote';
   const rememberWrap = byId('approve-remember-wrap');
   const rememberCheck = byId('approve-remember');
   const rememberLabel = byId('approve-remember-label');
@@ -225,17 +233,17 @@ function renderTask(task) {
   const noticeEl = byId('approve-result-notice');
   const footerNote = byId('approve-footer-note');
   if (!canAct && noticeEl) {
-    if (task.status === 'denied') {
+    if (displayStatus === 'denied') {
       noticeEl.textContent = '已拒绝执行，该操作未在设备上运行。';
       noticeEl.className = 'notice warning';
-    } else if (task.status === 'succeeded') {
+    } else if (displayStatus === 'succeeded') {
       noticeEl.textContent = '该操作已批准并执行完成。';
       noticeEl.className = 'notice ok';
-    } else if (task.status === 'failed' || task.status === 'interrupted' || task.status === 'timed_out') {
-      noticeEl.textContent = `该请求当前状态为「${statusInfo[task.status]?.label || task.status}」，已无需审批。`;
+    } else if (displayStatus === 'failed' || displayStatus === 'interrupted' || displayStatus === 'timed_out') {
+      noticeEl.textContent = `该请求当前状态为「${statusInfo[displayStatus]?.label || displayStatus}」，已无需审批。`;
       noticeEl.className = 'notice warning';
     } else {
-      noticeEl.textContent = `该请求当前状态为「${statusInfo[task.status]?.label || task.status}」，已无需审批。`;
+      noticeEl.textContent = `该请求当前状态为「${statusInfo[displayStatus]?.label || displayStatus}」，已无需审批。`;
       noticeEl.className = 'notice info';
     }
     noticeEl.hidden = false;
@@ -264,16 +272,22 @@ async function pollPostApproval(taskId) {
       const { res, body } = await fetchJson(`tasks/${taskId}`);
       if (!res.ok) return;
       currentTask = body;
-      setStatusPill(body.status);
-      if (body.status === 'succeeded' || body.status === 'failed' || body.status === 'denied' || body.status === 'cancelled') {
+      const nextStatus = normalizeTaskStatus(body);
+      setStatusPill(nextStatus);
+      if (nextStatus === 'succeeded' || nextStatus === 'failed' || nextStatus === 'denied' || nextStatus === 'cancelled' || nextStatus === 'timed_out' || nextStatus === 'interrupted') {
         clearInterval(pollTimer);
         pollTimer = null;
+        const countdownEl = byId('approve-countdown');
+        if (countdownEl) {
+          countdownEl.textContent = '';
+          countdownEl.classList.remove('expiring');
+        }
         const noticeEl = byId('approve-result-notice');
         if (noticeEl) {
-          noticeEl.textContent = body.status === 'succeeded'
+          noticeEl.textContent = nextStatus === 'succeeded'
             ? '操作已批准并执行完成，可关闭此页面返回对话。'
-            : `操作已结束（${statusInfo[body.status]?.label || body.status}），可关闭此页面返回对话。`;
-          noticeEl.className = body.status === 'succeeded' ? 'notice ok' : 'notice warning';
+            : `操作已结束（${statusInfo[nextStatus]?.label || nextStatus}），可关闭此页面返回对话。`;
+          noticeEl.className = nextStatus === 'succeeded' ? 'notice ok' : 'notice warning';
           noticeEl.hidden = false;
         }
       }
@@ -305,7 +319,13 @@ async function submitDecision(decision) {
     }
     stopTimers();
     currentTask = { ...currentTask, ...body };
-    setStatusPill(currentTask.status);
+    const decidedStatus = normalizeTaskStatus(currentTask);
+    setStatusPill(decidedStatus);
+    const countdownEl = byId('approve-countdown');
+    if (countdownEl) {
+      countdownEl.textContent = '';
+      countdownEl.classList.remove('expiring');
+    }
     const rememberWrap = byId('approve-remember-wrap');
     if (rememberWrap) rememberWrap.hidden = true;
     const noticeEl = byId('approve-result-notice');

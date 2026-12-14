@@ -888,6 +888,9 @@ test('store: disconnect recovery, deduplication, uncertain outcomes, and non-rec
     assert.deepEqual(describeTaskOutcome({ status: 'denied', output: 'Denied', outcome_reason: null, result_recovered: 0 }), {
       certainty: 'known', execution: 'not_executed', recoverable: false, recovered: false
     });
+    assert.deepEqual(describeTaskOutcome({ status: 'denied', output: 'Remote approval expired.', outcome_reason: 'approval_expired', result_recovered: 0 }), {
+      certainty: 'known', execution: 'not_executed', recoverable: false, recovered: false, reason: 'approval_expired'
+    });
 
     // 5. Revoked device tasks cannot be reconciled
     const tRevoked = db.submit(dev.id, 'dc_call', { tool: 'write_file', arguments: { path: 'd.txt', content: '4' } }, userId);

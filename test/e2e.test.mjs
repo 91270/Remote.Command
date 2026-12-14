@@ -2397,4 +2397,389 @@ test('MCP session isolation keeps concurrent select_device targets separate acro
     await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
+
+test('get_tool_result reports _meta.remoteCommand across failed, cancelled, expired, and unknown calls (#64)', { timeout: 45000 }, async () => {
+  const temp = await realpath(await mkdtemp(join(tmpdir(), 'rcm-e2e-64-')));
+  const ws = join(temp, 'ws');
+  const stateDir = join(temp, 'state');
+  const cfg = join(temp, 'agent.local.json');
+  const db = join(temp, 'gateway.sqlite');
+  const p = await port();
+  const origin = `http://127.0.0.1:${p}`;
+
+  let gateway, agent, client;
+  try {
+    await Promise.all([
+      mkdir(ws, { recursive: true }),
+      mkdir(stateDir, { mode: 0o700, recursive: true })
+    ]);
+    await writeFile(cfg, JSON.stringify({ gateway: origin, workspace: ws, stateDir, allowInsecureLoopback: true }));
+
+    const accessTok = secret(), dashTok = secret(), dashCsrf = secret();
+    const seed = new Store(db);
+    const created = seed.createGoogleUser({ sub: 'e2e-64-sub', email: 'e2e64@example.com', displayName: 'E2E 64', avatarUrl: null, adminEmails: new Set() });
+    assert.equal(created.status, 'ok');
+    const user = created.user;
+    seed.putAuth(accessTok, 'access', 3600_000, { userId: user.id, scope: 'remote:use' });
+    seed.putAuth(dashTok, 'dashboard', 3600_000, { userId: user.id, username: user.email, role: user.role, csrf: dashCsrf });
+    seed.db.close();
+
+    const env = {
+      ...process.env,
+      STATE_DB: db,
+      PUBLIC_ORIGIN: origin,
+      ALLOW_INSECURE_LOOPBACK: '1',
+      PORT: String(p),
+      BIND_HOST: '127.0.0.1',
+      OWNER_KEY: secret(),
+      GOOGLE_CLIENT_ID: 'fixture-google-client',
+      GOOGLE_CLIENT_SECRET: 'fixture-google-secret',
+      RCM_LONG_POLL_MS: '5000',
+      RCM_SYNC_WAIT_MS: '5000',
+      RCM_AGENT_LONG_POLL_MS: '5000'
+    };
+
+    gateway = start(['dist/gateway.js'], { env });
+    await until(async () => (await fetch(origin + '/healthz')).ok);
+
+    const dashHeaders = { Cookie: `rcm_dashboard=${dashTok}`, 'X-CSRF-Token': dashCsrf, 'Content-Type': 'application/json', Origin: origin };
+    const invRes = await fetch(`${origin}/manage/api/invites`, {
+      method: 'POST',
+      headers: dashHeaders,
+      body: JSON.stringify({ name: 'box-64', remoteApprovalMode: 'ask' })
+    });
+    assert.equal(invRes.status, 201);
+    const { token: invite } = await invRes.json();
+    const credential = secret();
+    const pairRes = await fetch(`${origin}/device/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ invite, credential })
+    });
+    assert.equal(pairRes.status, 201);
+    const { id: devId } = await pairRes.json();
+    await writeFile(join(stateDir, 'identity.json'), JSON.stringify({ origin, id: devId, credential }), { mode: 0o600 });
+
+    agent = start(['dist/agent.js', 'run', cfg], { env });
+    await until(async () => {
+      const ov = await (await fetch(origin + '/manage/api/overview', { headers: { Cookie: `rcm_dashboard=${dashTok}` } })).json();
+      const d = ov.devices?.find(x => x.id === devId);
+      return d?.online && d?.policySyncStatus === 'synced';
+    });
+
+    client = new Client({ name: 'e2e-64-client', version: '1.0.0' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(origin + '/mcp'), { requestInit: { headers: jwt(accessTok) } }));
+
+    // 1. Web approval followed by immediate tool execution failure preserves isError=true and reports status='failed' in _meta.remoteCommand
+    const failPending = JSON.parse((await client.callTool({
+      name: 'read_file',
+      arguments: { device_id: devId, path: join(ws, 'does-not-exist-64.txt') }
+    })).content[0].text);
+    assert.equal(failPending.status, 'awaiting_approval');
+    const approveFailRes = await fetch(`${origin}/manage/api/tasks/${failPending.call_id}/approve`, {
+      method: 'POST',
+      headers: dashHeaders,
+      body: JSON.stringify({ digest: failPending.args_digest })
+    });
+    assert.equal(approveFailRes.status, 200);
+    const failedResult = await until(async () => {
+      const r = await client.callTool({ name: 'get_tool_result', arguments: { call_id: failPending.call_id } });
+      return r._meta?.remoteCommand?.status === 'failed' ? r : null;
+    });
+    assert.equal(failedResult.isError, true);
+    assert.equal(failedResult._meta?.remoteCommand?.call_id, failPending.call_id);
+    assert.equal(failedResult._meta?.remoteCommand?.status, 'failed');
+
+    // 2. Cancelled pending task reports status='cancelled'
+    const cancelPending = JSON.parse((await client.callTool({
+      name: 'read_file',
+      arguments: { device_id: devId, path: join(ws, 'cancel-64.txt') }
+    })).content[0].text);
+    assert.equal(cancelPending.status, 'awaiting_approval');
+    await client.callTool({ name: 'cancel_tool_call', arguments: { call_id: cancelPending.call_id } });
+    const cancelledRes = await client.callTool({ name: 'get_tool_result', arguments: { call_id: cancelPending.call_id } });
+    assert.equal(cancelledRes._meta?.remoteCommand?.status, 'cancelled');
+
+    // 3. Expired pending task reports status='denied' + outcome_reason='approval_expired'
+    const expirePending = JSON.parse((await client.callTool({
+      name: 'read_file',
+      arguments: { device_id: devId, path: join(ws, 'expire-64.txt') }
+    })).content[0].text);
+    const patchStore = new Store(db);
+    try {
+      patchStore.db.prepare('UPDATE tasks SET approval_expires_at=? WHERE id=?').run(Date.now() - 1_000, expirePending.call_id);
+    } finally {
+      patchStore.db.close();
+    }
+    const expireApproveRes = await fetch(`${origin}/manage/api/tasks/${expirePending.call_id}/approve`, {
+      method: 'POST',
+      headers: dashHeaders,
+      body: JSON.stringify({ digest: expirePending.args_digest })
+    });
+    assert.equal(expireApproveRes.status, 409);
+    const expiredDetail = await (await fetch(`${origin}/manage/api/tasks/${expirePending.call_id}`, { headers: { Cookie: `rcm_dashboard=${dashTok}` } })).json();
+    assert.equal(expiredDetail.status, 'denied');
+    assert.equal(expiredDetail.outcome?.reason, 'approval_expired');
+    const expiredCard = await client.callTool({ name: 'show_approval_card', arguments: { call_id: expirePending.call_id } });
+    assert.equal(expiredCard.structuredContent.status, 'denied');
+    assert.equal(expiredCard.structuredContent.outcome_reason, 'approval_expired');
+    const expiredRes = await client.callTool({ name: 'get_tool_result', arguments: { call_id: expirePending.call_id } });
+    assert.equal(expiredRes._meta?.remoteCommand?.status, 'denied');
+    assert.equal(expiredRes._meta?.remoteCommand?.outcome_reason, 'approval_expired');
+
+    // 4. Unknown call_id returns lookup_error=true
+    const missingRes = await client.callTool({ name: 'get_tool_result', arguments: { call_id: randomUUID() } });
+    assert.equal(missingRes.isError, true);
+    assert.equal(missingRes._meta?.remoteCommand?.lookup_error, true);
+  } finally {
+    await client?.close().catch(() => {});
+    await Promise.all([stop(agent), stop(gateway)]);
+    await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test('MCP resources/read resumes approved requests without duplicate approvals across modes, sessions, and devices (#65)', { timeout: 60000 }, async () => {
+  const temp = await realpath(await mkdtemp(join(tmpdir(), 'rcm-e2e-65-')));
+  const wsA = join(temp, 'ws-a'), wsB = join(temp, 'ws-b');
+  const stateA = join(temp, 'state-a'), stateB = join(temp, 'state-b');
+  const cfgA = join(temp, 'agent-a.local.json'), cfgB = join(temp, 'agent-b.local.json');
+  const db = join(temp, 'gateway.sqlite');
+  const p = await port();
+  const origin = `http://127.0.0.1:${p}`;
+
+  let gateway, agentA, agentB, clientA, clientA2, clientB;
+  try {
+    await Promise.all([
+      mkdir(wsA, { recursive: true }),
+      mkdir(wsB, { recursive: true }),
+      mkdir(stateA, { mode: 0o700, recursive: true }),
+      mkdir(stateB, { mode: 0o700, recursive: true })
+    ]);
+    await writeFile(cfgA, JSON.stringify({ gateway: origin, workspace: wsA, stateDir: stateA, allowInsecureLoopback: true }));
+    await writeFile(cfgB, JSON.stringify({ gateway: origin, workspace: wsB, stateDir: stateB, allowInsecureLoopback: true }));
+
+    const accessTok = secret(), dashTok = secret(), dashCsrf = secret();
+    const seed = new Store(db);
+    const created = seed.createGoogleUser({ sub: 'e2e-65-sub', email: 'e2e65@example.com', displayName: 'E2E 65', avatarUrl: null, adminEmails: new Set() });
+    assert.equal(created.status, 'ok');
+    const user = created.user;
+    seed.putAuth(accessTok, 'access', 3600_000, { userId: user.id, scope: 'remote:use' });
+    seed.putAuth(dashTok, 'dashboard', 3600_000, { userId: user.id, username: user.email, role: user.role, csrf: dashCsrf });
+    seed.db.close();
+
+    const env = {
+      ...process.env,
+      STATE_DB: db,
+      PUBLIC_ORIGIN: origin,
+      ALLOW_INSECURE_LOOPBACK: '1',
+      PORT: String(p),
+      BIND_HOST: '127.0.0.1',
+      OWNER_KEY: secret(),
+      GOOGLE_CLIENT_ID: 'fixture-google-client',
+      GOOGLE_CLIENT_SECRET: 'fixture-google-secret',
+      RCM_LONG_POLL_MS: '5000',
+      RCM_SYNC_WAIT_MS: '5000',
+      RCM_AGENT_LONG_POLL_MS: '5000'
+    };
+
+    gateway = start(['dist/gateway.js'], { env });
+    await until(async () => (await fetch(origin + '/healthz')).ok);
+
+    const dashHeaders = { Cookie: `rcm_dashboard=${dashTok}`, 'X-CSRF-Token': dashCsrf, 'Content-Type': 'application/json', Origin: origin };
+    const pairDevice = async (name, stateDir, remoteApprovalMode) => {
+      const invRes = await fetch(`${origin}/manage/api/invites`, {
+        method: 'POST',
+        headers: dashHeaders,
+        body: JSON.stringify({ name, remoteApprovalMode })
+      });
+      assert.equal(invRes.status, 201);
+      const { token: invite } = await invRes.json();
+      const credential = secret();
+      const pairRes = await fetch(`${origin}/device/pair`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ invite, credential })
+      });
+      assert.equal(pairRes.status, 201);
+      const { id } = await pairRes.json();
+      await writeFile(join(stateDir, 'identity.json'), JSON.stringify({ origin, id, credential }), { mode: 0o600 });
+      return id;
+    };
+
+    const devA = await pairDevice('box-65-a', stateA, 'full');
+    const devB = await pairDevice('box-65-b', stateB, 'ask');
+
+    agentA = start(['dist/agent.js', 'run', cfgA], { env });
+    agentB = start(['dist/agent.js', 'run', cfgB], { env });
+    await until(async () => {
+      const ov = await (await fetch(origin + '/manage/api/overview', { headers: { Cookie: `rcm_dashboard=${dashTok}` } })).json();
+      const a = ov.devices?.find(d => d.id === devA);
+      const b = ov.devices?.find(d => d.id === devB);
+      return a?.online && a?.policySyncStatus === 'synced' && b?.online && b?.policySyncStatus === 'synced';
+    });
+
+    clientA = new Client({ name: 'res-client-a', version: '1.0.0' });
+    clientA2 = new Client({ name: 'res-client-a2', version: '1.0.0' });
+    clientB = new Client({ name: 'res-client-b', version: '1.0.0' });
+    await Promise.all([
+      clientA.connect(new StreamableHTTPClientTransport(new URL(origin + '/mcp'), { requestInit: { headers: jwt(accessTok) } })),
+      clientA2.connect(new StreamableHTTPClientTransport(new URL(origin + '/mcp'), { requestInit: { headers: jwt(accessTok) } })),
+      clientB.connect(new StreamableHTTPClientTransport(new URL(origin + '/mcp'), { requestInit: { headers: jwt(accessTok) } }))
+    ]);
+    await clientA.callTool({ name: 'select_device', arguments: { device_id: devA } });
+    await clientA2.callTool({ name: 'select_device', arguments: { device_id: devA } });
+    await clientB.callTool({ name: 'select_device', arguments: { device_id: devB } });
+
+    const listRes = await clientA.listResources();
+    const filePreviewUri = listRes.resources.find(r => r.uri.startsWith('ui://remote-command/file-preview'))?.uri;
+    const configEditorUri = listRes.resources.find(r => r.uri.startsWith('ui://remote-command/config-editor'))?.uri;
+    assert.ok(filePreviewUri && configEditorUri);
+
+    const countResourceTasks = deviceId => {
+      const s = new Store(db);
+      try {
+        return s.recentTaskSummaries(100, deviceId, user.id).filter(t => t.operation === 'dc_resource').length;
+      } finally {
+        s.db.close();
+      }
+    };
+    const extractApprovalTaskId = err => {
+      const match = /\/approve\/([0-9a-f-]{36})/i.exec(String(err?.message ?? err));
+      assert.ok(match, `Expected approval URL in error, got: ${err?.message ?? err}`);
+      return match[1];
+    };
+    const approveTaskAndWait = async taskId => {
+      const detail = await (await fetch(`${origin}/manage/api/tasks/${taskId}`, { headers: { Cookie: `rcm_dashboard=${dashTok}` } })).json();
+      const approveRes = await fetch(`${origin}/manage/api/tasks/${taskId}/approve`, {
+        method: 'POST',
+        headers: dashHeaders,
+        body: JSON.stringify({ digest: detail.approvalDigest })
+      });
+      assert.equal(approveRes.status, 200);
+      await until(async () => {
+        const updated = await (await fetch(`${origin}/manage/api/tasks/${taskId}`, { headers: { Cookie: `rcm_dashboard=${dashTok}` } })).json();
+        return updated.status === 'succeeded';
+      });
+    };
+
+    // 1. Full mode: both resources succeed directly
+    const fullPreview = await clientA.readResource({ uri: filePreviewUri });
+    assert.equal(fullPreview.contents[0].uri, filePreviewUri);
+    assert.ok(fullPreview.contents[0].text.length > 40000);
+    const fullConfig = await clientA.readResource({ uri: configEditorUri });
+    assert.equal(fullConfig.contents[0].uri, configEditorUri);
+
+    // 2. Smart mode: both read-only resources succeed without approval
+    assert.equal((await fetch(`${origin}/manage/api/devices/${devA}/remote-approval-mode`, {
+      method: 'POST', headers: dashHeaders, body: JSON.stringify({ remoteApprovalMode: 'smart' })
+    })).status, 200);
+    const smartPreview = await clientA.readResource({ uri: filePreviewUri });
+    assert.equal(smartPreview.contents[0].uri, filePreviewUri);
+    const smartConfig = await clientA.readResource({ uri: configEditorUri });
+    assert.equal(smartConfig.contents[0].uri, configEditorUri);
+
+    // 3. Ask mode: file-preview and config-editor require approval once, resume without creating a duplicate task, and never widen future authorization
+    assert.equal((await fetch(`${origin}/manage/api/devices/${devA}/remote-approval-mode`, {
+      method: 'POST', headers: dashHeaders, body: JSON.stringify({ remoteApprovalMode: 'ask' })
+    })).status, 200);
+
+    const beforeAskCount = countResourceTasks(devA);
+    let err1;
+    await assert.rejects(() => clientA.readResource({ uri: filePreviewUri }), e => { err1 = e; return true; });
+    const taskId1 = extractApprovalTaskId(err1);
+    assert.equal(countResourceTasks(devA), beforeAskCount + 1);
+
+    // Retry before approval returns the exact same taskId without creating Task B
+    let errRetryBefore;
+    await assert.rejects(() => clientA.readResource({ uri: filePreviewUri }), e => { errRetryBefore = e; return true; });
+    assert.equal(extractApprovalTaskId(errRetryBefore), taskId1);
+    assert.equal(countResourceTasks(devA), beforeAskCount + 1);
+
+    await approveTaskAndWait(taskId1);
+    const resumedPreview = await clientA.readResource({ uri: filePreviewUri });
+    assert.equal(resumedPreview.contents[0].uri, filePreviewUri);
+    assert.ok(resumedPreview.contents[0].text.length > 40000);
+    assert.equal(countResourceTasks(devA), beforeAskCount + 1);
+
+    // Next fresh read of the same resource requires its own independent approval
+    let err2;
+    await assert.rejects(() => clientA.readResource({ uri: filePreviewUri }), e => { err2 = e; return true; });
+    const taskId2 = extractApprovalTaskId(err2);
+    assert.notEqual(taskId2, taskId1);
+    assert.equal(countResourceTasks(devA), beforeAskCount + 2);
+    await approveTaskAndWait(taskId2);
+    const resumedPreview2 = await clientA.readResource({ uri: filePreviewUri });
+    assert.equal(resumedPreview2.contents[0].uri, filePreviewUri);
+
+    // Config-editor resource also resumes without duplicating tasks
+    let errCfg;
+    await assert.rejects(() => clientA.readResource({ uri: configEditorUri }), e => { errCfg = e; return true; });
+    const cfgTaskId = extractApprovalTaskId(errCfg);
+    const countAfterCfgSubmit = countResourceTasks(devA);
+    await approveTaskAndWait(cfgTaskId);
+    const resumedCfg = await clientA.readResource({ uri: configEditorUri });
+    assert.equal(resumedCfg.contents[0].uri, configEditorUri);
+    assert.equal(countResourceTasks(devA), countAfterCfgSubmit);
+
+    // 4. Denied and expired resource requests report outcome on retry without spawning duplicate approvals
+    let errDeny;
+    await assert.rejects(() => clientA.readResource({ uri: filePreviewUri }), e => { errDeny = e; return true; });
+    const denyTaskId = extractApprovalTaskId(errDeny);
+    const denyDetail = await (await fetch(`${origin}/manage/api/tasks/${denyTaskId}`, { headers: { Cookie: `rcm_dashboard=${dashTok}` } })).json();
+    assert.equal((await fetch(`${origin}/manage/api/tasks/${denyTaskId}/deny`, {
+      method: 'POST', headers: dashHeaders, body: JSON.stringify({ digest: denyDetail.approvalDigest })
+    })).status, 200);
+    const countBeforeDenyRetry = countResourceTasks(devA);
+    await assert.rejects(() => clientA.readResource({ uri: filePreviewUri }), /denied/i);
+    assert.equal(countResourceTasks(devA), countBeforeDenyRetry);
+
+    let errExp;
+    await assert.rejects(() => clientA.readResource({ uri: filePreviewUri }), e => { errExp = e; return true; });
+    const expTaskId = extractApprovalTaskId(errExp);
+    const expStore = new Store(db);
+    try {
+      expStore.db.prepare('UPDATE tasks SET approval_expires_at=? WHERE id=?').run(Date.now() - 1_000, expTaskId);
+    } finally {
+      expStore.db.close();
+    }
+    const expDetail = await (await fetch(`${origin}/manage/api/tasks/${expTaskId}`, { headers: { Cookie: `rcm_dashboard=${dashTok}` } })).json();
+    assert.equal((await fetch(`${origin}/manage/api/tasks/${expTaskId}/approve`, {
+      method: 'POST', headers: dashHeaders, body: JSON.stringify({ digest: expDetail.approvalDigest })
+    })).status, 409);
+    const countBeforeExpRetry = countResourceTasks(devA);
+    await assert.rejects(() => clientA.readResource({ uri: filePreviewUri }), /expired/i);
+    assert.equal(countResourceTasks(devA), countBeforeExpRetry);
+
+    // 5. Session & device isolation + single-use concurrent retry protection
+    let errIso;
+    await assert.rejects(() => clientA.readResource({ uri: filePreviewUri }), e => { errIso = e; return true; });
+    const isoTaskId = extractApprovalTaskId(errIso);
+    await approveTaskAndWait(isoTaskId);
+
+    // Different MCP session on the same device (clientA2) and different device (clientB) cannot steal isoTaskId
+    let errA2, errB;
+    await assert.rejects(() => clientA2.readResource({ uri: filePreviewUri }), e => { errA2 = e; return true; });
+    await assert.rejects(() => clientB.readResource({ uri: filePreviewUri }), e => { errB = e; return true; });
+    assert.notEqual(extractApprovalTaskId(errA2), isoTaskId);
+    assert.notEqual(extractApprovalTaskId(errB), isoTaskId);
+
+    // Concurrent retries on clientA deliver isoTaskId strictly once; the second request requires its own approval
+    const concurrent = await Promise.allSettled([
+      clientA.readResource({ uri: filePreviewUri }),
+      clientA.readResource({ uri: filePreviewUri })
+    ]);
+    const fulfilled = concurrent.filter(r => r.status === 'fulfilled');
+    const rejected = concurrent.filter(r => r.status === 'rejected');
+    assert.equal(fulfilled.length, 1);
+    assert.equal(rejected.length, 1);
+    assert.equal(fulfilled[0].value.contents[0].uri, filePreviewUri);
+    assert.match(String(rejected[0].reason?.message ?? rejected[0].reason), /Approval required/);
+  } finally {
+    await clientA?.close().catch(() => {});
+    await clientA2?.close().catch(() => {});
+    await clientB?.close().catch(() => {});
+    await Promise.all([stop(agentA), stop(agentB), stop(gateway)]);
+    await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
 });

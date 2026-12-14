@@ -19,6 +19,7 @@ import { SyncHub } from './sync-hub.js';
 import { Dashboard, type SystemHealthSnapshot } from './dashboard.js';
 import { DeviceFlow } from './device-flow.js';
 import { McpSessionDeviceStore, isInitializeMessage, parseMcpSessionId } from './mcp-sessions.js';
+import { PendingResourceReadTracker } from './resource-reads.js';
 import {
   dcCapability, endpoint, uuid, sync, errorText, terminal, catalog, projectVersion, secret,
   defaultLongPollMs, maxLongPollMs, defaultSyncWaitMs, maxSyncWaitMs,
@@ -92,6 +93,7 @@ const configuredMaxUserWaiting = boundedInt(env.RCM_MAX_USER_WAITING, maxUserWai
 const taskLeaseMs = boundedInt(env.RCM_TASK_LEASE_MS, defaultTaskLeaseMs, 1000, maxTaskLifetimeMs, 'RCM_TASK_LEASE_MS');
 const mcpSessionTtlMinutes = boundedInt(env.RCM_MCP_SESSION_TTL_MINUTES, 24 * 60, 1, 43_200, 'RCM_MCP_SESSION_TTL_MINUTES');
 const mcpSessions = new McpSessionDeviceStore({ ttlMs: mcpSessionTtlMinutes * 60_000 });
+const pendingResourceReads = new PendingResourceReadTracker({ ttlMs: Math.max(resultTtlMinutes, 10) * 60_000 });
 const stateFile = env.STATE_DB ?? 'state/gateway.sqlite';
 const stateDirectory = dirname(stateFile);
 const logger = new RotatingLogger({
@@ -284,6 +286,18 @@ function currentCatalog(device?: string, userId?: string) {
 }
 const asSchema = (s: z.ZodType) => z.toJSONSchema(s, { target: 'draft-07' }) as Tool['inputSchema'];
 const result = (value: unknown, isError = false) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value) }], ...(isError ? { isError } : {}) });
+function attachToolResultMeta<T extends Record<string, unknown>>(response: T, remoteCommand: Record<string, unknown>): T & { _meta: Record<string, unknown> } {
+  const existingMeta = response._meta && typeof response._meta === 'object' && !Array.isArray(response._meta)
+    ? response._meta as Record<string, unknown>
+    : {};
+  return {
+    ...response,
+    _meta: {
+      ...existingMeta,
+      remoteCommand
+    }
+  };
+}
 const deviceSelection = z.strictObject({ device_id: uuid.optional() });
 const callIdArg = z.strictObject({ call_id: uuid });
 const approvalDecisionArg = z.strictObject({
@@ -436,6 +450,16 @@ function mcp(auth: McpAuthContext, mcpSessionId?: string) {
     );
     return task ?? store.task(id, userId)!;
   }
+  async function waitForResourceTask(id: string, signal: AbortSignal) {
+    const task = await syncHub.waitForTaskEvent(
+      id,
+      () => store.task(id, userId),
+      current => draining || terminal.some(status => status === current.status),
+      syncWaitMs,
+      signal
+    );
+    return task ?? store.task(id, userId)!;
+  }
   function availableTools(): Tool[] {
     const activeCatalog = currentCatalog(undefined, userId);
     return activeCatalog === pinnedCatalog ? defaultAvailableTools : buildAvailableTools(activeCatalog.tools);
@@ -480,6 +504,94 @@ function mcp(auth: McpAuthContext, mcpSessionId?: string) {
     const device = selectedDevice();
     const deviceUri = resolveDeviceResourceUri(params.uri, store.catalog(device, userId).resources);
     if (!deviceUri) throw new Error('Unknown device resource.');
+    const scope = { principalScope, mcpSessionId, deviceId: device, uri: deviceUri };
+    const formatResourceOutput = (mcpResultJson: string) => {
+      const parsedResource = JSON.parse(JSON.parse(mcpResultJson).content[0].text) as { contents?: Array<{ uri: string; [key: string]: unknown }> };
+      if (Array.isArray(parsedResource?.contents)) {
+        return {
+          ...parsedResource,
+          contents: parsedResource.contents.map(item => ({ ...item, uri: params.uri }))
+        };
+      }
+      return parsedResource as { contents: Array<{ uri: string; [key: string]: unknown }> };
+    };
+    function throwNonSucceededResourceError(task: { id: string; status: string; approval_source?: string | null; outcome_reason?: string | null; output: string | null }): never {
+      if (task.status === 'awaiting_approval' && task.approval_source === 'remote') {
+        throw new Error(`Approval required for resource read (${origin}/approve/${task.id}). Approve and retry reading this resource.`);
+      }
+      if (task.status === 'awaiting_approval') {
+        throw new Error('Resource read is awaiting local approval on the device. Approve on the device and retry reading this resource.');
+      }
+      if (task.status === 'denied' && task.outcome_reason === 'approval_expired') {
+        throw new Error('Resource approval expired. Retry to submit a new request.');
+      }
+      if (task.status === 'denied') {
+        throw new Error('Resource request was denied.');
+      }
+      if (task.status === 'cancelled') {
+        throw new Error('Resource request was cancelled.');
+      }
+      if (task.status === 'timed_out') {
+        throw new Error('Resource request timed out. Retry to submit a new request.');
+      }
+      if (task.status === 'interrupted') {
+        throw new Error('Resource request was interrupted. Retry to submit a new request.');
+      }
+      if (task.status === 'failed') {
+        throw new Error(task.output ? `Resource read failed: ${task.output}` : 'Resource read failed.');
+      }
+      throw new Error('Resource is not ready. Retry the resource request.');
+    }
+
+    while (true) {
+      const claimedTaskId = pendingResourceReads.claimUnwatched(scope);
+      if (!claimedTaskId) break;
+      const existing = store.task(claimedTaskId, userId);
+      if (!existing || existing.device !== device || existing.op !== 'dc_resource') {
+        pendingResourceReads.consume(scope, claimedTaskId);
+        continue;
+      }
+      if (existing.status === 'succeeded') {
+        pendingResourceReads.consume(scope, claimedTaskId);
+        if (existing.payload_purged || !existing.mcp_result) {
+          throw new Error('Resource result expired and was purged. Retry to request it again.');
+        }
+        return formatResourceOutput(existing.mcp_result);
+      }
+      if (terminal.some(status => status === existing.status)) {
+        pendingResourceReads.consume(scope, claimedTaskId);
+        throwNonSucceededResourceError(existing);
+      }
+      if (existing.status === 'awaiting_approval' && existing.approval_source === 'remote') {
+        pendingResourceReads.releaseWaiter(scope, claimedTaskId);
+        throwNonSucceededResourceError(existing);
+      }
+      let waited;
+      try {
+        waited = await waitForResourceTask(claimedTaskId, signal);
+      } catch (err) {
+        pendingResourceReads.releaseWaiter(scope, claimedTaskId);
+        throw err;
+      }
+      if (!waited) {
+        pendingResourceReads.consume(scope, claimedTaskId);
+        throw new Error('Resource is not ready. Retry the resource request.');
+      }
+      if (waited.status === 'succeeded') {
+        pendingResourceReads.consume(scope, claimedTaskId);
+        if (waited.payload_purged || !waited.mcp_result) {
+          throw new Error('Resource result expired and was purged. Retry to request it again.');
+        }
+        return formatResourceOutput(waited.mcp_result);
+      }
+      if (terminal.some(status => status === waited.status)) {
+        pendingResourceReads.consume(scope, claimedTaskId);
+        throwNonSucceededResourceError(waited);
+      }
+      pendingResourceReads.releaseWaiter(scope, claimedTaskId);
+      throwNonSucceededResourceError(waited);
+    }
+
     if (userId) {
       const planQuota = store.getUserPlanStatus(userId);
       if (planQuota?.exceeded) {
@@ -490,16 +602,37 @@ function mcp(auth: McpAuthContext, mcpSessionId?: string) {
       }
     }
     const submitted = store.submit(device, 'dc_resource', { uri: deviceUri }, userId);
-    const task = await waitForTask(submitted.id, signal);
-    if (task.status !== 'succeeded' || !task.mcp_result) throw new Error('Resource is not ready. Retry the resource request.');
-    const parsedResource = JSON.parse(JSON.parse(task.mcp_result).content[0].text) as { contents?: Array<Record<string, unknown>> };
-    if (Array.isArray(parsedResource?.contents)) {
-      return {
-        ...parsedResource,
-        contents: parsedResource.contents.map(item => ({ ...item, uri: params.uri }))
-      };
+    if (submitted.status === 'awaiting_approval' && submitted.approvalSource === 'remote') {
+      store.markBackground(submitted.id);
+      pendingResourceReads.register(scope, submitted.id, false);
+      throw new Error(`Approval required for resource read (${origin}/approve/${submitted.id}). Approve and retry reading this resource.`);
     }
-    return parsedResource;
+    pendingResourceReads.register(scope, submitted.id, true);
+    let task;
+    try {
+      task = await waitForResourceTask(submitted.id, signal);
+    } catch (err) {
+      pendingResourceReads.releaseWaiter(scope, submitted.id);
+      throw err;
+    }
+    if (!task) {
+      pendingResourceReads.consume(scope, submitted.id);
+      throw new Error('Resource is not ready. Retry the resource request.');
+    }
+    if (task.status === 'succeeded') {
+      pendingResourceReads.consume(scope, submitted.id);
+      if (task.payload_purged || !task.mcp_result) {
+        throw new Error('Resource result expired and was purged. Retry to request it again.');
+      }
+      return formatResourceOutput(task.mcp_result);
+    }
+    if (terminal.some(status => status === task.status)) {
+      pendingResourceReads.consume(scope, submitted.id);
+      throwNonSucceededResourceError(task);
+    }
+    store.markBackground(submitted.id);
+    pendingResourceReads.releaseWaiter(scope, submitted.id);
+    throwNonSucceededResourceError(task);
   });
   server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => {
     try {
@@ -623,6 +756,7 @@ function mcp(auth: McpAuthContext, mcpSessionId?: string) {
           approval_paths: Array.isArray(viewed.approvalPaths) ? viewed.approvalPaths : [],
           remember_candidate: outsideWorkspace ? null : (viewed.approvalRememberCandidate ?? null),
           expires_at: viewed.approvalExpiresAt ?? null,
+          outcome_reason: task.outcome_reason ?? (viewed.outcome as { reason?: string } | undefined)?.reason ?? null,
           approval_url: `${origin}/approve/${viewed.id}`
         };
         return {
@@ -642,18 +776,34 @@ function mcp(auth: McpAuthContext, mcpSessionId?: string) {
         return { ...result(updated), structuredContent: updated };
       }
       if (params.name === 'get_tool_result') {
-        const { call_id } = callIdArg.parse(arg);
-        const task = store.task(call_id, userId);
-        if (!task) throw new Error('Unknown or expired call.');
-        if (task.payload_purged) {
-          return result({
-            ...store.view(task),
+        let parsedCallId: string | undefined;
+        try {
+          const { call_id } = callIdArg.parse(arg);
+          parsedCallId = call_id;
+          const task = store.task(call_id, userId);
+          if (!task) throw new Error('Unknown or expired call.');
+          const remoteMeta = {
             call_id,
-            notice: 'The tool output payload was automatically purged under the short-lived relay retention policy; only task metadata is retained.'
+            status: task.status,
+            ...(task.outcome_reason ? { outcome_reason: task.outcome_reason } : {})
+          };
+          if (task.payload_purged) {
+            return attachToolResultMeta(result({
+              ...store.view(task),
+              call_id,
+              notice: 'The tool output payload was automatically purged under the short-lived relay retention policy; only task metadata is retained.'
+            }), remoteMeta);
+          }
+          if (task.mcp_result) {
+            return attachToolResultMeta(JSON.parse(task.mcp_result) as Record<string, unknown>, remoteMeta);
+          }
+          return attachToolResultMeta(result({ ...store.view(task), call_id }), remoteMeta);
+        } catch (err) {
+          return attachToolResultMeta(result({ error: errorText(err) }, true), {
+            ...(parsedCallId ? { call_id: parsedCallId } : {}),
+            lookup_error: true
           });
         }
-        if (task.mcp_result) return JSON.parse(task.mcp_result);
-        return result({ ...store.view(task), call_id });
       }
       if (params.name === 'cancel_tool_call') {
         const { call_id } = callIdArg.parse(arg);
@@ -803,7 +953,9 @@ const server = createServer({ requestTimeout: 65000, headersTimeout: 10000 }, as
       }
       const incomingSessionId = parseMcpSessionId(req.headers['mcp-session-id']);
       if (req.method === 'DELETE' && incomingSessionId) {
-        mcpSessions.delete(mcpPrincipalScope(auth), incomingSessionId);
+        const scope = mcpPrincipalScope(auth);
+        mcpSessions.delete(scope, incomingSessionId);
+        pendingResourceReads.deleteSession(scope, incomingSessionId);
       }
       const message = req.method === 'POST' ? await readJson(req, maxMcpBody) : undefined;
       const mcpSessionId = req.method === 'POST' && isInitializeMessage(message)
@@ -837,6 +989,7 @@ store.maintain(taskDays, auditDays, dcrClientDays, 210, store.getResultTtlMinute
 const cleanup = setInterval(() => {
   try {
     mcpSessions.prune();
+    pendingResourceReads.prune();
     store.maintain(taskDays, auditDays, dcrClientDays, 210, store.getResultTtlMinutes(resultTtlMinutes));
   } catch { logger.error('Gateway database maintenance failed.', true); }
 }, 30000);
