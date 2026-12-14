@@ -1639,3 +1639,148 @@ test('store: deviceCallSummaries uses indexed per-device lookups (#68), recentTa
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('Issue #70 & #75: billable quota matrix, cross-month accounting, and argument vs result retention', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'rcm-store-70-75-'));
+  const file = join(tmp, 'state.sqlite');
+  let now = Date.UTC(2026, 2, 31, 23, 59, 0); // 2026-03-31 23:59:00 UTC
+  let store = new Store(file, { now: () => now, limits: { defaultResultTtlMinutes: 30 } });
+  try {
+    const adminRes = store.createGoogleUser({
+      sub: 'sub-admin-70',
+      email: 'admin-70@example.com',
+      displayName: 'Admin 70',
+      avatarUrl: null,
+      adminEmails: new Set(['admin-70@example.com'])
+    });
+    assert.equal(adminRes.status, 'ok');
+    store.setRegistrationMode('open');
+    const freeRes = store.createGoogleUser({
+      sub: 'sub-free-70',
+      email: 'free-70@example.com',
+      displayName: 'Free 70',
+      avatarUrl: null,
+      adminEmails: new Set(['admin-70@example.com'])
+    });
+    assert.equal(freeRes.status, 'ok');
+    assert.equal(freeRes.user.plan, 'free');
+    const freeId = freeRes.user.id;
+
+    const dev = store.pair(store.invite('Box-70', ['read', 'write', 'exec'], freeId, 'client'), secret());
+    assert.ok(dev);
+    const boot1 = randomUUID();
+    store.sync(dev.id, boot1, 'linux', []);
+
+    // 1. Billable terminal statuses (+4): dc_call succeeded/failed, dc_resource succeeded/failed
+    const callSucc = store.submit(dev.id, 'dc_call', { tool: 'read_file', arguments: { path: 'ok.txt' } }, freeId);
+    const callFail = store.submit(dev.id, 'dc_call', { tool: 'read_file', arguments: { path: 'missing.txt' } }, freeId);
+    const resSucc = store.submit(dev.id, 'dc_resource', { uri: 'file:///ok.txt' }, freeId);
+    const resFail = store.submit(dev.id, 'dc_resource', { uri: 'file:///missing.txt' }, freeId);
+    const dispatched = store.sync(dev.id, boot1, 'linux', []);
+    assert.equal(dispatched.jobs.length, 4);
+
+    const terminalReply = store.sync(dev.id, boot1, 'linux', [
+      { id: callSucc.id, seq: 1, status: 'succeeded', output: 'ok-body', result: { content: [{ type: 'text', text: 'ok-body' }] } },
+      { id: callFail.id, seq: 1, status: 'failed', output: 'ENOENT' },
+      { id: resSucc.id, seq: 1, status: 'succeeded', output: 'res-body', result: { contents: [{ uri: 'file:///ok.txt', text: 'res-body' }] } },
+      { id: resFail.id, seq: 1, status: 'failed', output: 'resource error' }
+    ]);
+    assert.deepEqual(terminalReply.ackResults?.map(r => r.status), ['accepted', 'accepted', 'accepted', 'accepted']);
+
+    // Duplicate terminal updates (sync + finish) do not double-bill
+    const dupReply = store.sync(dev.id, boot1, 'linux', [
+      { id: callSucc.id, seq: 1, status: 'succeeded', output: 'ok-body' },
+      { id: callFail.id, seq: 1, status: 'failed', output: 'ENOENT' }
+    ]);
+    assert.deepEqual(dupReply.ackResults?.map(r => r.status), ['duplicate', 'duplicate']);
+    store.finish(callFail.id, 'failed', 'dup-finish');
+
+    // Non-billable outcomes (+0): denied, cancelled, timed_out, unrecovered interrupted, control op disconnect
+    const tDeny = store.submit(dev.id, 'dc_call', { tool: 'write_file', arguments: { path: 'deny.txt', content: 'x' } }, freeId);
+    store.finish(tDeny.id, 'denied', 'denied by policy');
+    const tCancel = store.submit(dev.id, 'dc_call', { tool: 'read_file', arguments: { path: 'cancel.txt' } }, freeId);
+    store.cancel(tCancel.id, freeId);
+    const tTimedOut = store.submit(dev.id, 'dc_call', { tool: 'read_file', arguments: { path: 'timeout.txt' } }, freeId);
+    store.finish(tTimedOut.id, 'timed_out', 'Expired before dispatch.', undefined, 'queued_expired');
+    const tUnrecInt = store.submit(dev.id, 'dc_call', { tool: 'read_file', arguments: { path: 'lost.txt' } }, freeId);
+    store.finish(tUnrecInt.id, 'interrupted', 'Device disconnected.', undefined, 'disconnected');
+    const tCtrl = store.submit(dev.id, 'disconnect', {}, freeId);
+    store.finish(tCtrl.id, 'succeeded', 'bye');
+
+    // Interrupted -> recovered succeeded & failed (+2)
+    const recSucc = store.submit(dev.id, 'dc_call', { tool: 'read_file', arguments: { path: 'rec-ok.txt' } }, freeId);
+    const recFail = store.submit(dev.id, 'dc_call', { tool: 'read_file', arguments: { path: 'rec-fail.txt' } }, freeId);
+    assert.equal(store.sync(dev.id, boot1, 'linux', []).jobs.length, 2);
+    store.markOffline(dev.id, boot1);
+
+    const boot2 = randomUUID();
+    now += 10_000; // still 2026-03-31 23:59:10 UTC
+    const recReply = store.sync(dev.id, boot2, 'linux', [
+      { id: recSucc.id, seq: 2, status: 'succeeded', boot: boot1, output: 'recovered ok', result: { content: [{ type: 'text', text: 'recovered ok' }] } },
+      { id: recFail.id, seq: 2, status: 'failed', boot: boot1, output: 'recovered fail' }
+    ]);
+    assert.deepEqual(recReply.ackResults?.map(r => r.status), ['accepted', 'accepted']);
+    // Duplicate recovery upload does not double-bill
+    const recDup = store.sync(dev.id, boot2, 'linux', [
+      { id: recSucc.id, seq: 2, status: 'succeeded', boot: boot1, output: 'recovered ok' }
+    ]);
+    assert.deepEqual(recDup.ackResults?.map(r => r.status), ['duplicate']);
+
+    assert.equal(store.billableMonthlyCalls(freeId, now), 6);
+
+    // 2. Cross-UTC-month completion & v3 -> v4 backfill attribution (COALESCE(finished_at, created_at))
+    const crossMonthTask = store.submit(dev.id, 'dc_call', { tool: 'read_file', arguments: { path: 'cross.txt' } }, freeId);
+    assert.equal(store.sync(dev.id, boot2, 'linux', []).jobs.length, 1);
+    const apr = Date.UTC(2026, 3, 1, 0, 0, 10); // 2026-04-01 00:00:10 UTC
+    now = apr;
+    store.finish(crossMonthTask.id, 'failed', 'failed across UTC midnight', undefined, null, apr);
+
+    const marTs = Date.UTC(2026, 2, 15, 0, 0, 0);
+    assert.equal(store.billableMonthlyCalls(freeId, marTs), 6);
+    assert.equal(store.billableMonthlyCalls(freeId, apr), 1);
+
+    store.db.exec('DELETE FROM usage_monthly; PRAGMA user_version = 3;');
+    store.db.close();
+    store = new Store(file, { now: () => now, limits: { defaultResultTtlMinutes: 30 } });
+    assert.equal(store.billableMonthlyCalls(freeId, marTs), 6);
+    assert.equal(store.billableMonthlyCalls(freeId, apr), 1);
+
+    // 3. #75: args cleared immediately across completion, cancellation, and recovery; TTL=0 disables result body purge only
+    const rowSucc = store.task(callSucc.id, freeId);
+    assert.equal(rowSucc?.args, '{}');
+    assert.equal(rowSucc?.output, 'ok-body');
+    assert.ok(rowSucc?.mcp_result);
+    assert.equal(rowSucc?.payload_purged, 0);
+
+    const rowCancel = store.task(tCancel.id, freeId);
+    assert.equal(rowCancel?.args, '{}');
+    assert.equal(rowCancel?.output, 'Cancelled before dispatch.');
+    assert.equal(rowCancel?.payload_purged, 0);
+
+    const rowRecovered = store.task(recSucc.id, freeId);
+    assert.equal(rowRecovered?.args, '{}');
+    assert.equal(rowRecovered?.output, 'recovered ok');
+    assert.ok(rowRecovered?.mcp_result);
+    assert.equal(rowRecovered?.payload_purged, 0);
+
+    const future = apr + 2 * 3_600_000;
+    assert.equal(store.purgeExpiredPayloads(0, future), 0);
+    assert.equal(store.task(callSucc.id, freeId)?.args, '{}');
+    assert.equal(store.task(callSucc.id, freeId)?.output, 'ok-body');
+    assert.equal(store.task(tCancel.id, freeId)?.output, 'Cancelled before dispatch.');
+    assert.equal(store.task(recSucc.id, freeId)?.output, 'recovered ok');
+    assert.equal(store.task(callSucc.id, freeId)?.payload_purged, 0);
+
+    assert.ok(store.purgeExpiredPayloads(30, future) >= 3);
+    const purgedSucc = store.task(callSucc.id, freeId);
+    assert.equal(purgedSucc?.payload_purged, 1);
+    assert.equal(purgedSucc?.args, '{}');
+    assert.equal(purgedSucc?.output, null);
+    assert.equal(purgedSucc?.mcp_result, null);
+    assert.equal(purgedSucc?.tool_name, 'read_file');
+    assert.equal(purgedSucc?.status, 'succeeded');
+  } finally {
+    store.db.close();
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});

@@ -572,7 +572,7 @@ export class Store {
       if (currentVersion < 4) {
         this.db.exec(`
           INSERT OR IGNORE INTO usage_monthly(user_id, month, billable_calls, updated_at)
-          SELECT user_id, strftime('%Y-%m', created_at / 1000.0, 'unixepoch') AS month,
+          SELECT user_id, strftime('%Y-%m', COALESCE(finished_at, created_at) / 1000.0, 'unixepoch') AS month,
             COUNT(*) AS billable_calls, MAX(COALESCE(finished_at, created_at)) AS updated_at
           FROM usage_events
           WHERE user_id IS NOT NULL AND op IN ('dc_call','dc_resource') AND status IN ('succeeded','failed')

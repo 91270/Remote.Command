@@ -382,7 +382,7 @@
           <div class="faq-list">
             <details>
               <summary>Free 套餐的 10,000 次额度何时重置？</summary>
-              <p>每月 1 日 00:00 UTC 自动重置。用量达到 80% 时，控制台与对话提示中均会提醒。</p>
+              <p>每月 1 日 00:00 UTC 自动重置，用量达到 80% 时会在控制台与对话中提醒。已送达设备执行结束的调用（含成功、失败及断线重连后补传确认的结果）按 UTC 完成月份计次；拒绝、取消、超时、未恢复中断及控制工具不计次。</p>
             </details>
             <details>
               <summary>额度用完后已连接的设备会断开吗？</summary>
@@ -646,7 +646,7 @@
           <div class="card-head">
             <div>
               <h2>全局运行设置</h2>
-              <p>保存后立即生效，结果缓存时长会在下次定期清理时同步应用。</p>
+              <p>保存后立即生效，结果保留时长会在下次定期清理时同步应用。</p>
             </div>
             <div class="policy-head-actions">
               <span id="admin-policy-state" class="form-state-pill idle" aria-live="polite">已保存</span>
@@ -662,7 +662,7 @@
               </select>
               <label for="policy-free-quota">Free 套餐默认月度额度（次/月）</label>
               <input id="policy-free-quota" type="number" min="1" max="10000000" required>
-              <label for="policy-result-ttl">调用结果保留时长（分钟，设为 0 表示不自动清理）</label>
+              <label for="policy-result-ttl">调用结果正文保留时长（分钟，设为 0 关闭自动清理）</label>
               <input id="policy-result-ttl" type="number" min="0" max="525600" required>
               <p id="admin-policy-feedback" class="subtle" role="status"></p>
               <div class="form-actions">
@@ -675,7 +675,7 @@
               <ul>
                 <li><strong>注册方式</strong>：保存后立即应用于新的 Google 登录流程，不影响已激活账号。</li>
                 <li><strong>默认额度</strong>：对所有未设置自定义额度的 Free 用户生效；Pro 用户不限次数。</li>
-                <li><strong>结果保留</strong>：到期后仅清理调用参数与输出正文，操作摘要与安全日志保留。</li>
+                <li><strong>结果保留</strong>：原始调用参数在任务结束时立即清空；此处仅控制结果正文的定期清理周期（设为 0 则关闭自动清理，随调用摘要保留），操作摘要、用量统计与安全日志不受影响。</li>
               </ul>
             </aside>
           </div>

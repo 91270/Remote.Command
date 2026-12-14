@@ -295,10 +295,11 @@ docker compose up -d --wait gateway
 
 | Setting | Default | Environment variable |
 | --- | --- | --- |
-| Call arguments and results | 30 minutes, 0 disables cleanup | `RCM_RESULT_TTL_MINUTES` |
+| Call arguments | Cleared immediately when a task ends (completion, cancellation, recovery) | None (fixed) |
+| Result bodies | Purged periodically after 30 minutes; 0 disables automatic purging | `RCM_RESULT_TTL_MINUTES` |
 | Call summaries | 7 days | `RCM_TASK_RETENTION_DAYS` |
 | Audit log | 90 days | `RCM_AUDIT_RETENTION_DAYS` |
-| Usage trends | 210 days | None |
+| Usage trends | 210 days (monthly totals retained) | None |
 | Dynamically registered clients | 30 days | `RCM_DCR_CLIENT_TTL_DAYS` |
 | Session device selection | 24 hours | `RCM_MCP_SESSION_TTL_MINUTES` |
 | Device long poll | 25 seconds | `RCM_LONG_POLL_MS` |
@@ -308,11 +309,22 @@ docker compose up -d --wait gateway
 | MCP per account | 600/min | `RCM_MCP_RATE_LIMIT_PER_MIN` |
 | Console per account | 180/min | `RCM_DASHBOARD_RATE_LIMIT_PER_MIN` |
 
-Use the time unit in each variable name. Session device selection is a development feature and the Compose template does not forward its variable. Use `MCP_ICON_URL` for a custom icon and `INSTALL_TGZ_URL` to redirect package downloads to external storage.
+Use the time unit in each variable name. Setting `RCM_RESULT_TTL_MINUTES` to `0` only disables automatic periodic purging of result bodies (kept until the 7-day call summary expires), while original arguments are always cleared immediately upon task completion, cancellation, or recovery. Session device selection is a development feature and the Compose template does not forward its variable. Use `MCP_ICON_URL` for a custom icon and `INSTALL_TGZ_URL` to redirect package downloads to external storage.
 
 ### Accounts and quotas
 
-Free defaults to 10,000 billable device calls per month, resetting at midnight UTC on the first. Control tools, failures and timeouts do not count. Users get a warning at 80%. New calls pause at 100%. Redeem a Pro code under Plan & Quota for unlimited calls. `RCM_MONTHLY_SOFT_QUOTA` only sends warnings.
+Free defaults to 10,000 billable device calls per month, resetting at midnight UTC on the first. Users get a warning at 80%. New calls pause at 100%. Redeem a Pro code under Plan & Quota for unlimited calls. `RCM_MONTHLY_SOFT_QUOTA` only sends warnings.
+
+| Call type / terminal status | Counts toward monthly quota | Notes |
+| --- | --- | --- |
+| Device call succeeded (`succeeded`) | Yes (1 call) | Device tool call or resource read completed; billed to UTC completion month |
+| Device call failed (`failed`) | Yes (1 call) | Executed on device and returned failure; billed to UTC completion month |
+| Recovered after interruption (`succeeded` / `failed`) | Yes (1 call) | Billed once on recovery confirmation to UTC recovery month; duplicate reports are ignored |
+| Denied (`denied`) | No | Rejected by approval or approval expired |
+| Cancelled (`cancelled`) | No | Cancelled before dispatch or mid-flight |
+| Timed out (`timed_out`) | No | Expired in queue before reaching the device |
+| Unrecovered interruption (`interrupted`) | No | Disconnected, restarted, or lease expired without confirmed recovery |
+| Control tools | No | Gateway control operations such as device listing/selection, result polling, cancellation, and disconnect |
 
 Administrators manage accounts and sessions, issue or invalidate invitation and redemption codes, and disable devices. System Settings controls registration, the default Free quota and result retention.
 

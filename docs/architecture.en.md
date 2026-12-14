@@ -41,7 +41,7 @@ The Agent comes online once its local tools are ready. It polls `/device/sync` f
 - If a saved result has not reached the gateway, the Agent keeps it in `<stateDir>/pending-results` and resends it after reconnecting. The gateway filters duplicates and acknowledges receipt before the Agent removes its copy.
 - If the outcome is uncertain, the console says so. Inspect the file or process before retrying to avoid writing twice.
 
-By default each device can run 4 tasks and queue 64. The per-account limits are 8 running and 128 queued. Queued calls expire after 15 minutes. The gateway clears arguments and results 30 minutes after completion by default and retains summaries and counts.
+By default each device can run 4 tasks and queue 64. The per-account limits are 8 running and 128 queued. Queued calls expire after 15 minutes. The gateway clears original call arguments immediately when a task ends. Result bodies are purged periodically after 30 minutes by default (setting retention to 0 disables automatic purging), while call summaries, usage stats, and audit logs follow their own retention windows.
 
 ## Where local tools come from
 
