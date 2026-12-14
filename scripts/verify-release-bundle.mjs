@@ -6,7 +6,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { isIP } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, resolve, win32 as win32Path } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { parseEnvFile } from './verify-deploy.mjs';
@@ -22,6 +22,33 @@ export class BundleCheckError extends Error {
     this.detail = detail;
     this.fix = fix;
   }
+}
+
+function resolveNpmInvocation(
+  npmArgs,
+  platform = process.platform,
+  nodePath = process.execPath,
+  env = process.env
+) {
+  if (platform !== 'win32') {
+    return { file: 'npm', args: [...npmArgs] };
+  }
+  const nodeDir = win32Path.dirname(nodePath);
+  const candidates = [];
+  if (typeof env.npm_execpath === 'string' && /npm-cli\.js$/i.test(env.npm_execpath.trim())) {
+    candidates.push(env.npm_execpath.trim());
+  }
+  candidates.push(
+    win32Path.join(nodeDir, 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+    win32Path.join(nodeDir, '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js')
+  );
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) {
+      return { file: nodePath, args: [candidate, ...npmArgs], windowsHide: true };
+    }
+  }
+  const comspec = env.ComSpec?.trim() || env.COMSPEC?.trim() || 'cmd.exe';
+  return { file: comspec, args: ['/d', '/s', '/c', 'npm.cmd', ...npmArgs], windowsHide: true };
 }
 
 function parseConnectTo(value) {
@@ -286,13 +313,19 @@ export async function verifyReleaseBundle(options = {}) {
     if (options.reuseNodeModules) {
       await symlink(resolve(options.reuseNodeModules), join(pkgDir, 'node_modules'), 'dir');
     } else {
-      const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-      await execFileAsync(npmBin, ['ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'], {
-        cwd: pkgDir,
-        env: { ...process.env, HOME: homeDir },
-        encoding: 'utf8',
-        timeout: 180000
-      });
+      const npmCmd = resolveNpmInvocation(['ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund']);
+      try {
+        await execFileAsync(npmCmd.file, npmCmd.args, {
+          cwd: pkgDir,
+          env: { ...process.env, HOME: homeDir },
+          encoding: 'utf8',
+          timeout: 180000,
+          ...(npmCmd.windowsHide ? { windowsHide: true } : {})
+        });
+      } catch (err) {
+        const stderr = typeof err?.stderr === 'string' && err.stderr.trim() ? err.stderr.trim() : (err?.message || String(err));
+        throw new BundleCheckError('extract-client', 'Failed to install packaged runtime dependencies via npm ci.', stderr);
+      }
     }
     const verOut = (await execFileAsync(process.execPath, [cliPath, '--version'], { encoding: 'utf8', timeout: 15000 })).stdout.trim();
     if (verOut !== pkgMeta.version) {

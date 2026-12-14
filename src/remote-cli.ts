@@ -9,7 +9,7 @@ import { parseArgs } from 'node:util';
 import { runAgentCli } from './agent.js';
 import { isStableServiceCliPath, readServiceStatus, runService } from './agent-service.js';
 import { loadConfig, resolveAgentConfig } from './agent-config.js';
-import { runUpgrade } from './agent-upgrade.js';
+import { runUpgrade, upgradeExitCode, type UpgradeDeps, type UpgradeResult } from './agent-upgrade.js';
 import { endpoint, errorText, projectVersion } from './protocol.js';
 import { deviceReport, identity, identityFile } from './client-commands.js';
 import { inside } from './workspace.js';
@@ -248,6 +248,19 @@ export async function runStatusCommand(
   log(`Service:  ${svc.backend} [${svc.label}] -> ${svcState}`);
 }
 
+/** Run `remote-command upgrade` and map verified/failed rollback outcomes to distinct exit codes. */
+export async function runUpgradeCommand(
+  args: string[],
+  deps?: UpgradeDeps
+): Promise<{ result: UpgradeResult; exitCode: number }> {
+  const result = await runUpgrade(args, deps);
+  const exitCode = upgradeExitCode(result);
+  if (exitCode !== 0) {
+    process.exitCode = exitCode;
+  }
+  return { result, exitCode };
+}
+
 async function main() {
   const [subcommand, ...args] = process.argv.slice(2);
   if (!subcommand || subcommand === '--help' || subcommand === '-h') {
@@ -261,7 +274,7 @@ async function main() {
   if (subcommand === 'status') { await runStatusCommand(args); return; }
   if (subcommand === 'agent') { await runAgentCli(args); return; }
   if (subcommand === 'service') { await runService(args); return; }
-  if (subcommand === 'upgrade') { await runUpgrade(args); return; }
+  if (subcommand === 'upgrade') { await runUpgradeCommand(args); return; }
   if (subcommand !== 'remote') throw new Error('Unknown command. Run remote-command remote --help.');
   await runRemoteCommand(args);
 }
