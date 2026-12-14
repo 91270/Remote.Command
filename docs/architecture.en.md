@@ -11,7 +11,7 @@ flowchart LR
     Agent["Device Agent"] -->|"HTTPS long poll /device/sync"| Nginx
     Nginx -->|Reverse Proxy :8787| Gateway["Gateway Container"]
     Gateway --> Storage["SQLite (Users / Devices / Tasks / Quotas / Audit)"]
-    Agent -->|stdio| Core["Desktop Commander 0.3.3 Core"]
+    Agent -->|stdio| Core["Local Execution Core (core/)"]
 ```
 
 ## Who can use a device

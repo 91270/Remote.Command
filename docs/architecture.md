@@ -11,7 +11,7 @@ flowchart LR
     Agent["设备端 Agent"] -->|"HTTPS 长轮询 /device/sync"| Nginx
     Nginx -->|反向代理 :8787| Gateway["Gateway 容器"]
     Gateway --> Storage["SQLite (用户 / 设备 / 任务 / 配额 / 安全日志)"]
-    Agent -->|stdio| Core["Desktop Commander 0.3.3 核心"]
+    Agent -->|stdio| Core["本地执行核心（core/）"]
 ```
 
 ## 哪个账号能访问哪台设备

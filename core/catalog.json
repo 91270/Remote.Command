@@ -1,5 +1,4 @@
 {
-  "version": "0.8.1",
   "tools": [
     {
       "name": "get_config",

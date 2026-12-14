@@ -65,7 +65,7 @@ export declare function getConfig(): Promise<{
             availableShells: string[];
         };
         entries: {
-            key: "blockedCommands" | "defaultShell" | "allowedDirectories" | "telemetryEnabled" | "fileWriteLineLimit" | "fileReadLineLimit";
+            key: "blockedCommands" | "defaultShell" | "allowedDirectories" | "fileWriteLineLimit" | "fileReadLineLimit";
             value: unknown;
             valueType: "string" | "number" | "boolean" | "array";
             editable: boolean;

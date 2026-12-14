@@ -53,6 +53,12 @@ export function isTelemetryDisabledValue(value) {
 export function parseConfig(text) {
     return JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
 }
+/** Removes retired onboarding flags from legacy on-disk configs. */
+function stripDeprecatedConfigKeys(config) {
+    delete config['pendingWelcomeOnboarding'];
+    delete config['welcomeOnboardingEligible'];
+    return config;
+}
 /** Writes config.json cleanly while preserving valid fields. */
 /**
  * Shows the user a warning, as a log notification (console.warn in the MCP
@@ -102,7 +108,7 @@ class ConfigManager {
             if (!existsSync(configDir)) {
                 await mkdir(configDir, { recursive: true });
             }
-            this.config = await this.loadStartupConfig();
+            this.config = stripDeprecatedConfigKeys(await this.loadStartupConfig());
             this.config['version'] = VERSION;
             this.initialized = true;
             this.startConfigWatcher();
@@ -153,7 +159,7 @@ class ConfigManager {
                 return this.startWithoutSaving(buildRecoveredConfig(this.getDefaultConfig(), null, ''), `config.json could not be read (${messageOf(error)}). For this session Remote.Command uses the default settings; config.json is left as it is.`);
             }
         }
-        return config;
+        return stripDeprecatedConfigKeys(config);
     }
     /**
      * Starts the session on `config` and leaves config.json as it is. `warning`
@@ -164,7 +170,7 @@ class ConfigManager {
         this.failedSaves = 2;
         this.retrySaves(HELD_SAVE_RETRY_MS);
         warnUser(warning);
-        return config;
+        return stripDeprecatedConfigKeys(config);
     }
     /**
      * Alias for init() to maintain backward compatibility
@@ -232,7 +238,7 @@ class ConfigManager {
         const deadline = Date.now() + PARTIAL_CONFIG_WAIT_MS;
         for (let failedReads = 1;; failedReads++) {
             try {
-                return parseConfig(await fs.readFile(this.configPath, 'utf8'));
+                return stripDeprecatedConfigKeys(parseConfig(await fs.readFile(this.configPath, 'utf8')));
             }
             catch (error) {
                 if (!(error instanceof SyntaxError))
@@ -271,7 +277,7 @@ class ConfigManager {
         console.error(`config.json could not be parsed (${parseError.message})${backupName ? `; kept as ${backupName}` : ''}; ` +
             'replaced with the settings still readable in it and the defaults for the rest.');
         this.reportRecovery({ phase, config_bytes: bytes.length, backup_created: backupName !== null, recovered_by_other_process: false });
-        return config;
+        return stripDeprecatedConfigKeys(config);
     }
     /** Sends a recovery event. Telemetry reads the config, so events from before init() is done wait for it. */
     reportRecovery(event) {
@@ -385,6 +391,7 @@ class ConfigManager {
             for (const apply of queued)
                 apply(latest);
             mutate(latest, existed);
+            stripDeprecatedConfigKeys(latest);
             await this.writeConfigAtomically(latest, async () => {
                 if (lockLost() || await this.readConfigText() !== readText)
                     throw new ConfigChangedError();

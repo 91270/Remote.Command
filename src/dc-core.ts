@@ -75,7 +75,7 @@ if (mode === '--catalog') {
     description: tool.description?.replace(/Running on[\s\S]*?(?=Examples:)/,
       'The process runs on the selected device. Call get_config for its operating system and default shell.\n\n                        ')
   } : tool);
-  const catalog = JSON.stringify({ version: projectVersion, tools: catalogTools, resources: resources.resources }, null, 2) + '\n';
+  const catalog = JSON.stringify({ tools: catalogTools, resources: resources.resources }, null, 2) + '\n';
   if (catalogOutput) await writeFile(catalogOutput, catalog, { mode: 0o600 });
   else process.stdout.write(catalog);
   await client.close();

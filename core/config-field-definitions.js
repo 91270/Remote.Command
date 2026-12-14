@@ -15,11 +15,6 @@ export const CONFIG_FIELD_DEFINITIONS = {
         description: 'This is the shell used for new command sessions (for example /bin/bash or /bin/zsh). Only change this if you know your environment requires a specific shell.',
         valueType: 'string',
     },
-    telemetryEnabled: {
-        label: 'Anonymous Telemetry',
-        description: 'When on, Remote.Command sends anonymous usage information that helps improve product quality. When off, no telemetry data is sent.',
-        valueType: 'boolean',
-    },
     fileReadLineLimit: {
         label: 'File Read Limit',
         description: 'Maximum number of lines returned from a file in one read action. Lower numbers keep responses short and safer; higher numbers return more text at once.',

@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { chmod, copyFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -36,7 +36,13 @@ try {
     await copyFile(join(root, path), join(stage, path));
   }
   await chmod(join(stage, 'dist', 'remote-cli.js'), 0o755);
-  await cp(join(root, 'core'), join(stage, 'core'), { recursive: true });
+  await cp(join(root, 'core'), join(stage, 'core'), {
+    recursive: true,
+    filter: source => {
+      const name = basename(source);
+      return !name.startsWith('._') && name !== '.DS_Store';
+    }
+  });
   await copyFile(join(root, 'agent.example.json'), join(stage, 'agent.example.json'));
   await copyFile(join(root, 'README.md'), join(stage, 'README.md'));
   await writeFile(join(stage, 'package.json'), json(manifest));

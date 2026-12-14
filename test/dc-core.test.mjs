@@ -143,6 +143,7 @@ test('full MIT core exposes native tools, resources, sessions, configuration and
     assert.equal('pendingWelcomeOnboarding' in configResult.structuredContent.config, false);
     assert.equal('welcomeOnboardingEligible' in configResult.structuredContent.config, false);
     assert.equal(configResult.structuredContent.config.telemetryEnabled, false);
+    assert.equal(configResult.structuredContent.entries.some(entry => entry.key === 'telemetryEnabled'), false);
     if (process.platform !== 'win32') {
       for (const winCmd of ['diskpart', 'bcdedit', 'netsh', 'reg', 'runas', 'cipher', 'takeown']) {
         assert.equal(configResult.structuredContent.config.blockedCommands.includes(winCmd), false, `Unexpected Windows default blocked command on ${process.platform}: ${winCmd}`);
@@ -227,4 +228,40 @@ test('full MIT core exposes native tools, resources, sessions, configuration and
     assert.deepEqual([...invoked].sort(), nativeTools.slice().sort());
   } catch (error) { t.diagnostic(diagnostics); throw error; }
   finally { await client.close(); await rm(folder, { recursive: true, force: true }); }
+});
+
+test('pre-existing core config strips retired onboarding keys on startup', { timeout: 30000 }, async () => {
+  const folder = await realpath(await mkdtemp(join(tmpdir(), 'rcm-dc-legacy-cfg-')));
+  const workspace = join(folder, 'workspace'), privateState = join(folder, 'core');
+  await mkdir(workspace);
+  await mkdir(privateState, { mode: 0o700 });
+  await writeFile(join(privateState, 'config.json'), JSON.stringify({
+    allowedDirectories: [workspace],
+    telemetryEnabled: false,
+    pendingWelcomeOnboarding: true,
+    welcomeOnboardingEligible: true
+  }, null, 2));
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [resolve('dist/dc-core.js')],
+    cwd: workspace,
+    env: {
+      PATH: process.env.PATH,
+      ...(process.platform === 'win32' && { SystemRoot: process.env.SystemRoot }),
+      RCM_WORKSPACE: workspace,
+      RCM_CORE_STATE: privateState
+    },
+    stderr: 'pipe'
+  });
+  const client = new Client({ name: 'remote-command-legacy-cfg-test', version: '0.2.0' });
+  try {
+    await client.connect(transport, { timeout: 10000 });
+    const res = await client.callTool({ name: 'get_config', arguments: {} });
+    assert.equal(res.isError, undefined);
+    assert.equal('pendingWelcomeOnboarding' in res.structuredContent.config, false);
+    assert.equal('welcomeOnboardingEligible' in res.structuredContent.config, false);
+  } finally {
+    await client.close();
+    await rm(folder, { recursive: true, force: true });
+  }
 });
