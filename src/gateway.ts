@@ -11,7 +11,7 @@ import { readJson, json, bearer, HttpError, ClientAbortedError } from './http.js
 import { buildCallReviewPreview, renderCallReviewHtml } from './call-review.js';
 import { Installer } from './installer.js';
 import { RotatingLogger } from './logger.js';
-import { OAuth } from './oauth.js';
+import { buildAllowedOrigins, OAuth } from './oauth.js';
 import { GoogleAuth } from './google-auth.js';
 import { RateLimiter, ipDigest } from './rate-limit.js';
 import { Store, evaluateMonthlySoftQuota } from './store.js';
@@ -159,7 +159,7 @@ const serverIcons: Icon[] = mcpIconUrl
     ];
 const bindHost = env.BIND_HOST ?? '127.0.0.1';
 if (origin.startsWith('http:') && bindHost !== '127.0.0.1') throw new Error('Plaintext test Gateway must bind to 127.0.0.1.');
-const origins = new Set([origin, 'https://chatgpt.com', ...(env.MCP_ALLOWED_ORIGINS ?? '').split(',').map(s => s.trim()).filter(Boolean)]);
+const origins = buildAllowedOrigins(origin, env.MCP_ALLOWED_ORIGINS);
 
 const googleClientId = (env.GOOGLE_CLIENT_ID ?? '').trim();
 const googleClientSecret = (env.GOOGLE_CLIENT_SECRET ?? '').trim();

@@ -38,7 +38,16 @@ Once your computer appears, try reading a file. Name the computer if more than o
 
 > On my laptop, list the top level of the workspace and read the README. Tell me how to start the project without running any commands.
 
-Other remote MCP clients can use the same URL if they support Streamable HTTP, OAuth dynamic registration and PKCE.
+<details>
+<summary>Connect Claude, Gemini, or other AI clients</summary>
+
+The gateway permits official Claude and Gemini OAuth callback hosts alongside loopback callbacks out of the box with no extra environment variables. Use the same MCP URL (for example `https://mcp.example.com/mcp`):
+
+- **Claude**: Open **Settings → Connectors**, add a custom remote connector with your MCP URL, and choose **OAuth** (leave Client ID and Secret blank). Approve consent and enable Remote.Command in chat.
+- **Gemini**: Add a custom remote MCP connector with your MCP URL and choose **OAuth** (compatible with both consumer Gemini and Gemini Enterprise callback hosts), then ask Gemini to list your online devices.
+- **Other clients**: Any MCP client supporting Streamable HTTP and OAuth 2.0 (DCR + PKCE) connects with the same URL.
+
+</details>
 
 ## Troubleshooting
 

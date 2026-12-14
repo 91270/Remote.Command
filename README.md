@@ -38,7 +38,16 @@ Remote.Command 让 ChatGPT 在你的电脑上查找文件、阅读代码或运�
 
 > 在我的笔记本上列出工作区第一层的文件，读一下 README，告诉我这个项目怎么启动。先不要运行命令。
 
-其他 AI 客户端需要支持远程 MCP 的 Streamable HTTP 传输，以及 OAuth 动态注册和 PKCE。使用同一个 MCP 地址即可。
+<details>
+<summary>连接 Claude、Gemini 或其他 AI 客户端</summary>
+
+网关默认已放行 Claude、Gemini 官方 OAuth 回调域名以及本机回环地址，无需额外配置环境变量，直接复用同一个 MCP 地址（例如 `https://mcp.example.com/mcp`）即可：
+
+- **Claude**：在「设置 → 连接器」中添加自定义远程连接器，粘贴 MCP 地址并选择 **OAuth**（留空 Client ID / Secret），完成 Google 授权后在对话中启用。
+- **Gemini**：在自定义 MCP 连接器中填写 MCP 地址并选择 **OAuth**（兼容消费端与 Gemini Enterprise 回调），授权后即可让 Gemini 列出在线设备。
+- **其他客户端**：任意支持 MCP Streamable HTTP 与 OAuth 2.0（DCR + PKCE）的客户端均使用同一 MCP 地址接入。
+
+</details>
 
 ## 遇到问题怎么办
 

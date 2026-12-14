@@ -102,7 +102,6 @@ async function showApp(session) {
   updateDeviceStartCommands();
   const mcpUrl = session.mcpUrl || location.origin + '/mcp';
   byId('mcp-url').textContent = mcpUrl;
-  byId('overview-mcp-url').textContent = mcpUrl;
 
   applyTheme(getTheme());
   loadOnboardingTracker(session.userId);
@@ -327,12 +326,17 @@ document.querySelectorAll('.theme-opt').forEach(btn => {
   });
 });
 
-document.querySelectorAll('.client-toggle').forEach(btn => {
-  btn.addEventListener('click', () => {
-    const target = byId(btn.dataset.target);
-    if (!target) return;
-    target.hidden = !target.hidden;
-    btn.textContent = target.hidden ? '展开' : '收起';
+const clientTabs = [...document.querySelectorAll('.client-tab')];
+clientTabs.forEach(tab => {
+  tab.addEventListener('click', () => {
+    const activeName = tab.dataset.clientTab;
+    clientTabs.forEach(btn => {
+      const active = btn.dataset.clientTab === activeName;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+      const panel = byId('client-panel-' + btn.dataset.clientTab);
+      if (panel) panel.hidden = !active;
+    });
   });
 });
 
@@ -506,7 +510,6 @@ byId('deny-device').addEventListener('click', () => act(() => submitDeviceDecisi
 
 byId('copy-token').addEventListener('click', () => act(() => copyElement('pair-token', '已复制一次性令牌。')));
 byId('copy-mcp').addEventListener('click', () => act(() => copyElement('mcp-url', '已复制连接地址。')));
-byId('copy-overview-mcp').addEventListener('click', () => act(() => copyElement('overview-mcp-url', '已复制连接地址。')));
 byId('copy-task-id').addEventListener('click', () => act(() => copyElement('task-id', '已复制任务 ID。')));
 
 byId('sidebar-upgrade-btn').addEventListener('click', () => { switchPanel('plan'); act(refresh); });

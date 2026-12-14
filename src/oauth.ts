@@ -12,7 +12,31 @@ const escapeHtml = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<
 const opaque = /^[A-Za-z0-9_-]{43}$/;
 const verifierPattern = /^[A-Za-z0-9._~-]{43,128}$/;
 const clientIdPattern = /^[A-Za-z0-9_-]{8,128}$/;
-const defaultRedirectHosts = ['chatgpt.com', 'platform.openai.com'];
+export const DEFAULT_OAUTH_REDIRECT_HOSTS = [
+  'chatgpt.com',
+  'platform.openai.com',
+  'claude.ai',
+  'claude.com',
+  'oauth-redirect.googleusercontent.com',
+  'gemini.google.com',
+  'vertexaisearch.cloud.google.com'
+] as const;
+
+export const DEFAULT_MCP_ALLOWED_ORIGINS = [
+  'https://chatgpt.com',
+  'https://platform.openai.com',
+  'https://claude.ai',
+  'https://claude.com',
+  'https://gemini.google.com'
+] as const;
+
+export function buildAllowedOrigins(origin: string, extraRaw = ''): Set<string> {
+  return new Set([
+    origin,
+    ...DEFAULT_MCP_ALLOWED_ORIGINS,
+    ...extraRaw.split(',').map(s => s.trim()).filter(Boolean)
+  ]);
+}
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
@@ -53,7 +77,7 @@ export class OAuth {
     this.allowedRedirectHosts = new Set(
       cfg.allowedRedirectHosts && cfg.allowedRedirectHosts.size > 0
         ? cfg.allowedRedirectHosts
-        : defaultRedirectHosts
+        : DEFAULT_OAUTH_REDIRECT_HOSTS
     );
     if (cfg.clientId) {
       if (!cfg.clientSecret || !opaque.test(cfg.clientSecret) || match(cfg.ownerKey, cfg.clientSecret) ||
