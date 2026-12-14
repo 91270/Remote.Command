@@ -1530,3 +1530,112 @@ test('protocol: coreResult enforces exact 4 MiB serialized UTF-8 byte boundary a
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('store: deviceCallSummaries uses indexed per-device lookups (#68), recentTaskSummaries filters before limit (#69), and quota percent avoids premature 100% (#71)', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'rcm-store-batch2-'));
+  const store = new Store(join(tmp, 'state.sqlite'));
+  try {
+    const owner = store.createGoogleUser({
+      sub: 'sub-b2',
+      email: 'b2@example.com',
+      displayName: 'Batch 2',
+      avatarUrl: null,
+      adminEmails: new Set(['b2@example.com'])
+    });
+    assert.equal(owner.status, 'ok');
+    const userId = owner.user.id;
+    const devA = store.pair(store.invite('Dev-A', ['read', 'write'], userId, 'client'), secret());
+    const devB = store.pair(store.invite('Dev-B', ['read', 'write'], userId, 'client'), secret());
+    assert.ok(devA && devB);
+    const bootA = randomUUID();
+    const bootB = randomUUID();
+    store.sync(devA.id, bootA, 'linux', []);
+    store.sync(devB.id, bootB, 'linux', []);
+
+    // #68: Insert 1,200 historical usage_events across devA and devB and verify indexed query plan + exact summary
+    const now = Date.now();
+    const insertTask = store.db.prepare(
+      "INSERT INTO tasks(id,user_id,device,op,args,status,created,changed,deadline,tool_name,output) VALUES(?,?,?,?,?,?,?,?,?,?,?)"
+    );
+    const insertEvent = store.db.prepare(
+      'INSERT INTO usage_events(task_id,user_id,device_id,tool_name,op,status,created_at,finished_at,duration_ms) VALUES(?,?,?,?,?,?,?,?,?)'
+    );
+    store.tx(() => {
+      for (let i = 0; i < 600; i++) {
+        const tsA = now - (700 - i) * 1000;
+        const idA = randomUUID();
+        insertTask.run(idA, userId, devA.id, 'dc_call', '{}', 'succeeded', tsA, tsA + 10, tsA + 1000, i === 0 ? 'list_directory' : 'read_file', 'ok');
+        insertEvent.run(idA, userId, devA.id, i === 0 ? 'list_directory' : 'read_file', 'dc_call', 'succeeded', tsA, tsA + 10, 10);
+
+        const tsB = now - (700 - i) * 1000;
+        const idB = randomUUID();
+        const isLastB = i === 599;
+        insertTask.run(idB, userId, devB.id, 'dc_call', '{}', isLastB ? 'failed' : 'succeeded', tsB, tsB + 20, tsB + 1000, isLastB ? 'write_file' : 'get_config', isLastB ? 'disk full' : 'ok');
+        insertEvent.run(idB, userId, devB.id, isLastB ? 'write_file' : 'get_config', 'dc_call', isLastB ? 'failed' : 'succeeded', tsB, tsB + 20, 20);
+      }
+    });
+
+    const summaries = store.deviceCallSummaries(userId);
+    assert.equal(summaries[devA.id]?.firstSucceededTool, 'list_directory');
+    assert.equal(summaries[devA.id]?.lastCall?.tool, 'read_file');
+    assert.equal(summaries[devA.id]?.lastCall?.status, 'succeeded');
+    assert.equal(summaries[devB.id]?.firstSucceededTool, 'get_config');
+    assert.equal(summaries[devB.id]?.lastCall?.tool, 'write_file');
+    assert.equal(summaries[devB.id]?.lastCall?.status, 'failed');
+    assert.equal(summaries[devB.id]?.lastCall?.errorSummary, 'disk full');
+
+    const planFirst = store.db.prepare(
+      "EXPLAIN QUERY PLAN SELECT tool_name, op, COALESCE(finished_at, created_at) AS completed_at FROM usage_events WHERE user_id=? AND device_id=? AND status='succeeded' AND op IN ('dc_call','dc_resource') ORDER BY COALESCE(finished_at, created_at) ASC, created_at ASC LIMIT 1"
+    ).all(userId, devA.id).map(r => String(r.detail)).join(' | ');
+    assert.match(planFirst, /USING INDEX usage_events_device_first_ok/);
+
+    const planLatest = store.db.prepare(
+      "EXPLAIN QUERY PLAN SELECT u.task_id FROM usage_events u WHERE u.user_id=? AND u.device_id=? AND u.op IN ('dc_call','dc_resource') ORDER BY u.created_at DESC, COALESCE(u.finished_at, u.created_at) DESC LIMIT 1"
+    ).all(userId, devA.id).map(r => String(r.detail)).join(' | ');
+    assert.match(planLatest, /USING INDEX usage_events_device_latest/);
+
+    // #69: Older running task buried behind >60 newer succeeded tasks is still returned when filtering by 'active'
+    const oldRunningId = randomUUID();
+    const olderTs = now - 10_000_000;
+    insertTask.run(oldRunningId, userId, devA.id, 'dc_call', '{}', 'running', olderTs, olderTs, olderTs + 60_000, 'start_process', null);
+    const activeOnly = store.recentTaskSummaries(60, undefined, userId, 'active');
+    assert.ok(activeOnly.some(t => t.id === oldRunningId && t.status === 'running'));
+    const failedOnly = store.recentTaskSummaries(60, devB.id, userId, 'failed');
+    assert.equal(failedOnly.length, 1);
+    assert.equal(failedOnly[0]?.status, 'failed');
+
+    // #71: 9,950 / 10,000 does not round up to 100% while not exceeded
+    store.setRegistrationMode('open');
+    const freeRes = store.createGoogleUser({
+      sub: 'sub-b2-free',
+      email: 'b2-free@example.com',
+      displayName: 'Free User',
+      avatarUrl: null,
+      adminEmails: new Set(['b2@example.com'])
+    });
+    assert.equal(freeRes.status, 'ok');
+    const freeUserId = freeRes.user.id;
+    const month = `${new Date(now).getUTCFullYear()}-${String(new Date(now).getUTCMonth() + 1).padStart(2, '0')}`;
+    store.db.prepare(
+      'INSERT INTO usage_monthly(user_id,month,billable_calls,updated_at) VALUES(?,?,?,?) ON CONFLICT(user_id,month) DO UPDATE SET billable_calls=excluded.billable_calls'
+    ).run(freeUserId, month, 9950, now);
+    const nearFull = store.getUserPlanStatus(freeUserId, now);
+    assert.equal(nearFull?.exceeded, false);
+    assert.equal(nearFull?.warning, true);
+    assert.equal(nearFull?.percent, 99);
+
+    const softNearFull = evaluateMonthlySoftQuota(9950, 10000, now);
+    assert.equal(softNearFull?.status, 'warning');
+    assert.equal(softNearFull?.percent, 99);
+
+    store.db.prepare(
+      'UPDATE usage_monthly SET billable_calls=10000 WHERE user_id=? AND month=?'
+    ).run(freeUserId, month);
+    const atFull = store.getUserPlanStatus(freeUserId, now);
+    assert.equal(atFull?.exceeded, true);
+    assert.equal(atFull?.percent, 100);
+  } finally {
+    store.db.close();
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});

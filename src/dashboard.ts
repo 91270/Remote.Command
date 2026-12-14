@@ -14,6 +14,10 @@ const deviceName = z.string().trim().min(1).max(80).refine(value => !/[\u0000-\u
 const pairingCode = z.string().trim().regex(/^[A-Za-z0-9-]{4,32}$/);
 const oauthClientId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 const redeemCodeInput = z.string().trim().min(4).max(64).regex(/^[A-Za-z0-9-]+$/);
+const validTaskStatusFilters = new Set([
+  'active', 'queued', 'dispatched', 'awaiting_approval', 'running',
+  'succeeded', 'failed', 'denied', 'cancelled', 'timed_out', 'interrupted'
+]);
 const assets = new Map([
   ['/manage/assets/theme-init.js', ['theme-init.js', 'text/javascript; charset=utf-8']],
   ['/manage/assets/dashboard.css', ['dashboard.css', 'text/css; charset=utf-8']],
@@ -349,7 +353,11 @@ export class Dashboard {
       if (req.method === 'GET' && url.pathname === '/manage/api/tasks') {
         const selected = url.searchParams.get('device');
         if (selected) uuid.parse(selected);
-        const tasks = this.store.recentTaskSummaries(60, selected ?? undefined, userId);
+        const statusParam = url.searchParams.get('status')?.trim() || undefined;
+        if (statusParam && !validTaskStatusFilters.has(statusParam)) {
+          throw new HttpError(400, 'Invalid task status filter.');
+        }
+        const tasks = this.store.recentTaskSummaries(60, selected ?? undefined, userId, statusParam);
         json(res, 200, { tasks });
         return true;
       }

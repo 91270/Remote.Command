@@ -59,9 +59,12 @@ function syncTaskDeviceOptions() {
 
 export async function refreshTasks() {
   const selectedDevice = syncTaskDeviceOptions();
-  const qs = selectedDevice ? '?device=' + encodeURIComponent(selectedDevice) : '';
-  const { tasks } = await api('tasks' + qs);
   const statusFilter = byId('task-status').value;
+  const params = new URLSearchParams();
+  if (selectedDevice) params.set('device', selectedDevice);
+  if (statusFilter) params.set('status', statusFilter);
+  const qs = params.toString() ? '?' + params.toString() : '';
+  const { tasks } = await api('tasks' + qs);
   const filtered = tasks.filter(t => {
     if (!statusFilter) return true;
     if (statusFilter === 'active') return !terminalStates.has(t.status);

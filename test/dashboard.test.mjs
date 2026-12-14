@@ -1618,3 +1618,60 @@ test('dedicated /approve/<uuid> page, assets, and Google OAuth return_to sanitiz
     await rm(temp, { recursive: true, force: true });
   }
 });
+
+test('dashboard /manage/api/tasks filters by status before pagination and rejects invalid filters (#69)', async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'rcm-dash-tasks-filter-'));
+  const store = new Store(join(temp, 'gateway.sqlite'));
+  const userRes = store.createGoogleUser({ sub: 'sub-tf', email: 'tf@example.com', displayName: 'Task Filter', avatarUrl: null, adminEmails: new Set() });
+  assert.equal(userRes.status, 'ok');
+  const user = userRes.user;
+  const tok = secret(), csrf = secret();
+  store.putAuth(tok, 'dashboard', 3600_000, { csrf, userId: user.id, username: user.email, role: user.role });
+
+  const dev = store.pair(store.invite('Filter-Box', ['read'], user.id, 'client'), secret());
+  assert.ok(dev);
+  const now = Date.now();
+  const oldRunningId = randomUUID();
+  const insertTask = store.db.prepare(
+    "INSERT INTO tasks(id,user_id,device,op,args,status,created,changed,deadline,tool_name) VALUES(?,?,?,?,?,?,?,?,?,?)"
+  );
+  store.tx(() => {
+    insertTask.run(oldRunningId, user.id, dev.id, 'dc_call', '{}', 'running', now - 200_000, now - 200_000, now + 60_000, 'start_process');
+    for (let i = 0; i < 65; i++) {
+      const ts = now - (65 - i) * 1000;
+      insertTask.run(randomUUID(), user.id, dev.id, 'dc_call', '{}', 'succeeded', ts, ts + 10, ts + 60_000, 'read_file');
+    }
+  });
+
+  let origin = '';
+  let dash;
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url, origin);
+    if (!await dash.route(req, res, url)) res.writeHead(404).end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  origin = 'http://127.0.0.1:' + server.address().port;
+  dash = new Dashboard(store, { origin });
+
+  try {
+    const defaultRes = await fetch(`${origin}/manage/api/tasks`, { headers: { Cookie: `rcm_dashboard=${tok}` } });
+    assert.equal(defaultRes.status, 200);
+    const defaultBody = await defaultRes.json();
+    assert.equal(defaultBody.tasks.length, 60);
+    assert.equal(defaultBody.tasks.some(t => t.id === oldRunningId), false);
+
+    const activeRes = await fetch(`${origin}/manage/api/tasks?status=active`, { headers: { Cookie: `rcm_dashboard=${tok}` } });
+    assert.equal(activeRes.status, 200);
+    const activeBody = await activeRes.json();
+    assert.equal(activeBody.tasks.length, 1);
+    assert.equal(activeBody.tasks[0].id, oldRunningId);
+
+    const badRes = await fetch(`${origin}/manage/api/tasks?status=not_a_real_status`, { headers: { Cookie: `rcm_dashboard=${tok}` } });
+    assert.equal(badRes.status, 400);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    store.db.close();
+    await rm(temp, { recursive: true, force: true });
+  }
+});

@@ -461,8 +461,24 @@ function mcp(auth: McpAuthContext, mcpSessionId?: string) {
     );
     return task ?? store.task(id, userId)!;
   }
+  function preferredCatalogDeviceId(): string | undefined {
+    const activeDevices = store.devices(userId).filter(device => !device.revoked);
+    const selected = resolveSelectedDeviceId(activeDevices);
+    if (selected) return selected;
+    const online = activeDevices.filter(device => device.online);
+    if (online.length === 1) return String(online[0]!.id);
+    return undefined;
+  }
+  function catalogForSession() {
+    const preferredId = preferredCatalogDeviceId();
+    if (preferredId) {
+      const preferred = store.catalog(preferredId, userId);
+      if (preferred.tools.length > 0 || preferred.resources.length > 0) return preferred;
+    }
+    return currentCatalog(undefined, userId);
+  }
   function availableTools(): Tool[] {
-    const activeCatalog = currentCatalog(undefined, userId);
+    const activeCatalog = catalogForSession();
     return activeCatalog === pinnedCatalog ? defaultAvailableTools : buildAvailableTools(activeCatalog.tools);
   }
   const server = new Server({
@@ -490,7 +506,7 @@ function mcp(auth: McpAuthContext, mcpSessionId?: string) {
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: availableTools() }));
   server.setRequestHandler(ListResourcesRequestSchema, async () => ({
     resources: [
-      ...currentCatalog(undefined, userId).resources.map(resource => ({
+      ...catalogForSession().resources.map(resource => ({
         ...resource,
         uri: withResourceVersion(resource.uri)
       })),
@@ -810,8 +826,21 @@ function mcp(auth: McpAuthContext, mcpSessionId?: string) {
         const { call_id } = callIdArg.parse(arg);
         return result({ ...store.cancel(call_id, userId), call_id });
       }
-      const coreTool = currentCatalog(undefined, userId).tools.find(tool => tool.name === params.name);
-      if (coreTool) {
+      const explicitDevice = requestedDevice(arg);
+      const candidateDeviceId = explicitDevice ? uuid.parse(explicitDevice) : preferredCatalogDeviceId();
+      const knownCoreTool = pinnedCatalog.tools.some(tool => tool.name === params.name)
+        || currentCatalog(undefined, userId).tools.some(tool => tool.name === params.name);
+      if (candidateDeviceId) {
+        const deviceCatalog = store.catalog(candidateDeviceId, userId);
+        const deviceTool = deviceCatalog.tools.find(tool => tool.name === params.name);
+        if (!deviceTool) {
+          const anyActiveDeviceHasTool = knownCoreTool || store.devices(userId)
+            .some(device => !device.revoked && store.catalog(device.id, userId).tools.some(tool => tool.name === params.name));
+          if (anyActiveDeviceHasTool) {
+            throw new Error('The selected device does not expose this tool.');
+          }
+          throw new Error('Unknown tool.');
+        }
         if (userId) {
           const planQuota = store.getUserPlanStatus(userId);
           if (planQuota?.exceeded) {
@@ -821,10 +850,8 @@ function mcp(auth: McpAuthContext, mcpSessionId?: string) {
             );
           }
         }
-        const id = selectedDevice(requestedDevice(arg));
         const { device_id, ...input } = arg;
-        if (!store.catalog(id, userId).tools.some(tool => tool.name === params.name)) throw new Error('The selected device does not expose this tool.');
-        const submitted = store.submit(id, 'dc_call', { tool: params.name, arguments: input }, userId);
+        const submitted = store.submit(candidateDeviceId, 'dc_call', { tool: params.name, arguments: input }, userId);
         if (submitted.status === 'awaiting_approval' && submitted.approvalSource === 'remote') {
           store.markBackground(submitted.id);
           return result(formatRemoteApprovalPayload(submitted));
@@ -847,6 +874,9 @@ function mcp(auth: McpAuthContext, mcpSessionId?: string) {
           return result({ ...formatRemoteApprovalPayload(viewed), ...(quotaNotice ? { quotaNotice } : {}) });
         }
         return result({ ...viewed, call_id: submitted.id, ...(quotaNotice ? { quotaNotice } : {}) });
+      }
+      if (knownCoreTool || store.devices(userId).some(device => !device.revoked && store.catalog(device.id, userId).tools.some(tool => tool.name === params.name))) {
+        throw new Error('Choose a device using device_id or select_device after calling list_devices.');
       }
       throw new Error('Unknown tool.');
     } catch (e) { return result({ error: errorText(e) }, true); }

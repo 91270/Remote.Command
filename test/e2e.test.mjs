@@ -2890,4 +2890,139 @@ test('Agent expired pending-result upload records pending_result_expired without
     await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
+
+test('Gateway resolves tools against the explicit or session-selected device catalog instead of another device (#72)', { timeout: 45000 }, async () => {
+  const temp = await realpath(await mkdtemp(join(tmpdir(), 'rcm-e2e-72-')));
+  const wsA = join(temp, 'ws-a'), wsB = join(temp, 'ws-b');
+  const stateA = join(temp, 'state-a'), stateB = join(temp, 'state-b');
+  const cfgA = join(temp, 'agent-a.local.json'), cfgB = join(temp, 'agent-b.local.json');
+  const db = join(temp, 'gateway.sqlite');
+  const p = await port();
+  const origin = `http://127.0.0.1:${p}`;
+
+  let gateway, agentA, agentB, client;
+  try {
+    await Promise.all([
+      mkdir(wsA, { recursive: true }),
+      mkdir(wsB, { recursive: true }),
+      mkdir(stateA, { mode: 0o700, recursive: true }),
+      mkdir(stateB, { mode: 0o700, recursive: true })
+    ]);
+    await writeFile(join(wsA, 'hello-72.txt'), 'content-from-dev-a');
+    await writeFile(cfgA, JSON.stringify({ gateway: origin, workspace: wsA, stateDir: stateA, allowInsecureLoopback: true }));
+    await writeFile(cfgB, JSON.stringify({ gateway: origin, workspace: wsB, stateDir: stateB, allowInsecureLoopback: true }));
+
+    const accessTok = secret(), dashTok = secret(), dashCsrf = secret();
+    const seed = new Store(db);
+    const created = seed.createGoogleUser({ sub: 'e2e-72-sub', email: 'e2e72@example.com', displayName: 'E2E 72', avatarUrl: null, adminEmails: new Set() });
+    assert.equal(created.status, 'ok');
+    const user = created.user;
+    seed.putAuth(accessTok, 'access', 3600_000, { userId: user.id, scope: 'remote:use' });
+    seed.putAuth(dashTok, 'dashboard', 3600_000, { userId: user.id, username: user.email, role: user.role, csrf: dashCsrf });
+    seed.db.close();
+
+    const env = {
+      ...process.env,
+      STATE_DB: db,
+      PUBLIC_ORIGIN: origin,
+      ALLOW_INSECURE_LOOPBACK: '1',
+      PORT: String(p),
+      BIND_HOST: '127.0.0.1',
+      OWNER_KEY: secret(),
+      GOOGLE_CLIENT_ID: 'fixture-google-client',
+      GOOGLE_CLIENT_SECRET: 'fixture-google-secret',
+      RCM_LONG_POLL_MS: '5000',
+      RCM_SYNC_WAIT_MS: '5000',
+      RCM_AGENT_LONG_POLL_MS: '5000'
+    };
+
+    gateway = start(['dist/gateway.js'], { env });
+    await until(async () => (await fetch(origin + '/healthz')).ok);
+
+    const dashHeaders = { Cookie: `rcm_dashboard=${dashTok}`, 'X-CSRF-Token': dashCsrf, 'Content-Type': 'application/json', Origin: origin };
+    const pairDevice = async (name, stateDir) => {
+      const invRes = await fetch(`${origin}/manage/api/invites`, {
+        method: 'POST',
+        headers: dashHeaders,
+        body: JSON.stringify({ name, remoteApprovalMode: 'full' })
+      });
+      assert.equal(invRes.status, 201);
+      const { token: invite } = await invRes.json();
+      const credential = secret();
+      const pairRes = await fetch(`${origin}/device/pair`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ invite, credential })
+      });
+      assert.equal(pairRes.status, 201);
+      const { id } = await pairRes.json();
+      await writeFile(join(stateDir, 'identity.json'), JSON.stringify({ origin, id, credential }), { mode: 0o600 });
+      return id;
+    };
+
+    const devA = await pairDevice('box-72-a', stateA);
+    const devB = await pairDevice('box-72-b', stateB);
+
+    agentA = start(['dist/agent.js', 'run', cfgA], { env });
+    agentB = start(['dist/agent.js', 'run', cfgB], { env });
+    await until(async () => {
+      const ov = await (await fetch(origin + '/manage/api/overview', { headers: { Cookie: `rcm_dashboard=${dashTok}` } })).json();
+      const a = ov.devices?.find(d => d.id === devA);
+      const b = ov.devices?.find(d => d.id === devB);
+      return a?.online && a?.policySyncStatus === 'synced' && b?.online && b?.policySyncStatus === 'synced';
+    });
+
+    // Restrict devB's catalog to ONLY get_config and make devB the most recently seen device
+    const patchStore = new Store(db);
+    try {
+      const fullCat = patchStore.catalog(devA, user.id);
+      const slimCat = {
+        tools: fullCat.tools.filter(t => t.name === 'get_config'),
+        resources: fullCat.resources
+      };
+      patchStore.db.prepare('INSERT OR REPLACE INTO device_catalog(device, catalog) VALUES(?, ?)').run(devB, JSON.stringify(slimCat));
+      patchStore.db.prepare('UPDATE devices SET last_seen=?, seen=? WHERE id=?').run(Date.now() + 60_000, Date.now() + 60_000, devB);
+    } finally {
+      patchStore.db.close();
+    }
+
+    client = new Client({ name: 'e2e-72-client', version: '1.0.0' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(origin + '/mcp'), { requestInit: { headers: jwt(accessTok) } }));
+
+    // 1. Even though devB is most recently active and lacks read_file, explicit device_id=devA resolves against devA's catalog
+    const explicitRead = await client.callTool({
+      name: 'read_file',
+      arguments: { device_id: devA, path: join(wsA, 'hello-72.txt') }
+    });
+    assert.equal(explicitRead.isError, undefined, JSON.stringify(explicitRead));
+    assert.match(explicitRead.content[0].text, /content-from-dev-a/);
+
+    // 2. Selecting devA advertises devA's tools and allows read_file without device_id
+    await client.callTool({ name: 'select_device', arguments: { device_id: devA } });
+    const toolsA = await client.listTools();
+    assert.ok(toolsA.tools.some(t => t.name === 'read_file'));
+    const sessionRead = await client.callTool({
+      name: 'read_file',
+      arguments: { path: join(wsA, 'hello-72.txt') }
+    });
+    assert.equal(sessionRead.isError, undefined);
+    assert.match(sessionRead.content[0].text, /content-from-dev-a/);
+
+    // 3. Selecting devB reflects devB's catalog and rejects read_file on devB cleanly
+    await client.callTool({ name: 'select_device', arguments: { device_id: devB } });
+    const toolsB = await client.listTools();
+    assert.equal(toolsB.tools.some(t => t.name === 'read_file'), false);
+    assert.ok(toolsB.tools.some(t => t.name === 'get_config'));
+    const rejectedB = await client.callTool({
+      name: 'read_file',
+      arguments: { path: join(wsB, 'any.txt') }
+    });
+    assert.equal(rejectedB.isError, true);
+    assert.match(rejectedB.content[0].text, /does not expose this tool/);
+  } finally {
+    await client?.close().catch(() => {});
+    await Promise.all([stop(agentA), stop(agentB), stop(gateway)]);
+    await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
 });

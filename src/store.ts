@@ -242,9 +242,10 @@ export function evaluateMonthlySoftQuota(
   const d = new Date(now);
   const resetAt = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1)).toISOString();
   const used = Math.max(0, Math.floor(monthlyCalls));
-  const percent = Math.round((used / limit) * 100);
+  const exceeded = used >= limit;
+  const percent = exceeded ? Math.round((used / limit) * 100) : Math.min(99, Math.round((used / limit) * 100));
   const warning = used / limit >= 0.8;
-  const status: MonthlySoftQuotaStatus['status'] = used >= limit ? 'exceeded' : warning ? 'warning' : 'ok';
+  const status: MonthlySoftQuotaStatus['status'] = exceeded ? 'exceeded' : warning ? 'warning' : 'ok';
   const message = status === 'exceeded'
     ? `Monthly call usage (${used}/${limit}, ${percent}%) reached the configured soft quota. Self-hosted calls are not blocked; resets at ${resetAt}.`
     : status === 'warning'
@@ -522,9 +523,12 @@ export class Store {
         CREATE INDEX IF NOT EXISTS devices_user ON devices(user_id, revoked);
         CREATE INDEX IF NOT EXISTS tasks_user ON tasks(user_id, created DESC);
         CREATE INDEX IF NOT EXISTS tasks_user_status ON tasks(user_id, status);
+        CREATE INDEX IF NOT EXISTS tasks_user_status_created ON tasks(user_id, status, created DESC);
         CREATE INDEX IF NOT EXISTS tasks_payload_purge ON tasks(payload_purged, status, changed);
         CREATE INDEX IF NOT EXISTS audit_user ON audit(user_id, id DESC);
         CREATE INDEX IF NOT EXISTS usage_events_user_created ON usage_events(user_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS usage_events_device_first_ok ON usage_events(user_id, device_id, status, COALESCE(finished_at, created_at) ASC, created_at ASC);
+        CREATE INDEX IF NOT EXISTS usage_events_device_latest ON usage_events(user_id, device_id, created_at DESC, COALESCE(finished_at, created_at) DESC);
         CREATE INDEX IF NOT EXISTS usage_events_created ON usage_events(created_at);
         CREATE INDEX IF NOT EXISTS redeem_redemptions_user ON redeem_redemptions(user_id, redeemed_at DESC);
         CREATE INDEX IF NOT EXISTS auth_kind_user ON auth(kind, json_extract(data, '$.userId'), expires);
@@ -762,8 +766,8 @@ export class Store {
     }
     const limit = user.customMonthlyQuota ?? this.getDefaultFreeMonthlyQuota();
     const remaining = Math.max(0, limit - used);
-    const percent = limit > 0 ? Math.round((used / limit) * 100) : 100;
-    const exceeded = used >= limit;
+    const exceeded = limit > 0 ? used >= limit : true;
+    const percent = limit <= 0 ? 100 : exceeded ? Math.round((used / limit) * 100) : Math.min(99, Math.round((used / limit) * 100));
     const warning = !exceeded && limit > 0 && used / limit >= 0.8;
     const status: PlanQuotaStatus['status'] = exceeded ? 'exceeded' : warning ? 'warning' : 'ok';
     return {
@@ -1491,43 +1495,32 @@ export class Store {
 
   deviceCallSummaries(userId: string): Record<string, DeviceOnboardingSummary> {
     const summaries: Record<string, DeviceOnboardingSummary> = {};
-    const succeededRows = this.db.prepare(
-      "SELECT device_id, tool_name, op, COALESCE(finished_at, created_at) AS completed_at FROM usage_events WHERE user_id=? AND op IN ('dc_call','dc_resource') AND status='succeeded' ORDER BY COALESCE(finished_at, created_at) ASC, created_at ASC"
-    ).all(userId) as { device_id: string; tool_name: string; op: string; completed_at: number }[];
-    for (const row of succeededRows) {
-      const deviceId = String(row.device_id);
-      if (summaries[deviceId]) continue;
+    const deviceRows = this.db.prepare('SELECT id FROM devices WHERE user_id=?').all(userId) as { id: string }[];
+    const stmtFirstSucceeded = this.db.prepare(
+      "SELECT tool_name, op, COALESCE(finished_at, created_at) AS completed_at FROM usage_events WHERE user_id=? AND device_id=? AND status='succeeded' AND op IN ('dc_call','dc_resource') ORDER BY COALESCE(finished_at, created_at) ASC, created_at ASC LIMIT 1"
+    );
+    const stmtLatestCall = this.db.prepare(
+      "SELECT u.task_id, u.tool_name, u.op, u.status, COALESCE(u.finished_at, u.created_at) AS event_at, CASE WHEN u.status IN ('failed','denied','timed_out','interrupted','awaiting_approval','cancelled') THEN t.output ELSE NULL END AS output FROM usage_events u LEFT JOIN tasks t ON t.id=u.task_id WHERE u.user_id=? AND u.device_id=? AND u.op IN ('dc_call','dc_resource') ORDER BY u.created_at DESC, COALESCE(u.finished_at, u.created_at) DESC LIMIT 1"
+    );
+    for (const devRow of deviceRows) {
+      const deviceId = String(devRow.id);
+      const firstOk = stmtFirstSucceeded.get(userId, deviceId) as { tool_name: string; op: string; completed_at: number } | undefined;
+      const latest = stmtLatestCall.get(userId, deviceId) as { task_id: string; tool_name: string; op: string; status: string; event_at: number; output: string | null } | undefined;
+      if (!firstOk && !latest) continue;
       summaries[deviceId] = {
-        firstSucceededAt: new Date(Number(row.completed_at)).toISOString(),
-        firstSucceededTool: String(row.tool_name || row.op),
-        lastCall: null
+        firstSucceededAt: firstOk ? new Date(Number(firstOk.completed_at)).toISOString() : null,
+        firstSucceededTool: firstOk ? String(firstOk.tool_name || firstOk.op) : null,
+        lastCall: latest
+          ? {
+              taskId: String(latest.task_id),
+              tool: String(latest.tool_name || latest.op),
+              op: String(latest.op),
+              status: String(latest.status),
+              at: new Date(Number(latest.event_at)).toISOString(),
+              errorSummary: latest.output !== null && latest.output !== undefined ? sanitizeOnboardingErrorSummary(latest.output) : null
+            }
+          : null
       };
-    }
-
-    const latestRows = this.db.prepare(
-      "SELECT u.task_id, u.device_id, u.tool_name, u.op, u.status, COALESCE(u.finished_at, u.created_at) AS event_at, t.output FROM usage_events u LEFT JOIN tasks t ON t.id=u.task_id WHERE u.user_id=? AND u.op IN ('dc_call','dc_resource') ORDER BY u.created_at DESC, COALESCE(u.finished_at, u.created_at) DESC"
-    ).all(userId) as { task_id: string; device_id: string; tool_name: string; op: string; status: string; event_at: number; output: string | null }[];
-    const seenLast = new Set<string>();
-    const diagnosticStatuses = new Set(['failed', 'denied', 'timed_out', 'interrupted', 'awaiting_approval', 'cancelled']);
-    for (const row of latestRows) {
-      const deviceId = String(row.device_id);
-      if (seenLast.has(deviceId)) continue;
-      seenLast.add(deviceId);
-      const status = String(row.status);
-      const entry = summaries[deviceId] ?? {
-        firstSucceededAt: null,
-        firstSucceededTool: null,
-        lastCall: null
-      };
-      entry.lastCall = {
-        taskId: String(row.task_id),
-        tool: String(row.tool_name || row.op),
-        op: String(row.op),
-        status,
-        at: new Date(Number(row.event_at)).toISOString(),
-        errorSummary: diagnosticStatuses.has(status) ? sanitizeOnboardingErrorSummary(row.output) : null
-      };
-      summaries[deviceId] = entry;
     }
     return summaries;
   }
@@ -1846,21 +1839,31 @@ export class Store {
     return rows.map(row => this.view(row as unknown as TaskRow));
   }
 
-  recentTaskSummaries(limit = 60, device?: string, userId?: string) {
+  recentTaskSummaries(limit = 60, device?: string, userId?: string, statusFilter?: string) {
     const columns = `id, device, op, status, tool_name, cancel, created, changed, duration_ms,
       payload_purged, payload_purged_at, outcome_reason, result_recovered,
       approval_source, approval_expires_at,
       CASE WHEN outcome_reason IS NULL AND status='interrupted' THEN substr(output, 1, 256) ELSE NULL END AS output`;
-    let rows: Record<string, unknown>[];
-    if (userId && device) {
-      rows = this.db.prepare(`SELECT ${columns} FROM tasks WHERE user_id=? AND device=? ORDER BY created DESC LIMIT ?`).all(userId, device, limit) as Record<string, unknown>[];
-    } else if (userId) {
-      rows = this.db.prepare(`SELECT ${columns} FROM tasks WHERE user_id=? ORDER BY created DESC LIMIT ?`).all(userId, limit) as Record<string, unknown>[];
-    } else if (device) {
-      rows = this.db.prepare(`SELECT ${columns} FROM tasks WHERE device=? ORDER BY created DESC LIMIT ?`).all(device, limit) as Record<string, unknown>[];
-    } else {
-      rows = this.db.prepare(`SELECT ${columns} FROM tasks ORDER BY created DESC LIMIT ?`).all(limit) as Record<string, unknown>[];
+    const clauses: string[] = [];
+    const params: (string | number)[] = [];
+    if (userId) {
+      clauses.push('user_id=?');
+      params.push(userId);
     }
+    if (device) {
+      clauses.push('device=?');
+      params.push(device);
+    }
+    if (statusFilter === 'active') {
+      clauses.push(`status IN ${outstandingSql}`);
+    } else if (statusFilter) {
+      clauses.push('status=?');
+      params.push(statusFilter);
+    }
+    const whereClause = clauses.length ? `WHERE ${clauses.join(' AND ')} ` : '';
+    const rows = this.db.prepare(
+      `SELECT ${columns} FROM tasks ${whereClause}ORDER BY created DESC LIMIT ?`
+    ).all(...params, limit) as Record<string, unknown>[];
     return rows.map(row => {
       const t = row as unknown as TaskRow;
       const payloadPurged = !!t.payload_purged;
