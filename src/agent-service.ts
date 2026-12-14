@@ -4,11 +4,11 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig } from './agent-config.js';
+import { createAgentTranslator, extractCliLangFlag, resolveAgentLocale, setActiveAgentLocale } from './agent-i18n.js';
 import { agentLock, identity, identityFile } from './client-commands.js';
 import { agentClientId, hash } from './protocol.js';
 
 const actions = ['render', 'install', 'start', 'stop', 'status', 'remove'];
-const help = 'Usage: remote-command service render|install|start|stop|status|remove CONFIG';
 const xml = (value: string) => value.replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[character]!);
 const systemd = (value: string) => '"' + value.replace(/[\\"]/g, '\\$&').replaceAll('%', '%%').replaceAll('$', () => '$$') + '"';
 const powershell = (value: string) => "'" + value.replaceAll("'", "''") + "'";
@@ -53,7 +53,7 @@ export function formatServiceCommands(
 
 export function serviceDefinition(platform: string, name: string, node: string, cli: string, file: string) {
   const args = [cli, 'agent', 'run', file, '--service', '--disable-no-sleep'];
-  if ([name, node, ...args].some(value => /[\u0000-\u001f\u007f]/.test(value))) throw new Error('Service paths must not contain control characters.');
+  if ([name, node, ...args].some(value => /[\u0000-\u001f\u007f]/.test(value))) throw new Error(createAgentTranslator()('service.errControlChars'));
   if (platform === 'linux') return `[Unit]
 Description=Remote.Command Agent
 
@@ -93,7 +93,7 @@ $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) 
 Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger -Principal $principal -Settings $settings | Out-Null
 try { Start-ScheduledTask -TaskName $name } catch { Unregister-ScheduledTask -TaskName $name -Confirm:$false; throw }
 `;
-  throw new Error('Background services support macOS, Linux and Windows.');
+  throw new Error(createAgentTranslator()('service.errUnsupportedOs'));
 }
 
 function run(executable: string, args: string[]) {
@@ -320,14 +320,14 @@ export async function updateInstalledService(
   const cfgFile = await realpath(resolve(configFile));
   const platform = options.platform ?? process.platform;
   const cli = await realpath(resolve(newCliPath));
-  if (!isStableServiceCliPath(cli)) throw new Error('Install the package to a stable local path before updating a service.');
+  if (!isStableServiceCliPath(cli)) throw new Error(createAgentTranslator()('service.errStablePathUpdate'));
   const node = await realpath(options.nodePath ?? process.execPath);
   const { label } = serviceMetadata(platform, cfgFile);
 
   if (platform === 'win32') {
     const args = [cli, 'agent', 'run', cfgFile, '--service', '--disable-no-sleep'];
     if ([label, node, ...args].some(value => /[\u0000-\u001f\u007f]/.test(value))) {
-      throw new Error('Service paths must not contain control characters.');
+      throw new Error(createAgentTranslator()('service.errControlChars'));
     }
     const script = `$ErrorActionPreference = 'Stop'
 $name = ${powershell(label)}
@@ -344,7 +344,7 @@ Start-ScheduledTask -TaskName $name
   }
 
   const file = serviceDefinitionPath(platform, label, options.homeDir, options.env);
-  if (!file) throw new Error('Background services support macOS, Linux and Windows.');
+  if (!file) throw new Error(createAgentTranslator()('service.errUnsupportedOs'));
   const definition = serviceDefinition(platform, label, node, cli, cfgFile);
   await mkdir(dirname(file), { recursive: true, mode: 0o700 });
   await writeFile(file, definition, { mode: 0o600 });
@@ -367,10 +367,14 @@ Start-ScheduledTask -TaskName $name
   run('systemctl', ['--user', 'restart', unit]);
 }
 
-export async function runService(args: string[]) {
+export async function runService(rawArgs: string[]) {
+  const { cliLang, rest: args } = extractCliLangFlag(rawArgs);
+  const cliLocale = resolveAgentLocale({ cliLang });
+  setActiveAgentLocale(cliLocale);
+  let t = createAgentTranslator(cliLocale);
   const [action, configFile] = args;
-  if (action === '--help' || action === '-h') { console.log(help); return; }
-  if (args.length !== 2 || !action || !actions.includes(action) || !configFile) throw new Error(help);
+  if (action === '--help' || action === '-h') { console.log(t('service.help')); return; }
+  if (args.length !== 2 || !action || !actions.includes(action) || !configFile) throw new Error(t('service.help'));
   const cfgFile = await realpath(resolve(configFile));
   const platform = process.platform;
   const { label, backend } = serviceMetadata(platform, cfgFile);
@@ -380,22 +384,26 @@ export async function runService(args: string[]) {
   const definition = serviceDefinition(platform, label, node, cli, cfgFile);
   if (action === 'render') { process.stdout.write(definition); return; }
 
+  const cfg = action === 'install' ? await loadConfig(cfgFile) : undefined;
+  const effectiveLocale = resolveAgentLocale({ cliLang, configLang: cfg?.language });
+  setActiveAgentLocale(effectiveLocale);
+  t = createAgentTranslator(effectiveLocale);
+
   if (action === 'install') {
-    if (!isStableServiceCliPath(cli)) throw new Error('Install the package to a stable local path before registering a service.');
-    const cfg = await loadConfig(cfgFile);
-    const paired = identity.parse(JSON.parse(await readFile(identityFile(cfg), 'utf8')));
-    if (paired.origin !== cfg.origin) throw new Error('Pair the Agent with the configured Gateway first.');
-    const release = await agentLock(cfg);
+    if (!isStableServiceCliPath(cli)) throw new Error(t('service.errStablePathRegister'));
+    const paired = identity.parse(JSON.parse(await readFile(identityFile(cfg!), 'utf8')));
+    if (paired.origin !== cfg!.origin) throw new Error(t('service.errPairFirst'));
+    const release = await agentLock(cfg!);
     await release();
   }
 
   const printInstalledSummary = () => {
-    console.log(`✅ Background service installed and started (${backend}: ${label})`);
-    console.log(`   Config: ${cfgFile}`);
-    console.log(`   Status: ${cmds.status}`);
-    console.log(`   Stop:   ${cmds.stop}`);
-    console.log(`   Start:  ${cmds.start}`);
-    console.log(`   Remove: ${cmds.remove}`);
+    console.log(t('service.installedBanner', { backend, label }));
+    console.log(t('service.installedConfig', { cfgFile }));
+    console.log(t('service.installedStatus', { cmd: cmds.status }));
+    console.log(t('service.installedStop', { cmd: cmds.stop }));
+    console.log(t('service.installedStart', { cmd: cmds.start }));
+    console.log(t('service.installedRemove', { cmd: cmds.remove }));
   };
 
   if (platform === 'win32') {
@@ -427,7 +435,7 @@ export async function runService(args: string[]) {
       await writeFile(file, definition, { flag: 'wx', mode: 0o600 });
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
-        throw new Error(`Background service is already installed (${label}). Check status with: ${cmds.status} or remove it first with: ${cmds.remove}`);
+        throw new Error(t('service.errAlreadyInstalled', { label, statusCmd: cmds.status, removeCmd: cmds.remove }));
       }
       throw error;
     }
@@ -436,7 +444,7 @@ export async function runService(args: string[]) {
       else { ctl('daemon-reload'); ctl('enable', '--now', unit); }
     } catch (error) {
       // Keep the registration file available for status or removal after a partial manager failure.
-      throw new Error('Service registration failed. Check the manager output and remove the generated service before retrying.', { cause: error });
+      throw new Error(t('service.errRegistrationFailed'), { cause: error });
     }
     printInstalledSummary();
   } else if (action === 'remove') {

@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { agentClientId, hash, secret, uuid, errorText } from './protocol.js';
+import { createAgentTranslator, getActiveAgentLocale, resolveAgentLocale, type AgentLocale } from './agent-i18n.js';
 import { formatTime } from './agent-ui.js';
 import { recentClientEvents } from './client-events.js';
 import type { AgentConfig } from './agent-config.js';
@@ -33,11 +34,12 @@ export async function withIdentityLock<T>(cfg: AgentConfig, operation: () => Pro
 }
 
 export async function requireUnpaired(cfg: AgentConfig) {
+  const t = createAgentTranslator(resolveAgentLocale({ configLang: cfg.language }));
   const raw = await readFile(identityFile(cfg), 'utf8').catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return '';
     throw error;
   });
-  if (raw.length > 0) throw new Error('This Agent already has an identity. Log out before pairing again.');
+  if (raw.length > 0) throw new Error(t('client.errAlreadyPaired'));
 }
 
 export async function saveIdentity(cfg: AgentConfig, auth: DeviceIdentity) {
@@ -48,27 +50,29 @@ export async function saveIdentity(cfg: AgentConfig, auth: DeviceIdentity) {
   finally { await unlink(temp).catch(() => {}); }
 }
 
-function openBrowser(url: string) {
+function openBrowser(url: string, locale = getActiveAgentLocale()) {
   const program = process.platform === 'darwin' ? '/usr/bin/open' : process.platform === 'win32' ? 'rundll32.exe' : 'xdg-open';
   const args = process.platform === 'win32' ? ['url.dll,FileProtocolHandler', url] : [url];
   const child = spawn(program, args, { stdio: 'ignore', shell: false, detached: true });
-  child.on('error', () => console.log('Open the displayed pairing URL in your browser.'));
+  child.on('error', () => console.log(createAgentTranslator(locale)('client.openBrowserHint')));
   child.unref();
 }
 async function browserEnrollment(cfg: AgentConfig, browser: boolean): Promise<DeviceIdentity> {
+  const locale = resolveAgentLocale({ configLang: cfg.language });
+  const t = createAgentTranslator(locale);
   const proof = secret(), credential = secret();
   const response = await fetchDevice(cfg, '/device/start', {
     client_id: agentClientId, device_name: hostname().slice(0, 80) || 'Remote Command Agent',
     code_challenge: hash(proof), code_challenge_method: 'S256', workspace: cfg.workspace
   });
-  if (!response.ok) throw new Error('Gateway could not start device authorization.');
+  if (!response.ok) throw new Error(t('client.errGatewayStartAuth'));
   const offer = z.object({ device_code: z.string(), user_code: z.string(), verification_uri_complete: z.url(),
     expires_in: z.number().positive().max(600), interval: z.number().positive().max(30) }).parse(await response.json());
   const url = new URL(offer.verification_uri_complete);
-  if (url.origin !== cfg.origin || url.pathname !== '/manage') throw new Error('Unexpected verification origin.');
-  console.log(`[${formatTime()}] 🔗 Pair this device in your browser: ${url.href}`);
-  console.log(`[${formatTime()}] 🔑 Verify the device code: ${offer.user_code}`);
-  if (browser) openBrowser(url.href);
+  if (url.origin !== cfg.origin || url.pathname !== '/manage') throw new Error(t('client.errUnexpectedVerifyOrigin'));
+  console.log(`[${formatTime()}] ${t('client.pairInBrowser', { url: url.href })}`);
+  console.log(`[${formatTime()}] ${t('client.verifyDeviceCode', { code: offer.user_code })}`);
+  if (browser) openBrowser(url.href, locale);
   const deadline = performance.now() + offer.expires_in * 1000;
   let interval = offer.interval * 1000;
   while (performance.now() < deadline) {
@@ -84,14 +88,14 @@ async function browserEnrollment(cfg: AgentConfig, browser: boolean): Promise<De
     if (!payload) continue;
     if (result.ok) {
       const accepted = z.object({ device_id: uuid }).parse(payload);
-      console.log(`[${formatTime()}] ✅ Paired device: ${accepted.device_id}`);
+      console.log(`[${formatTime()}] ${t('client.pairedSuccess', { id: accepted.device_id })}`);
       return { origin: cfg.origin, id: accepted.device_id, credential };
     }
     if (payload.error === 'slow_down') { interval = Math.min(30000, interval + 1000); continue; }
     if (payload.error === 'authorization_pending') continue;
-    throw new Error('Pairing failed: ' + String(payload.error));
+    throw new Error(t('client.errPairingFailed', { error: String(payload.error) }));
   }
-  throw new Error('Device authorization expired.');
+  throw new Error(t('client.errAuthExpired'));
 }
 
 export async function deviceLogin(cfg: AgentConfig, browser = true, persist = true) {
@@ -105,26 +109,28 @@ export async function deviceLogin(cfg: AgentConfig, browser = true, persist = tr
 }
 
 export async function revokeIdentity(cfg: AgentConfig, auth: DeviceIdentity) {
-  if (auth.origin !== cfg.origin) throw new Error('Pairing belongs to another Gateway.');
+  const t = createAgentTranslator(resolveAgentLocale({ configLang: cfg.language }));
+  if (auth.origin !== cfg.origin) throw new Error(t('client.errPairingWrongGateway'));
   const response = await fetchDevice(cfg, '/device/revoke', {}, auth.credential);
   const body = await response.json().catch(() => undefined);
   const revoked = response.ok && body?.success === true;
   const refused = response.status === 401 && body?.error === 'unauthorized';
-  if (!revoked && !refused) throw new Error('Gateway did not confirm revocation.');
+  if (!revoked && !refused) throw new Error(t('client.errGatewayNoRevoke'));
 }
 export async function deviceLogout(cfg: AgentConfig) {
+  const t = createAgentTranslator(resolveAgentLocale({ configLang: cfg.language }));
   return withIdentityLock(cfg, async () => {
     const file = identityFile(cfg);
     const raw = await readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT') return '';
       throw error;
     });
-    if (!raw) { console.log('This Agent has no saved identity.'); return; }
+    if (!raw) { console.log(t('cli.noSavedIdentity')); return; }
     const auth = identity.parse(JSON.parse(raw));
     try { await revokeIdentity(cfg, auth); }
-    catch { throw new Error('Gateway did not confirm revocation. Credentials retained for retry.'); }
+    catch { throw new Error(t('client.errGatewayNoRevokeRetained')); }
     await unlink(file);
-    console.log('Device revoked and local pairing removed.');
+    console.log(t('client.deviceRevoked'));
   });
 }
 export type DiagnosticLevel = 'pass' | 'warn' | 'fail';
@@ -140,9 +146,11 @@ export type DeviceReportOptions = {
   dnsLookup?: (hostname: string) => Promise<{ address: string; family: number }>;
   fetchFn?: typeof fetch;
   outputDir?: string;
+  locale?: AgentLocale;
 };
 
-function classifyFetchFailure(err: unknown, gatewayOrigin: string): { kind: string; code: string; detail: string; fix: string } {
+function classifyFetchFailure(err: unknown, gatewayOrigin: string, locale: AgentLocale): { kind: string; code: string; detail: string; fix: string } {
+  const t = createAgentTranslator(locale);
   const rec = err && typeof err === 'object' ? (err as { code?: unknown; name?: unknown; message?: unknown; cause?: unknown }) : {};
   const cause = rec.cause && typeof rec.cause === 'object' ? (rec.cause as { code?: unknown; message?: unknown }) : {};
   const code = typeof cause.code === 'string' && cause.code
@@ -170,34 +178,39 @@ function classifyFetchFailure(err: unknown, gatewayOrigin: string): { kind: stri
     return {
       kind: 'tls',
       code,
-      detail: `TLS verification failed (${code}): ${msg}`,
-      fix: `Verify the HTTPS certificate chain & SAN for ${gatewayOrigin} (or set NODE_EXTRA_CA_CERTS for private CAs).`
+      detail: t('client.diagGwTlsFail', { code, msg }),
+      fix: t('client.diagGwTlsFix', { origin: gatewayOrigin })
     };
   }
   if (code === 'TimeoutError' || code === 'AbortError' || code === 'ETIMEDOUT' || code === 'UND_ERR_CONNECT_TIMEOUT') {
     return {
       kind: 'timeout',
       code,
-      detail: `Gateway health check timed out (${code})`,
-      fix: `Check outbound network/firewall connectivity to ${gatewayOrigin} and verify the Gateway container is running.`
+      detail: t('client.diagGwTimeoutFail', { code }),
+      fix: t('client.diagGwTimeoutFix', { origin: gatewayOrigin })
     };
   }
   return {
     kind: 'network',
     code,
-    detail: `Gateway unreachable (${code}): ${msg}`,
-    fix: `Verify the Gateway process is running at ${gatewayOrigin} and reverse proxy routing forwards /healthz.`
+    detail: t('client.diagGwNetFail', { code, msg }),
+    fix: t('client.diagGwNetFix', { origin: gatewayOrigin })
   };
 }
 
 /** Formats structured `--report` diagnostic checks into a concise terminal checklist and remediation list. */
 export function formatDiagnosticSummary(
   items: DiagnosticItem[],
-  meta: { version: string; node: string; gatewayOrigin: string | null; deviceId: string | null }
+  meta: { version: string; node: string; gatewayOrigin: string | null; deviceId: string | null; locale?: AgentLocale }
 ): string {
+  const t = createAgentTranslator(meta.locale);
   const lines: string[] = [];
-  lines.push(`Remote.Command Self-Check Summary (v${meta.version})`);
-  lines.push(`  Node: ${meta.node} | Gateway: ${meta.gatewayOrigin ?? '(not configured)'} | Device: ${meta.deviceId ?? '(unpaired)'}`);
+  lines.push(t('client.diagTitle', { version: meta.version }));
+  lines.push(t('client.diagMeta', {
+    node: meta.node,
+    gateway: meta.gatewayOrigin ?? t('client.diagNotConfigured'),
+    device: meta.deviceId ?? t('client.diagUnpaired')
+  }));
   lines.push('');
   for (const item of items) {
     const tag = item.level === 'pass' ? '[PASS]' : item.level === 'warn' ? '[WARN]' : '[FAIL]';
@@ -206,7 +219,7 @@ export function formatDiagnosticSummary(
   const fixes = items.filter(item => item.level !== 'pass' && item.fix);
   if (fixes.length > 0) {
     lines.push('');
-    lines.push('Recommended Actions:');
+    lines.push(t('client.diagActionsHeading'));
     fixes.forEach((item, idx) => {
       lines.push(`  ${idx + 1}. [${item.label}] ${item.fix}`);
     });
@@ -215,11 +228,13 @@ export function formatDiagnosticSummary(
   const warnCount = items.filter(i => i.level === 'warn').length;
   const failCount = items.filter(i => i.level === 'fail').length;
   lines.push('');
-  lines.push(`Summary: ${passCount} passed, ${warnCount} warnings, ${failCount} failed.`);
+  lines.push(t('client.diagSummaryLine', { pass: passCount, warn: warnCount, fail: failCount }));
   return lines.join('\n');
 }
 
 export async function deviceReport(cfg?: AgentConfig, options: DeviceReportOptions = {}) {
+  const locale = options.locale ?? resolveAgentLocale({ configLang: cfg?.language });
+  const t = createAgentTranslator(locale);
   const log = options.log ?? ((line: string) => console.log(line));
   const lookupFn = options.dnsLookup ?? ((host: string) => dnsLookupDefault(host));
   const fetchFn = options.fetchFn ?? fetch;
@@ -233,23 +248,23 @@ export async function deviceReport(cfg?: AgentConfig, options: DeviceReportOptio
   const nodeSupported = Number.isInteger(nodeMajor) && nodeMajor >= 24 && nodeMajor < 27;
   checks.nodeSupported = nodeSupported;
   items.push(nodeSupported
-    ? { id: 'node', label: 'Node.js Runtime', level: 'pass', detail: `${process.version} (supported >=24 <27)` }
+    ? { id: 'node', label: t('client.diagLabelNode'), level: 'pass', detail: t('client.diagNodePass', { version: process.version }) }
     : {
         id: 'node',
-        label: 'Node.js Runtime',
+        label: t('client.diagLabelNode'),
         level: 'fail',
-        detail: `${process.version} (expected Node >=24 <27)`,
-        fix: 'Install Node.js 24+ or re-run the Remote.Command installer to provision portable Node 24.'
+        detail: t('client.diagNodeFail', { version: process.version }),
+        fix: t('client.diagNodeFix')
       });
 
   checks.configured = !!cfg;
   if (!cfg) {
     items.push({
       id: 'config',
-      label: 'Agent Config & Workspace',
+      label: t('client.diagLabelConfig'),
       level: 'warn',
-      detail: 'No Agent configuration loaded.',
-      fix: 'Run "remote-command remote --gateway <https-url>" to initialize configuration and pair this device.'
+      detail: t('client.diagNoConfigDetail'),
+      fix: t('client.diagNoConfigFix')
     });
   } else {
     let pairedOk = false;
@@ -265,21 +280,21 @@ export async function deviceReport(cfg?: AgentConfig, options: DeviceReportOptio
       checks.pairedToConfiguredGateway = false;
     }
     items.push(pairedOk
-      ? { id: 'pairing', label: 'Device Pairing', level: 'pass', detail: `Paired (${deviceId}) to ${cfg.origin}` }
+      ? { id: 'pairing', label: t('client.diagLabelPairing'), level: 'pass', detail: t('client.diagPairingPass', { deviceId: deviceId!, origin: cfg.origin }) }
       : idReadable
         ? {
             id: 'pairing',
-            label: 'Device Pairing',
+            label: t('client.diagLabelPairing'),
             level: 'fail',
-            detail: 'Saved identity belongs to a different Gateway origin.',
-            fix: 'Run "remote-command remote --logout" and re-pair with the configured Gateway.'
+            detail: t('client.diagPairingWrongOrigin'),
+            fix: t('client.diagPairingWrongOriginFix')
           }
         : {
             id: 'pairing',
-            label: 'Device Pairing',
+            label: t('client.diagLabelPairing'),
             level: 'warn',
-            detail: 'Device is not paired yet (identity.json missing or unreadable).',
-            fix: 'Run "remote-command remote" to pair this device in your browser.'
+            detail: t('client.diagPairingMissing'),
+            fix: t('client.diagPairingMissingFix')
           });
 
     for (const [name, path] of Object.entries({ workspace: cfg.workspace, ...(cfg.ripgrep ? { ripgrep: cfg.ripgrep } : {}),
@@ -288,13 +303,13 @@ export async function deviceReport(cfg?: AgentConfig, options: DeviceReportOptio
     }
     const wsCheck = checks.workspace as { exists: boolean; isDirectory?: boolean } | undefined;
     items.push(wsCheck?.exists && wsCheck.isDirectory
-      ? { id: 'workspace', label: 'Workspace Directory', level: 'pass', detail: 'Accessible directory' }
+      ? { id: 'workspace', label: t('client.diagLabelWorkspace'), level: 'pass', detail: t('client.diagWorkspacePass') }
       : {
           id: 'workspace',
-          label: 'Workspace Directory',
+          label: t('client.diagLabelWorkspace'),
           level: 'fail',
-          detail: 'Configured workspace directory is missing or inaccessible.',
-          fix: 'Verify workspace path in ~/.remote-command/agent.json exists and is readable.'
+          detail: t('client.diagWorkspaceFail'),
+          fix: t('client.diagWorkspaceFix')
         });
 
     // POSIX permission & lock inspection (strictly non-destructive)
@@ -305,13 +320,13 @@ export async function deviceReport(cfg?: AgentConfig, options: DeviceReportOptio
         : true;
       checks.permissions = { stateDirPrivate: statePermOk, identityPrivate: idPermOk };
       items.push(statePermOk && idPermOk
-        ? { id: 'permissions', label: 'Private State Permissions', level: 'pass', detail: 'stateDir (0700) and identity.json (0600) private' }
+        ? { id: 'permissions', label: t('client.diagLabelPermissions'), level: 'pass', detail: t('client.diagPermsPass') }
         : {
             id: 'permissions',
-            label: 'Private State Permissions',
+            label: t('client.diagLabelPermissions'),
             level: 'warn',
-            detail: `Overly broad permissions detected (stateDirPrivate=${statePermOk}, identityPrivate=${idPermOk}).`,
-            fix: `Run "chmod 700 ${cfg.stateDir}" and "chmod 600 ${join(cfg.stateDir, 'identity.json')}" to restrict access.`
+            detail: t('client.diagPermsWarn', { stateDirPrivate: String(statePermOk), identityPrivate: String(idPermOk) }),
+            fix: t('client.diagPermsFix', { stateDir: cfg.stateDir, identityPath: join(cfg.stateDir, 'identity.json') })
           });
     }
 
@@ -325,17 +340,17 @@ export async function deviceReport(cfg?: AgentConfig, options: DeviceReportOptio
     if (agentLockInfo.stale || idLockInfo.stale) {
       items.push({
         id: 'locks',
-        label: 'Lock Files',
+        label: t('client.diagLabelLocks'),
         level: 'warn',
-        detail: 'Stale lock file detected (>20s old).',
-        fix: 'Ensure no hung remote-command process remains, then restart the Agent to clear stale locks.'
+        detail: t('client.diagLocksStale'),
+        fix: t('client.diagLocksFix')
       });
     } else {
       items.push({
         id: 'locks',
-        label: 'Lock Files',
+        label: t('client.diagLabelLocks'),
         level: 'pass',
-        detail: agentLockInfo.present ? 'Active Agent lock held by running instance' : 'No stale locks'
+        detail: agentLockInfo.present ? t('client.diagLocksActive') : t('client.diagLocksClean')
       });
     }
 
@@ -344,14 +359,14 @@ export async function deviceReport(cfg?: AgentConfig, options: DeviceReportOptio
     const host = parsedOrigin.hostname;
     if (isIP(host)) {
       checks.dns = { skipped: true, address: host };
-      items.push({ id: 'dns', label: 'DNS Resolution', level: 'pass', detail: `Loopback/IP literal (${host})` });
+      items.push({ id: 'dns', label: t('client.diagLabelDns'), level: 'pass', detail: t('client.diagDnsLoopback', { host }) });
     } else {
       const dnsBefore = performance.now();
       try {
         const res = await lookupFn(host);
         const dnsMs = Math.round(performance.now() - dnsBefore);
         checks.dns = { ok: true, family: res.family, latencyMs: dnsMs };
-        items.push({ id: 'dns', label: 'DNS Resolution', level: 'pass', detail: `Resolved ${host} (IPv${res.family}, ${dnsMs}ms)` });
+        items.push({ id: 'dns', label: t('client.diagLabelDns'), level: 'pass', detail: t('client.diagDnsPass', { host, family: res.family, ms: dnsMs }) });
       } catch (err) {
         const code = err && typeof err === 'object' && typeof (err as { code?: unknown }).code === 'string'
           ? (err as { code: string }).code
@@ -359,10 +374,10 @@ export async function deviceReport(cfg?: AgentConfig, options: DeviceReportOptio
         checks.dns = { ok: false, code };
         items.push({
           id: 'dns',
-          label: 'DNS Resolution',
+          label: t('client.diagLabelDns'),
           level: 'fail',
-          detail: `Failed to resolve ${host} (${code}).`,
-          fix: `Check local DNS / network connectivity for ${host} and confirm PUBLIC_ORIGIN is spelled correctly.`
+          detail: t('client.diagDnsFail', { host, code }),
+          fix: t('client.diagDnsFix', { host })
         });
       }
     }
@@ -381,23 +396,27 @@ export async function deviceReport(cfg?: AgentConfig, options: DeviceReportOptio
       items.push(response.ok
         ? {
             id: 'gateway',
-            label: 'Gateway /healthz & TLS',
+            label: t('client.diagLabelGateway'),
             level: 'pass',
-            detail: `HTTP ${response.status} (${latencyMs}ms${parsedOrigin.protocol === 'https:' ? ', TLS verified' : ''})`
+            detail: t('client.diagGwPass', {
+              status: response.status,
+              ms: latencyMs,
+              tlsNote: parsedOrigin.protocol === 'https:' ? t('client.diagGwTlsNote') : ''
+            })
           }
         : {
             id: 'gateway',
-            label: 'Gateway /healthz & TLS',
+            label: t('client.diagLabelGateway'),
             level: 'fail',
-            detail: `Gateway returned HTTP ${response.status} (${latencyMs}ms).`,
-            fix: `Check Gateway container logs and Nginx reverse proxy upstream health at ${cfg.origin}.`
+            detail: t('client.diagGwHttpFail', { status: response.status, ms: latencyMs }),
+            fix: t('client.diagGwHttpFailFix', { origin: cfg.origin })
           });
     } catch (err) {
-      const classified = classifyFetchFailure(err, cfg.origin);
+      const classified = classifyFetchFailure(err, cfg.origin, locale);
       checks.gateway = { reachable: false, errorKind: classified.kind, code: classified.code };
       items.push({
         id: 'gateway',
-        label: 'Gateway /healthz & TLS',
+        label: t('client.diagLabelGateway'),
         level: 'fail',
         detail: classified.detail,
         fix: classified.fix
@@ -416,25 +435,25 @@ export async function deviceReport(cfg?: AgentConfig, options: DeviceReportOptio
     if (!catalogPresent) {
       items.push({
         id: 'core',
-        label: 'Local Executor Core',
+        label: t('client.diagLabelCore'),
         level: 'fail',
-        detail: 'Bundled tool catalog.json is missing.',
-        fix: 'Reinstall Remote.Command client via the installer script or "remote-command upgrade --force".'
+        detail: t('client.diagCoreMissing'),
+        fix: t('client.diagCoreMissingFix')
       });
     } else if (coreDisconnectCount >= 3) {
       items.push({
         id: 'core',
-        label: 'Local Executor Core',
+        label: t('client.diagLabelCore'),
         level: 'warn',
-        detail: `Catalog ready (ripgrep=${rgPresent ? 'ok' : 'system-fallback'}), but ${coreDisconnectCount} recent core disconnects recorded.`,
-        fix: 'Inspect recent logs in <stateDir>/logs and ensure Node.js memory/ulimits are sufficient.'
+        detail: t('client.diagCoreWarn', { rgMode: rgPresent ? t('client.diagRgOk') : t('client.diagRgSystemFallback'), count: coreDisconnectCount }),
+        fix: t('client.diagCoreWarnFix')
       });
     } else {
       items.push({
         id: 'core',
-        label: 'Local Executor Core',
+        label: t('client.diagLabelCore'),
         level: 'pass',
-        detail: `Tool catalog ready (ripgrep=${rgPresent ? 'bundled/detected' : 'fallback'}, core_ready=${coreReadyCount})`
+        detail: t('client.diagCorePass', { rgMode: rgPresent ? t('client.diagRgBundled') : t('client.diagRgFallback'), count: coreReadyCount })
       });
     }
 
@@ -457,13 +476,13 @@ export async function deviceReport(cfg?: AgentConfig, options: DeviceReportOptio
       recovered: countEvent('pending_result_recovered')
     };
     items.push(!unreadable && bufferedCount === 0 && saveFailures === 0
-      ? { id: 'pending-results', label: 'Offline Result Queue', level: 'pass', detail: 'Clean (0 unsynced results)' }
+      ? { id: 'pending-results', label: t('client.diagLabelPending'), level: 'pass', detail: t('client.diagPendingPass') }
       : {
           id: 'pending-results',
-          label: 'Offline Result Queue',
+          label: t('client.diagLabelPending'),
           level: 'warn',
-          detail: `buffered=${bufferedCount}, unreadable=${unreadable}, saveFailures=${saveFailures}`,
-          fix: 'Reconnect the Agent to flush buffered results and verify free disk space / permissions in <stateDir>.'
+          detail: t('client.diagPendingWarn', { buffered: bufferedCount, unreadable: String(unreadable), saveFailures }),
+          fix: t('client.diagPendingFix')
         });
   }
   const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
@@ -473,7 +492,8 @@ export async function deviceReport(cfg?: AgentConfig, options: DeviceReportOptio
     version: String(manifest.version),
     node: process.version,
     gatewayOrigin: cfg?.origin ?? null,
-    deviceId
+    deviceId,
+    locale
   });
   const packageName = 'pizzip';
   const { default: Zip } = await import(packageName);
@@ -484,7 +504,7 @@ export async function deviceReport(cfg?: AgentConfig, options: DeviceReportOptio
   const output = join(outputDir, 'diagnostics-' + Date.now() + '.zip');
   await writeFile(output, zip.generate({ type: 'nodebuffer', compression: 'DEFLATE' }), { flag: 'wx', mode: 0o600 });
   for (const line of summaryText.split('\n')) log(line);
-  log(`Diagnostics saved: ${output}`);
+  log(t('client.diagSaved', { output }));
   return { output, report, items };
 }
 export async function deviceStatus(cfg: AgentConfig) {
@@ -501,6 +521,6 @@ export async function agentLock(cfg: AgentConfig) {
 export function keepAwake(enabled: boolean): { active: boolean; stop: () => void } {
   if (!enabled || process.platform !== 'darwin') return { active: false, stop: () => {} };
   const child = spawn('/usr/bin/caffeinate', ['-i', '-w', String(process.pid)], { stdio: 'ignore' });
-  child.on('error', () => console.error('Could not activate macOS keep-awake mode.'));
+  child.on('error', () => console.error(createAgentTranslator()('client.keepAwakeFailed')));
   return { active: true, stop: () => { child.kill('SIGTERM'); } };
 }

@@ -1,3 +1,4 @@
+import { createAgentTranslator, formatReadyLabel, getActiveAgentLocale, type AgentLocale } from './agent-i18n.js';
 import { RotatingLogger } from './logger.js';
 
 const ansiPattern = /\x1b\[[0-9;]*m/g;
@@ -58,13 +59,18 @@ export function redactAndFormatArgs(args: unknown, verbose: boolean): string {
 }
 
 /** Format tool execution output into a bounded single- or multi-line preview. */
-export function formatToolOutputPreview(text: string | undefined, verbose: boolean): string {
-  if (!text || !text.trim()) return '(empty output)';
+export function formatToolOutputPreview(
+  text: string | undefined,
+  verbose: boolean,
+  locale: AgentLocale = getActiveAgentLocale()
+): string {
+  const t = createAgentTranslator(locale);
+  if (!text || !text.trim()) return t('ui.emptyOutput');
   const normalized = text.replace(/\r\n/g, '\n');
   if (verbose) {
     const limit = 8000;
     if (normalized.length <= limit) return normalized;
-    return `${normalized.slice(0, limit)}… (+${normalized.length - limit} chars)`;
+    return `${normalized.slice(0, limit)}${t('ui.previewVerboseTruncated', { chars: normalized.length - limit })}`;
   }
   const maxLines = 6;
   const maxChars = 400;
@@ -78,7 +84,7 @@ export function formatToolOutputPreview(text: string | undefined, verbose: boole
   }
   if (!truncated) return preview;
   const remaining = Math.max(0, normalized.length - preview.length);
-  return `${preview}… (+${remaining} chars, ${lines.length} lines)`;
+  return `${preview}${t('ui.previewConciseTruncated', { chars: remaining, lines: lines.length })}`;
 }
 
 export type AgentUiOptions = {
@@ -86,6 +92,7 @@ export type AgentUiOptions = {
   debug?: boolean;
   serviceMode?: boolean;
   color?: boolean;
+  locale?: AgentLocale;
   logDir?: string;
   logTaskPreviews?: boolean;
   writeOut?: (line: string) => void;
@@ -113,6 +120,8 @@ export function createAgentUi(options: AgentUiOptions = {}) {
   const debugEnabled = Boolean(options.debug);
   const serviceMode = Boolean(options.serviceMode);
   const logTaskPreviews = Boolean(options.logTaskPreviews);
+  const locale = options.locale ?? getActiveAgentLocale();
+  const t = createAgentTranslator(locale);
   const color = !serviceMode && (options.color ?? Boolean(process.stdout.isTTY && !process.env.NO_COLOR));
   const writeOut = options.writeOut ?? (line => console.log(line));
   const writeErr = options.writeErr ?? (line => console.error(line));
@@ -165,18 +174,18 @@ export function createAgentUi(options: AgentUiOptions = {}) {
   }
 
   if (loggerInitFailed && options.logDir) {
-    emit('WARN', `⚠️ Could not initialize rotating log directory at ${options.logDir}; continuing with console output only.`);
+    emit('WARN', t('ui.loggerInitFailed', { logDir: options.logDir }));
   }
 
   return {
     banner() {
       if (serviceMode) {
-        emit('INFO', '🌐 Remote.Command Agent starting...');
+        emit('INFO', t('ui.bannerStarting'));
         return;
       }
       for (const line of bannerLines) emit('INFO', cyan(line));
       emit('INFO', '');
-      emit('INFO', bold('🌐 Remote Connection'));
+      emit('INFO', bold(t('ui.bannerTitle')));
     },
     info(message: string) {
       emit('INFO', message);
@@ -198,134 +207,137 @@ export function createAgentUi(options: AgentUiOptions = {}) {
       emit('INFO', dim(`[DEBUG] ${message}`));
     },
     ready(info: ReadyBannerInfo) {
-      emit('INFO', green('✅ Device ready:'));
+      emit('INFO', green(t('ui.readyHeader')));
       const fields: [string, string][] = [];
-      if (info.userEmail) fields.push(['User', info.userEmail]);
+      if (info.userEmail) fields.push([t('ui.readyLabelUser'), info.userEmail]);
       fields.push(
-        ['Device ID', info.deviceId],
-        ['Device Name', info.deviceName],
-        ['Gateway', info.gateway],
-        ['Workspace', info.workspace],
-        ['Capabilities', info.capabilities.join(', ')],
-        ['Approval', info.approvalMode],
-        ['Version', info.version]
+        [t('ui.readyLabelDeviceId'), info.deviceId],
+        [t('ui.readyLabelDeviceName'), info.deviceName],
+        [t('ui.readyLabelGateway'), info.gateway],
+        [t('ui.readyLabelWorkspace'), info.workspace],
+        [t('ui.readyLabelCapabilities'), info.capabilities.join(', ')],
+        [t('ui.readyLabelApproval'), info.approvalMode],
+        [t('ui.readyLabelVersion'), info.version]
       );
       if (info.logDir) {
-        fields.push(['Log Dir', info.logDir]);
-        fields.push(['File Log Mode', info.logTaskPreviews ? 'metadata + previews (opt-in)' : 'metadata-only (previews off)']);
+        fields.push([t('ui.readyLabelLogDir'), info.logDir]);
+        fields.push([t('ui.readyLabelFileLogMode'), info.logTaskPreviews ? t('ui.fileLogModePreviews') : t('ui.fileLogModeMetadata')]);
       }
       for (const [label, value] of fields) {
-        const padded = `${label}:`.padEnd(15, ' ');
-        emit('INFO', `   - ${dim(padded)}${value}`);
+        emit('INFO', `   - ${dim(formatReadyLabel(label, locale))}${value}`);
       }
       if (serviceMode) return;
       emit('INFO', '');
-      emit('INFO', green('✅ Remote.Command Agent is connected'));
-      emit('INFO', `   Device: ${bold(info.deviceName)}`);
-      emit('INFO', `   Status: ${green('Online')}`);
+      emit('INFO', green(t('ui.readyConnected')));
+      emit('INFO', `   ${t('ui.readyDevice', { deviceName: bold(info.deviceName) })}`);
+      emit('INFO', `   ${t('ui.readyStatus', { status: green(t('ui.statusOnline')) })}`);
       emit('INFO', '');
       emitSection(
-        'Next',
+        t('ui.sectionNextTitle'),
         [
-          'Return to ChatGPT and continue your conversation.',
-          'Keep this Terminal running. You can minimize it.'
+          t('ui.sectionNextLine1'),
+          t('ui.sectionNextLine2')
         ],
-        'Press Ctrl+C to disconnect.'
+        t('ui.sectionNextFooter')
       );
       emit('INFO', '');
       emitSection(
-        'Commands',
+        t('ui.sectionCommandsTitle'),
         [
-          'Help:    remote-command remote --help',
-          'Report:  remote-command remote --report',
-          'Log out: remote-command remote --logout'
+          t('ui.sectionCommandsHelp'),
+          t('ui.sectionCommandsReport'),
+          t('ui.sectionCommandsLogout')
         ],
-        'Run these in a new Terminal, or after disconnecting.'
+        t('ui.sectionCommandsFooter')
       );
     },
     toolReceived(jobId: string, toolName: string, args: unknown) {
-      const consoleMsg = `🔧 Received tool call ${dim(jobId)}: ${bold(toolName)} ${redactAndFormatArgs(args, verbose)}`;
+      const consoleMsg = t('ui.toolReceived', {
+        jobId: dim(jobId),
+        toolName: bold(toolName),
+        args: redactAndFormatArgs(args, verbose)
+      });
       const metadataMsg = `Tool call received taskId=${jobId} tool=${toolName}`;
       emit('INFO', consoleMsg, logTaskPreviews ? consoleMsg : metadataMsg);
     },
     toolAwaitingApproval(jobId: string, toolName: string) {
-      emit('WARN', yellow(`🛡️ Awaiting local approval for ${toolName} (${jobId})`));
+      emit('WARN', yellow(t('ui.toolAwaitingApproval', { toolName, jobId })));
     },
     toolFinished(jobId: string, toolName: string, status: string, durationMs: number, output?: string) {
       const duration = formatDuration(durationMs);
-      const preview = formatToolOutputPreview(output, verbose);
+      const preview = formatToolOutputPreview(output, verbose, locale);
       const multiline = preview.includes('\n');
       const level = status === 'failed' ? 'ERROR' : status === 'succeeded' ? 'INFO' : 'WARN';
       const consoleMsg = status === 'succeeded'
         ? (multiline
-            ? `${green(`✅ Tool call ${toolName} completed`)} ${dim(`(${duration}, ${jobId})`)}\n${preview}`
-            : `${green(`✅ Tool call ${toolName} completed`)} ${dim(`(${duration})`)}: ${preview}`)
+            ? `${green(t('ui.toolCompleted', { toolName }))} ${dim(`(${duration}, ${jobId})`)}\n${preview}`
+            : `${green(t('ui.toolCompleted', { toolName }))} ${dim(`(${duration})`)}: ${preview}`)
         : status === 'failed'
-          ? `${red(`❌ Tool call ${toolName} failed`)} ${dim(`(${duration})`)}: ${preview}`
-          : `${yellow(`⛔ Tool call ${toolName} ${status}`)} ${dim(`(${duration})`)}: ${preview}`;
+          ? `${red(t('ui.toolFailed', { toolName }))} ${dim(`(${duration})`)}: ${preview}`
+          : `${yellow(t('ui.toolOther', { toolName, status }))} ${dim(`(${duration})`)}: ${preview}`;
       const metadataMsg = `Tool call finished taskId=${jobId} tool=${toolName} status=${status} duration=${duration}`;
       const optInFileMsg = `${metadataMsg}: ${preview}`;
       emit(level, consoleMsg, logTaskPreviews ? optInFileMsg : metadataMsg);
     },
     approvalModeChanged(mode: string) {
-      emit('INFO', `🛡️ Approval mode synced: ${bold(mode)}`);
+      emit('INFO', t('ui.approvalModeSynced', { mode: bold(mode) }));
     },
     approvalPromptHeader(summary: string, jobId?: string, toolName?: string) {
-      const consoleMsg = yellow(`🛡️ [Local Approval] Requested: ${summary}`);
+      const consoleMsg = yellow(t('ui.approvalPromptHeader', { summary }));
       const metadataMsg = `Local approval prompt shown${jobId ? ` taskId=${jobId}` : ''}${toolName ? ` tool=${toolName}` : ''}`;
       if (!serviceMode) writeOut('');
       emit('WARN', consoleMsg, logTaskPreviews ? consoleMsg : metadataMsg);
     },
     approvalDecision(approved: boolean) {
-      if (approved) emit('INFO', green('✅ [Local Approval] Approved and submitted for execution.'));
-      else emit('WARN', yellow('⛔ [Local Approval] Denied.'));
+      if (approved) emit('INFO', green(t('ui.approvalApproved')));
+      else emit('WARN', yellow(t('ui.approvalDenied')));
     },
     gatewayUnreachable(reason: string, retryMs: number, attempt: number) {
       const currentMs = now().getTime();
       if (attempt <= 1) {
         lastUnreachableNoticeAt = currentMs;
-        emit('WARN', yellow(`⚠️ Gateway unreachable (${reason}); retrying in ${formatDuration(retryMs)}...`));
+        emit('WARN', yellow(t('ui.gatewayUnreachableFirst', { reason, retry: formatDuration(retryMs) })));
         return;
       }
       if (debugEnabled || verbose || currentMs - lastUnreachableNoticeAt >= 30_000) {
         lastUnreachableNoticeAt = currentMs;
-        emit('WARN', yellow(`⚠️ Still unable to reach Gateway (attempt #${attempt}, retrying in ${formatDuration(retryMs)})...`));
+        emit('WARN', yellow(t('ui.gatewayUnreachableRetry', { attempt, retry: formatDuration(retryMs) })));
       }
     },
     gatewayReconnected(offlineMs: number) {
       lastUnreachableNoticeAt = 0;
-      emit('INFO', green(`🔄 Reconnected to Gateway (offline for ${formatDuration(offlineMs)}). Device is back online.`));
+      emit('INFO', green(t('ui.gatewayReconnected', { offline: formatDuration(offlineMs) })));
     },
     coreDisconnected() {
-      emit('WARN', yellow('⚠️ Remote.Command local core disconnected; restarting...'));
+      emit('WARN', yellow(t('ui.coreDisconnected')));
     },
     coreRecovered(toolsCount?: number) {
-      const suffix = toolsCount !== undefined ? ` (${toolsCount} tools ready)` : '';
-      emit('INFO', green(`✅ Remote.Command local core recovered${suffix}.`));
+      const suffix = toolsCount !== undefined ? t('ui.coreRecoveredCount', { count: toolsCount }) : '';
+      emit('INFO', green(t('ui.coreRecovered', { suffix })));
     },
     disconnecting(reason?: string) {
-      emit('INFO', `👋 Disconnecting Agent${reason ? ` (${reason})` : ''}...`);
+      emit('INFO', t('ui.disconnecting', { suffix: reason ? ` (${reason})` : '' }));
     },
     disconnected() {
-      emit('INFO', green('✅ Agent disconnected.'));
+      emit('INFO', green(t('ui.disconnected')));
     },
     versionOutdated(agentVersion: string, gatewayVersion: string, majorOrMinor: boolean) {
-      const mismatchNote = majorOrMinor ? ', major/minor version mismatch' : '';
-      emit('WARN', yellow(`⬆️ Gateway is running v${gatewayVersion} (this Agent is v${agentVersion}${mismatchNote}). Run "remote-command upgrade" to update.`));
+      const mismatchNote = majorOrMinor ? t('ui.versionMismatchNote') : '';
+      emit('WARN', yellow(t('ui.versionOutdated', { gatewayVersion, agentVersion, mismatchNote })));
     },
     pendingResultSaveFailed(taskId: string, code: string) {
-      emit('WARN', yellow(`⚠️ Could not save pending result for task ${taskId} to disk (${code}). Keeping it in memory until synced, but it cannot be recovered if the Agent restarts.`));
+      emit('WARN', yellow(t('ui.pendingResultSaveFailed', { taskId, code })));
     },
     pendingResultLoadFailed(taskId: string, code: string) {
-      emit('WARN', yellow(`⚠️ Discarded unreadable pending result file for task ${taskId} (${code}). Check the workspace before retrying.`));
+      emit('WARN', yellow(t('ui.pendingResultLoadFailed', { taskId, code })));
     },
     pendingResultsLoaded(count: number) {
-      emit('INFO', `📦 Loaded ${count} buffered task result(s) to sync with Gateway.`);
+      emit('INFO', t('ui.pendingResultsLoaded', { count }));
     },
     pendingResultDiscarded(taskId: string, status: 'expired' | 'unrecoverable', reason?: string) {
-      const label = status === 'expired' ? 'retention window expired' : 'task is not recoverable';
+      const label = status === 'expired' ? t('ui.pendingResultExpiredLabel') : t('ui.pendingResultUnrecoverableLabel');
       const detail = reason ? ` (${reason})` : '';
-      emit('WARN', yellow(`⚠️ Discarded buffered result for task ${taskId}: ${label}${detail}. Local copy removed; operation will not be retried.`));
+      emit('WARN', yellow(t('ui.pendingResultDiscarded', { taskId, label, detail })));
     }
   };
 }

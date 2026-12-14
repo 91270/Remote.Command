@@ -154,6 +154,7 @@ npx --yes --ignore-scripts --package=./remote-command-0.8.1.tgz remote-command r
 | `--debug` | 输出本地执行器连接与重连调试日志 |
 | `--logout` | 解除这台设备的配对并清理本地凭据 |
 | `--report` | 打印终端自检报告及修复建议，并导出本地脱敏诊断包 |
+| `--lang <en\|zh-CN>` | 指定终端显示语言（优先级：`--lang` > `RCM_LANG` > `agent.json` 的 `language` > 系统语言） |
 | `-h, --help` | 显示完整命令行帮助 |
 
 **从源码运行**
@@ -171,6 +172,7 @@ npx --yes --ignore-scripts --package=./remote-command-0.8.1.tgz remote-command r
 | `noSleep` | 在 macOS 上保持系统唤醒，默认开启 |
 | `ripgrep` | 可选，指定本地 `rg` 可执行文件路径 |
 | `chromePath` | 可选，指定本机 Chrome 或 Chromium 路径以启用 `write_pdf` 渲染 |
+| `language` | 可选，指定终端界面语言（如 `zh-CN`、`en`；未配置时自动识别系统语言并回退英文） |
 
 在仓库根目录按系统选择一个启动脚本。
 

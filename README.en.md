@@ -154,6 +154,7 @@ Options for `remote-command remote`
 | `--debug` | Print local MCP subprocess recovery debug logs |
 | `--logout` | Revoke device pairing on the Gateway and delete local credentials |
 | `--report` | Print `[PASS]` / `[WARN]` / `[FAIL]` self-check summary and export a redacted diagnostic ZIP |
+| `--lang <en\|zh-CN>` | Override Agent output language (`--lang` > `RCM_LANG` > `agent.json` `language` > OS locale) |
 | `-h, --help` | Show CLI help |
 
 **Run from source**
@@ -171,6 +172,7 @@ Copy [agent.example.json](agent.example.json) to `agent.local.json` and set the 
 | `noSleep` | Keep macOS awake while running (on by default) |
 | `ripgrep` | Optional path to local `rg` binary |
 | `chromePath` | Optional path to Chrome/Chromium for `write_pdf` |
+| `language` | Optional output language override (`zh-CN` or `en`; auto-detects OS locale with `en` fallback when unset) |
 
 Choose the launcher for your system from the repository root.
 

@@ -13,6 +13,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { loadConfig, type AgentConfig } from './agent-config.js';
+import { createAgentTranslator, extractCliLangFlag, getActiveAgentLocale, resolveAgentLocale, setActiveAgentLocale, type AgentLocale } from './agent-i18n.js';
 import { readDevicePolicySummary, watchCoreConfig } from './agent-policy.js';
 import { createAgentUi, formatDuration } from './agent-ui.js';
 import { agentClientId, approvalMs, capability, catalog, coreResult, clip, defaultLongPollMs, errorText, evaluateVersionStatus, extractToolPaths, hash, maxActive, maxBody, maxLongPollMs, maxSyncBatchBytes, needsLocalApproval, offlineMs, operations, projectVersion, secret, syncReply, terminal, update, uuid, work, type ApprovalMode, type Capability, type DevicePolicy, type Update, type Work, type Catalog } from './protocol.js';
@@ -127,33 +128,35 @@ const fetchJson = async (
     body
   });
 };
-async function ask(prompt: string) {
-  if (!process.stdin.isTTY) throw new Error('Run this command in a local terminal.');
+async function ask(prompt: string, locale = getActiveAgentLocale()) {
+  if (!process.stdin.isTTY) throw new Error(createAgentTranslator(locale)('agent.errNeedTty'));
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   try { return await rl.question(prompt); } finally { rl.close(); }
 }
-async function enroll(cfg: AgentConfig) {
+async function enroll(cfg: AgentConfig, locale = getActiveAgentLocale()) {
+  const t = createAgentTranslator(locale);
   return withIdentityLock(cfg, async () => {
     await requireUnpaired(cfg);
-    const invite = token.parse((await ask('Gateway pairing token: ')).trim());
+    const invite = token.parse((await ask(t('agent.promptPairingToken'), locale)).trim());
     const credential = secret();
     const response = await fetchJson(cfg, '/device/pair', { invite, credential });
-    if (response.status !== 201) throw new Error('Pairing rejected or expired.');
+    if (response.status !== 201) throw new Error(t('agent.errPairingRejected'));
     const { id } = z.object({ id: uuid }).parse(await response.json());
     await saveIdentity(cfg, { origin: cfg.origin, id, credential });
-    console.log('Paired device:', id);
+    console.log(t('agent.pairedDevice'), id);
   });
 }
-async function decide(cfg: AgentConfig, id: string, decision: string) {
-  if (!['approve', 'deny'].includes(decision)) throw new Error('Decision must be approve or deny.');
+async function decide(cfg: AgentConfig, id: string, decision: string, locale = getActiveAgentLocale()) {
+  const t = createAgentTranslator(locale);
+  if (!['approve', 'deny'].includes(decision)) throw new Error(t('agent.errDecisionValue'));
   const raw = await readFile(filename(cfg, id, 'pending'), 'utf8');
   const request = proposal.parse(JSON.parse(raw));
-  if (Date.now() >= request.expires || request.job.id !== id) throw new Error('Approval expired.');
+  if (Date.now() >= request.expires || request.job.id !== id) throw new Error(t('agent.errApprovalExpired'));
   console.log(JSON.stringify(request, null, 2));
-  if (await ask(`Type ${decision} to confirm this exact request: `) !== decision) throw new Error('No decision recorded.');
-  if (Date.now() >= request.expires) throw new Error('Approval expired.');
+  if (await ask(t('agent.promptConfirmDecide', { decision }), locale) !== decision) throw new Error(t('agent.errNoDecision'));
+  if (Date.now() >= request.expires) throw new Error(t('agent.errApprovalExpired'));
   await writeFile(filename(cfg, id, 'decision'), JSON.stringify({ decision, digest: hash(raw) }), { flag: 'wx', mode: 0o600 });
-  console.log('Decision recorded.');
+  console.log(t('agent.decisionRecorded'));
 }
 async function approvals(cfg: AgentConfig) {
   for (const file of await readdir(cfg.approvals)) {
@@ -184,6 +187,7 @@ type RunOptions = {
   noSleepActive: boolean;
   sessionSource: 'persisted' | 'paired' | 'temporary';
   allowAutoRepair?: boolean;
+  locale?: AgentLocale;
 };
 
 async function resolveAuthoritativePath(rawPath: string, workspaceDir: string): Promise<string> {
@@ -216,26 +220,29 @@ function isInsideRealDir(rootReal: string, targetReal: string): boolean {
 }
 
 async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
-  if (process.platform !== 'darwin' && process.platform !== 'win32' && process.platform !== 'linux') throw new Error('Unsupported platform.');
-  if (auth.origin !== cfg.origin) throw new Error('The pairing is bound to another Gateway.');
+  const locale = opts.locale ?? getActiveAgentLocale();
+  const t = createAgentTranslator(locale);
+  if (process.platform !== 'darwin' && process.platform !== 'win32' && process.platform !== 'linux') throw new Error(t('agent.errUnsupportedPlatform'));
+  if (auth.origin !== cfg.origin) throw new Error(t('agent.errPairingOtherGateway'));
   const logDir = opts.logToFile ? join(cfg.stateDir, 'logs') : undefined;
   const ui = createAgentUi({
     verbose: opts.verbose,
     debug: opts.debug,
     serviceMode: opts.serviceMode,
+    locale,
     logDir,
     logTaskPreviews: opts.logTaskPreviews
   });
   ui.banner();
   ui.debug(`Verbose mode: ${opts.verbose}, Debug mode: ${opts.debug}`);
-  if (opts.noSleepActive) ui.info('☕ No sleep mode enabled (macOS caffeinate)');
-  else if (process.platform === 'darwin') ui.info('💤 No sleep mode disabled');
-  ui.info('🚀 Starting Remote.Command Agent...');
-  ui.substep('⏳ Connecting to local Remote.Command core...');
-  if (opts.sessionSource === 'persisted') ui.info(`💾 Found persisted session for device ${auth.id}`);
-  else if (opts.sessionSource === 'temporary') ui.info(`🧪 Using temporary session for device ${auth.id}`);
-  else ui.info(`🔐 Paired new session for device ${auth.id}`);
-  ui.info(`⏳ Connecting to Remote Gateway ${cfg.origin}`);
+  if (opts.noSleepActive) ui.info(t('agent.noSleepEnabled'));
+  else if (process.platform === 'darwin') ui.info(t('agent.noSleepDisabled'));
+  ui.info(t('agent.starting'));
+  ui.substep(t('agent.connectingCore'));
+  if (opts.sessionSource === 'persisted') ui.info(t('agent.sessionPersisted', { id: auth.id }));
+  else if (opts.sessionSource === 'temporary') ui.info(t('agent.sessionTemporary', { id: auth.id }));
+  else ui.info(t('agent.sessionPaired', { id: auth.id }));
+  ui.info(t('agent.connectingGateway', { origin: cfg.origin }));
 
   const agentLongPollMs = agentIntEnv('RCM_AGENT_LONG_POLL_MS', defaultLongPollMs, 0, maxLongPollMs);
   const uploadTimeoutMs = agentIntEnv('RCM_AGENT_UPLOAD_TIMEOUT_MS', 30_000, 5_000, 120_000);
@@ -369,7 +376,7 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
         events.record({ event: 'core_ready', pid: transport.pid ?? undefined });
         if (!hadCoreReady) {
           hadCoreReady = true;
-          ui.substep(`🔌 Connected to local core (${dcCatalog.tools.length} tools ready)`);
+          ui.substep(t('agent.coreConnected', { count: dcCatalog.tools.length }));
         } else {
           ui.coreRecovered(dcCatalog.tools.length);
         }
@@ -386,7 +393,7 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
     }, () => {
       retryExecutorAt = Date.now() + Math.min(5000, 500 * 2 ** Math.min(4, executorFailures++));
       events.record({ event: 'core_retry' });
-      ui.debug(`Local core readiness check failed; retrying in ${formatDuration(retryExecutorAt - Date.now())}`);
+      ui.debug(t('agent.debugCoreRetry', { retry: formatDuration(retryExecutorAt - Date.now()) }));
     }).finally(() => { executorRecovery = undefined; });
   }
   const onSignal = () => shutdown.abort();
@@ -412,7 +419,7 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
       try {
         const approvalToolName = job.op === 'dc_call' ? String(job.args.tool ?? 'dc_call') : job.op;
         ui.approvalPromptHeader(summarizeJob(job), job.id, approvalToolName);
-        const answer = (await rl.question('Approve this operation? Type y to approve / n to deny [y/N]: ', { signal: promptAbort.signal })).trim().toLowerCase();
+        const answer = (await rl.question(t('agent.promptApproveOperation'), { signal: promptAbort.signal })).trim().toLowerCase();
         const decision = answer === 'y' || answer === 'yes' ? 'approve' : 'deny';
         await writeFile(decisionFile, JSON.stringify({ decision, digest: hash(request) }), { flag: 'wx', mode: 0o600 }).catch(err => {
           if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
@@ -609,7 +616,7 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
               pendingTerminals.delete(oldest);
               await removePendingTerminal(cfg, oldest);
               events.record({ event: 'pending_result_evicted', taskId: oldest });
-              ui.warn(`⚠️ Buffered pending result limit reached; evicted oldest unsynced result (${oldest}).`);
+              ui.warn(t('agent.warnPendingBufferEvicted', { id: oldest }));
             }
           }
           pendingTerminals.set(job.id, { ...active.state, boot });
@@ -719,9 +726,9 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
         syncOnline = false;
         if (revokedOnStartup && opts.allowAutoRepair) {
           autoRepairing = true;
-          ui.warn('⚠️ Saved device pairing was revoked on the Gateway. Clearing stale session and re-pairing...');
+          ui.warn(t('agent.warnRevokedReparing'));
         } else {
-          ui.error('⚠️ Agent pairing was revoked or replaced; stopping.');
+          ui.error(t('agent.errRevokedStopping'));
         }
         shutdown.abort(err);
         throw err;
@@ -768,7 +775,7 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
       if (!same) {
         grantedCapabilities = reply.capabilities;
         policyInputsChanged = true;
-        if (hasPrintedReady) ui.info(`🛡️ Permissions synced: ${grantedCapabilities.join(', ')}`);
+        if (hasPrintedReady) ui.info(t('agent.infoPermissionsSynced', { caps: grantedCapabilities.join(', ') }));
         for (const active of jobs.values()) {
           if (active.state.status === 'awaiting_approval') {
             try {
@@ -868,8 +875,8 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
             events.record({ event: 'gateway_online' });
             if (!hasPrintedReady) {
               hasPrintedReady = true;
-              if (opts.sessionSource === 'persisted') ui.substep('✅ Session restored');
-              ui.info('🔌 Device marked as online');
+              if (opts.sessionSource === 'persisted') ui.substep(t('agent.substepSessionRestored'));
+              ui.info(t('agent.infoMarkedOnline'));
               ui.ready({
                 userEmail,
                 deviceId: auth.id,
@@ -886,12 +893,12 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
             } else if (offlineSince > 0) {
               ui.gatewayReconnected(Date.now() - offlineSince);
             } else {
-              ui.info('🔌 Device is back online.');
+              ui.info(t('agent.infoBackOnline'));
             }
             offlineSince = 0;
             unreachableAttempts = 0;
           } else if (!ready && connected && !disconnectTask) {
-            ui.warn('⚠️ Remote.Command local core is unavailable; restarting the executor...');
+            ui.warn(t('agent.warnCoreUnavailable'));
           }
           connected = ready;
           disconnectedNotice = false;
@@ -927,7 +934,7 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
     policyWatcher = undefined;
     syncOnline = false;
     for (const sig of ['SIGINT', 'SIGTERM'] as const) process.off(sig, onSignal);
-    if (!autoRepairing) ui.disconnecting(disconnectTask ? 'remote disconnect requested' : undefined);
+    if (!autoRepairing) ui.disconnecting(disconnectTask ? t('agent.reasonRemoteDisconnect') : undefined);
     for (const job of jobs.values()) job.abort.abort();
     await Promise.allSettled([...jobs.values()].map(j => j.finished));
     await executorRecovery;
@@ -938,18 +945,6 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
     if (!autoRepairing) ui.disconnected();
   }
 }
-const help = `Usage: remote-command agent connect|run|login|pair|logout|report|status|approvals CONFIG
-       remote-command agent decide CONFIG TASK approve|deny
-
-connect pairs in a browser when no local identity exists and then starts the Agent.
-  --no-browser            Print the pairing URL without opening a browser.
-  --no-persist-session    Pair for this run without saving credentials.
-  --disable-no-sleep      Disable macOS keep-awake.
-  -v, --verbose           Show expanded tool arguments and output previews.
-  --log-file              Write operational metadata logs under <stateDir>/logs (no task payloads by default).
-  --log-task-previews     Opt in to saving redacted tool argument/output previews in persistent logs.
-  --no-log-task-previews  Disable saving task previews in persistent logs (overrides agent.json).
-  --debug                 Show executor recovery details.`;
 class EnrollmentEnded extends Error {
   readonly revokedOnStartup: boolean;
   constructor(message: string, revokedOnStartup = false) {
@@ -958,15 +953,22 @@ class EnrollmentEnded extends Error {
   }
 }
 export async function runAgentCli(argv: string[]) {
-  const [cmd, file, ...args] = argv;
-  if (cmd === '--help' || cmd === '-h') { console.log(help); return; }
+  const { cliLang, rest } = extractCliLangFlag(argv);
+  const cliLocale = resolveAgentLocale({ cliLang });
+  setActiveAgentLocale(cliLocale);
+  let t = createAgentTranslator(cliLocale);
+  const [cmd, file, ...args] = rest;
+  if (cmd === '--help' || cmd === '-h') { console.log(t('agent.help')); return; }
   if (!file || !['connect', 'run', 'login', 'logout', 'report', 'status', 'pair', 'approvals', 'decide'].includes(cmd ?? '')) {
-    throw new Error(help);
+    throw new Error(t('agent.help'));
   }
   const cfg = await loadConfig(file, { diagnostics: cmd === 'report' });
+  const locale = resolveAgentLocale({ cliLang, configLang: cfg.language });
+  setActiveAgentLocale(locale);
+  t = createAgentTranslator(locale);
   if (cmd === 'run' || cmd === 'connect') {
     const temporary = args.includes('--no-persist-session');
-    if (temporary && cmd !== 'connect') throw new Error('Use connect for --no-persist-session.');
+    if (temporary && cmd !== 'connect') throw new Error(t('agent.errUseConnectTemporary'));
     const release = await agentLock(cfg);
     let auth: DeviceIdentity | undefined;
     let sessionSource: 'persisted' | 'paired' | 'temporary' = 'persisted';
@@ -985,8 +987,8 @@ export async function runAgentCli(argv: string[]) {
         } else if (cmd === 'connect') {
           sessionSource = 'paired';
           auth = await deviceLogin(cfg, !args.includes('--no-browser'));
-        } else if (args.includes('--service')) { console.error('Pair the device before starting the background Agent.'); return; }
-        else throw new Error('No device identity. Run connect or pair first.');
+        } else if (args.includes('--service')) { console.error(t('agent.errPairBeforeService')); return; }
+        else throw new Error(t('agent.errNoIdentity'));
       }
       const awake = keepAwake(cfg.noSleep && !args.includes('--disable-no-sleep'));
       const debug = args.includes('--debug');
@@ -994,21 +996,21 @@ export async function runAgentCli(argv: string[]) {
       const serviceMode = args.includes('--service');
       const logToFile = cfg.logToFile || args.includes('--log-file');
       if (args.includes('--log-task-previews') && args.includes('--no-log-task-previews')) {
-        throw new Error('Cannot combine --log-task-previews and --no-log-task-previews.');
+        throw new Error(t('cli.errPreviewFlagConflict'));
       }
       const logTaskPreviews = args.includes('--no-log-task-previews')
         ? false
         : (args.includes('--log-task-previews') || cfg.logTaskPreviews);
       const allowAutoRepair = cmd === 'connect' && !serviceMode && !temporary && sessionSource === 'persisted';
       try {
-        await run(cfg, auth, { debug, verbose, serviceMode, logToFile, logTaskPreviews, noSleepActive: awake.active, sessionSource, allowAutoRepair });
+        await run(cfg, auth, { debug, verbose, serviceMode, logToFile, logTaskPreviews, noSleepActive: awake.active, sessionSource, allowAutoRepair, locale });
       } catch (error) {
         if (error instanceof EnrollmentEnded && error.revokedOnStartup && allowAutoRepair) {
           await withIdentityLock(cfg, () => unlink(identityFile(cfg)).catch((err: NodeJS.ErrnoException) => {
             if (err.code !== 'ENOENT') throw err;
           }));
           auth = await deviceLogin(cfg, !args.includes('--no-browser'));
-          await run(cfg, auth, { debug, verbose, serviceMode, logToFile, logTaskPreviews, noSleepActive: awake.active, sessionSource: 'paired', allowAutoRepair: false });
+          await run(cfg, auth, { debug, verbose, serviceMode, logToFile, logTaskPreviews, noSleepActive: awake.active, sessionSource: 'paired', allowAutoRepair: false, locale });
         } else if (!serviceMode || !(error instanceof EnrollmentEnded)) {
           throw error;
         } else {
@@ -1025,11 +1027,11 @@ export async function runAgentCli(argv: string[]) {
   }
   if (cmd === 'login') await deviceLogin(cfg, !args.includes('--no-browser'));
   if (cmd === 'logout') await deviceLogout(cfg);
-  if (cmd === 'report') await deviceReport(cfg);
+  if (cmd === 'report') await deviceReport(cfg, { locale });
   if (cmd === 'status') await deviceStatus(cfg);
-  if (cmd === 'pair') await enroll(cfg);
+  if (cmd === 'pair') await enroll(cfg, locale);
   if (cmd === 'approvals') await approvals(cfg);
-  if (cmd === 'decide') await decide(cfg, uuid.parse(args[0]), args[1] ?? '');
+  if (cmd === 'decide') await decide(cfg, uuid.parse(args[0]), args[1] ?? '', locale);
 }
 
 if (process.argv[1] && pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url) {
