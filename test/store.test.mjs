@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store, describeTaskOutcome, evaluateMonthlySoftQuota } from '../dist/store.js';
-import { compareSemver, describeApprovalRuleCandidate, devicePolicy, endpoint, evaluateVersionStatus, extractSafeCommandPrefix, hash, parseSemver, projectVersion, secret, syncReply } from '../dist/protocol.js';
+import { compareSemver, coreResult, coreResultBytes, describeApprovalRuleCandidate, devicePolicy, endpoint, evaluateVersionStatus, extractSafeCommandPrefix, hash, maxCoreResultBytes, parseSemver, projectVersion, secret, syncReply } from '../dist/protocol.js';
 
 test('store: invites, capability checks, lost responses, replacement, terminal acknowledgement and revocation', () => {
   const tmp = mkdtempSync(join(tmpdir(), 'rcm-store-'));
@@ -1471,6 +1471,60 @@ test('store: sync ackResults distinguishes accepted, duplicate, expired, and unr
     assert.equal(unrecReply.ackResults?.[0]?.reason, 'database_restored');
     assert.equal(store.task(tUnrec.id, userId)?.status, 'interrupted');
     assert.equal(store.getUserPlanStatus(userId, now).used, 2);
+  } finally {
+    store.db.close();
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('protocol: coreResult enforces exact 4 MiB serialized UTF-8 byte boundary across ASCII, Chinese, emoji, and escaped characters (#74)', () => {
+  const wrap = text => ({ content: [{ type: 'text', text }] });
+  const overhead = coreResultBytes(wrap(''));
+  const makeAtTotalBytes = (unit, totalBytes) => {
+    const unitBytes = Buffer.byteLength(JSON.stringify(unit).slice(1, -1), 'utf8');
+    const targetTextBytes = totalBytes - overhead;
+    const count = Math.floor(targetTextBytes / unitBytes);
+    const rem = targetTextBytes - count * unitBytes;
+    const payload = wrap(unit.repeat(count) + 'a'.repeat(rem));
+    assert.equal(coreResultBytes(payload), totalBytes);
+    return payload;
+  };
+
+  for (const [label, unit] of [['ascii', 'a'], ['chinese', '中'], ['emoji', '😀'], ['escaped_newline', '\n'], ['escaped_quote', '"']]) {
+    const minusOne = makeAtTotalBytes(unit, maxCoreResultBytes - 1);
+    const exact = makeAtTotalBytes(unit, maxCoreResultBytes);
+    const plusOne = makeAtTotalBytes(unit, maxCoreResultBytes + 1);
+
+    assert.equal(coreResult.safeParse(minusOne).success, true, `${label} at limit-1`);
+    assert.equal(coreResult.safeParse(exact).success, true, `${label} at exact limit`);
+    const over = coreResult.safeParse(plusOne);
+    assert.equal(over.success, false, `${label} at limit+1`);
+    assert.match(over.error.issues[0]?.message ?? '', /Result exceeds 4 MiB\. Read a smaller range or fewer pages\./);
+    if (label === 'chinese') {
+      assert.ok(JSON.stringify(plusOne).length < maxCoreResultBytes, 'UTF-16 length was under 4 MiB while UTF-8 exceeded 4 MiB');
+    }
+  }
+
+  // An oversized failed task syncs cleanly alongside another succeeded task in the same batch
+  const tmp = mkdtempSync(join(tmpdir(), 'rcm-store-74-'));
+  const store = new Store(join(tmp, 'state.sqlite'));
+  try {
+    const dev = store.pair(store.invite('Box-74', ['read']), secret());
+    assert.ok(dev);
+    const boot = randomUUID();
+    store.sync(dev.id, boot, 'linux', []);
+    const tOver = store.submit(dev.id, 'dc_call', { tool: 'read_file', arguments: { path: 'big.txt' } });
+    const tOk = store.submit(dev.id, 'dc_call', { tool: 'read_file', arguments: { path: 'small.txt' } });
+    assert.equal(store.sync(dev.id, boot, 'linux', []).jobs.length, 2);
+
+    const batchReply = store.sync(dev.id, boot, 'linux', [
+      { id: tOver.id, seq: 1, status: 'failed', boot, output: 'Result exceeds 4 MiB. Read a smaller range or fewer pages.' },
+      { id: tOk.id, seq: 1, status: 'succeeded', boot, output: 'ok', result: wrap('ok') }
+    ]);
+    assert.deepEqual(batchReply.ack.sort(), [tOver.id, tOk.id].sort());
+    assert.equal(store.task(tOver.id)?.status, 'failed');
+    assert.match(store.task(tOver.id)?.output ?? '', /Read a smaller range or fewer pages/);
+    assert.equal(store.task(tOk.id)?.status, 'succeeded');
   } finally {
     store.db.close();
     rmSync(tmp, { recursive: true, force: true });

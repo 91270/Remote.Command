@@ -31,6 +31,8 @@ test('agent-docker: Dockerfile, entrypoint, compose template, env example, and .
 
   assert.match(compose, /read_only:\s*true/);
   assert.match(compose, /init:\s*true/);
+  assert.match(compose, /restart:\s*on-failure/);
+  assert.doesNotMatch(compose, /restart:\s*unless-stopped/);
   assert.match(compose, /cap_drop:\s*\n\s*-\s*ALL/);
   assert.match(compose, /no-new-privileges:true/);
   assert.match(compose, /pids_limit:\s*256/);
@@ -85,6 +87,7 @@ test('agent-docker: Dockerfile, entrypoint, compose template, env example, and .
     assert.match(rendered, /\/state/);
     assert.match(rendered, /read_only:\s*true/);
     assert.match(rendered, /no-new-privileges:true/);
+    assert.match(rendered, /restart:\s*on-failure|condition:\s*on-failure/);
   }
 });
 
@@ -103,6 +106,10 @@ test('agent-docker: bilingual isolation guides exist, cross-link at top, and are
   assert.match(en, /deploy\/agent\/compose\.yaml/);
   assert.match(zh, /--no-browser/);
   assert.match(en, /--no-browser/);
+  assert.match(zh, /on-failure/);
+  assert.match(zh, /shutdown/);
+  assert.match(en, /on-failure/);
+  assert.match(en, /shutdown/);
   assert.equal(readme.includes('docs/agent-isolation.md'), true);
   assert.equal(readme.includes('docs/agent-isolation.en.md'), true);
 });

@@ -596,8 +596,9 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
           return;
         }
         const cancelled = signal.aborted;
+        const failureMessage = e instanceof z.ZodError && e.issues[0]?.message ? e.issues[0].message : errorText(e);
         state(cancelled ? (effective === 'write' && active.state.status === 'running' ? 'interrupted' : 'cancelled') : 'failed',
-          cancelled ? 'Cancellation received. If a write had already begun, check the workspace before retrying.' : clip(errorText(e)),
+          cancelled ? 'Cancellation received. If a write had already begun, check the workspace before retrying.' : clip(failureMessage),
           undefined, false);
       } finally {
         const graceInterrupted = shutdown.signal.aborted && (active.state.status === 'cancelled' || active.state.status === 'interrupted');

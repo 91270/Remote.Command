@@ -83,7 +83,7 @@ docker compose -f deploy/agent/compose.yaml --env-file deploy/agent/.env exec ag
 
 **暂时停止或解除配对**
 
-只想暂时离线时，运行下面的停止命令。恢复时重新启动容器即可。
+Compose 默认使用 `restart: on-failure`：进程异常崩溃时会自动重启，但通过远程 `shutdown` 主动断开或运行下面停止命令后，容器会保持停止状态。需要重新上线时，运行 `start agent` 即可恢复。
 
 ```sh
 docker compose -f deploy/agent/compose.yaml --env-file deploy/agent/.env stop agent

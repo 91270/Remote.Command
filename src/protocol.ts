@@ -269,8 +269,12 @@ export function dcCapability(tool: string, args: Record<string, unknown> = {}): 
   if (!readTools.includes(tool)) throw new Error('Unknown local core tool.');
   return 'read';
 }
-export const coreResult = CallToolResultSchema.refine(value => JSON.stringify(value).length <= 4 * 1024 * 1024,
-  'Result exceeds 4 MiB. Read a smaller range or fewer pages.');
+export const maxCoreResultBytes = 4 * 1024 * 1024;
+export const coreResultBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), 'utf8');
+export const coreResult = CallToolResultSchema.refine(
+  value => coreResultBytes(value) <= maxCoreResultBytes,
+  'Result exceeds 4 MiB. Read a smaller range or fewer pages.'
+);
 export const catalog = z.object({
   tools: z.array(z.object({ name: z.string().max(80), description: z.string().max(24000).optional(),
     inputSchema: z.record(z.string(), z.unknown()), annotations: z.record(z.string(), z.unknown()).optional(),

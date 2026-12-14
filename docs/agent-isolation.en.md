@@ -83,7 +83,7 @@ docker compose -f deploy/agent/compose.yaml --env-file deploy/agent/.env exec ag
 
 **Stop temporarily or unpair**
 
-To go offline temporarily, run the stop command below. Start the container again to reconnect.
+Compose defaults to `restart: on-failure`: unexpected crashes restart automatically, while an intentional remote `shutdown` or the stop command below keeps the container stopped. Run `start agent` when you want it back online.
 
 ```sh
 docker compose -f deploy/agent/compose.yaml --env-file deploy/agent/.env stop agent
