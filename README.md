@@ -105,13 +105,13 @@ curl -fsSL https://mcp.example.com/install.sh | bash -s -- --no-browser --worksp
 <details>
 <summary>用发布包临时运行，或下载服务器部署文件</summary>
 
-已安装 Node.js 24–26 和 npm 的电脑，可以从 [GitHub Releases](https://github.com/91270/Remote.Command/releases/tag/v0.8.1) 下载 `remote-command-0.8.1.tgz`，在下载目录执行下面的命令。首次运行可能需要联网安装依赖。
+已安装 Node.js 24–26 和 npm 的电脑，可以从 [GitHub Releases](https://github.com/91270/Remote.Command/releases/tag/v0.9.0) 下载 `remote-command-0.9.0.tgz`，在下载目录执行下面的命令。首次运行可能需要联网安装依赖。
 
 ```sh
-npx --yes --ignore-scripts --package=./remote-command-0.8.1.tgz remote-command remote
+npx --yes --ignore-scripts --package=./remote-command-0.9.0.tgz remote-command remote
 ```
 
-服务器可单独下载 [Compose 文件](https://github.com/91270/Remote.Command/releases/download/v0.8.1/remote-command-0.8.1-compose.yaml)。宝塔、1Panel 和离线镜像的配置见[生产部署指南](docs/production.md)。
+服务器可单独下载 [Compose 文件](https://github.com/91270/Remote.Command/releases/download/v0.9.0/remote-command-0.9.0-compose.yaml)。宝塔、1Panel 和离线镜像的配置见[生产部署指南](docs/production.md)。
 
 </details>
 

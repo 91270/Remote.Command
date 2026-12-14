@@ -86,7 +86,7 @@ With TLS and terminal tests enabled, all 95 unit and browser tests and 13 end-to
 - Reconnecting delivered saved results without duplicates. Checks also covered retention, account isolation, metering and rate limits.
 - Installer tests on all three platforms covered retries, rollback, status and diagnostics. Default logs omitted call arguments and output.
 
-## Remote.Command 0.8.1
+## Remote.Command 0.9.0
 
 ### Before signing off
 

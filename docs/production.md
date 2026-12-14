@@ -24,7 +24,7 @@
 
 ```sh
 mkdir -p remote-command && cd remote-command
-curl -fL https://github.com/91270/Remote.Command/releases/download/v0.8.1/remote-command-0.8.1-compose.yaml -o compose.yaml
+curl -fL https://github.com/91270/Remote.Command/releases/download/v0.9.0/remote-command-0.9.0-compose.yaml -o compose.yaml
 sudo install -d -m 0700 -o 1000 -g 1000 ./data
 ```
 
@@ -45,7 +45,7 @@ TRUST_PROXY=1
 GATEWAY_BIND_IP=127.0.0.1
 ```
 
-同机反向代理使用 `TRUST_PROXY=1`。其他选项见[环境变量模板](../deploy/production.env.example)。默认镜像跟随 `:latest`，要固定版本可把 `image:` 末尾的标签改为 `:0.8.1`。
+同机反向代理使用 `TRUST_PROXY=1`。其他选项见[环境变量模板](../deploy/production.env.example)。默认镜像跟随 `:latest`，要固定版本可把 `image:` 末尾的标签改为 `:0.9.0`。
 
 ### 启动网关
 
@@ -63,7 +63,7 @@ docker compose logs --tail 50 gateway
 先下载[站点模板](../deploy/nginx/remote-command.conf)。已有同名配置时先备份。
 
 ```sh
-sudo curl -fL https://raw.githubusercontent.com/91270/Remote.Command/v0.8.1/deploy/nginx/remote-command.conf -o /etc/nginx/conf.d/remote-command.conf
+sudo curl -fL https://raw.githubusercontent.com/91270/Remote.Command/v0.9.0/deploy/nginx/remote-command.conf -o /etc/nginx/conf.d/remote-command.conf
 ```
 
 编辑站点文件，替换示例域名和证书路径，再检查并重载。
@@ -138,14 +138,14 @@ curl -fsS https://mcp.example.com/.well-known/oauth-protected-resource/mcp
 
 服务器无法访问 GitHub 或 GHCR 时，可以手动传输安装文件。登录仍需要访问 Google，ChatGPT 也需要通过 HTTPS 访问网关。
 
-在联网电脑上从 [GitHub Releases](https://github.com/91270/Remote.Command/releases/tag/v0.8.1) 下载 `remote-command-0.8.1-deploy.tar.gz` 和 `remote-command-0.8.1-gateway-linux-amd64.tar.gz`。以下示例适用于 Linux amd64。把两个文件上传到同一目录，从该目录执行以下命令。
+在联网电脑上从 [GitHub Releases](https://github.com/91270/Remote.Command/releases/tag/v0.9.0) 下载 `remote-command-0.9.0-deploy.tar.gz` 和 `remote-command-0.9.0-gateway-linux-amd64.tar.gz`。以下示例适用于 Linux amd64。把两个文件上传到同一目录，从该目录执行以下命令。
 
 ```sh
 mkdir -p remote-command && cd remote-command
-tar -xzf ../remote-command-0.8.1-deploy.tar.gz --strip-components=1
+tar -xzf ../remote-command-0.9.0-deploy.tar.gz --strip-components=1
 sudo install -d -m 0700 -o 1000 -g 1000 ./data
 cp -n deploy/production.env.example .env && chmod 600 .env
-docker image load -i ../remote-command-0.8.1-gateway-linux-amd64.tar.gz
+docker image load -i ../remote-command-0.9.0-gateway-linux-amd64.tar.gz
 ```
 
 按第 1 节填写 `.env`，同机代理请取消 `GATEWAY_BIND_IP=127.0.0.1` 前的注释。**把 `compose.yaml` 中的 `image:` 改为导入命令输出的完整镜像名**，格式为 `remote-command:版本号`。保留默认的 GHCR 标签会找不到刚导入的镜像。
@@ -226,7 +226,7 @@ irm 'https://mcp.example.com/install.ps1?service=1' | iex
 ```sh
 rcm_client="$HOME/.remote-command/client"
 mkdir -p "$rcm_client"
-tar -xzf ./remote-command-0.8.1.tgz -C "$rcm_client" --strip-components=1
+tar -xzf ./remote-command-0.9.0.tgz -C "$rcm_client" --strip-components=1
 (cd "$rcm_client" && npm ci --omit=dev --ignore-scripts)
 node "$rcm_client/dist/remote-cli.js" remote --install-service
 ```

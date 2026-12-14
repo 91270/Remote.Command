@@ -24,7 +24,7 @@ Nginx, aaPanel and 1Panel use the same Compose file. If the server cannot pull a
 
 ```sh
 mkdir -p remote-command && cd remote-command
-curl -fL https://github.com/91270/Remote.Command/releases/download/v0.8.1/remote-command-0.8.1-compose.yaml -o compose.yaml
+curl -fL https://github.com/91270/Remote.Command/releases/download/v0.9.0/remote-command-0.9.0-compose.yaml -o compose.yaml
 sudo install -d -m 0700 -o 1000 -g 1000 ./data
 ```
 
@@ -45,7 +45,7 @@ TRUST_PROXY=1
 GATEWAY_BIND_IP=127.0.0.1
 ```
 
-Use `TRUST_PROXY=1` behind a trusted proxy on this host. See the [environment template](../deploy/production.env.example) for other settings. The default image follows `:latest`. To pin a release, change the tag on the `image:` line to `:0.8.1`.
+Use `TRUST_PROXY=1` behind a trusted proxy on this host. See the [environment template](../deploy/production.env.example) for other settings. The default image follows `:latest`. To pin a release, change the tag on the `image:` line to `:0.9.0`.
 
 ### Start the gateway
 
@@ -63,7 +63,7 @@ The gateway creates `gateway.sqlite` and `.owner_key` in the data directory. Cho
 Download the [site template](../deploy/nginx/remote-command.conf). Back up any existing file at the destination first.
 
 ```sh
-sudo curl -fL https://raw.githubusercontent.com/91270/Remote.Command/v0.8.1/deploy/nginx/remote-command.conf -o /etc/nginx/conf.d/remote-command.conf
+sudo curl -fL https://raw.githubusercontent.com/91270/Remote.Command/v0.9.0/deploy/nginx/remote-command.conf -o /etc/nginx/conf.d/remote-command.conf
 ```
 
 Edit the domain and certificate paths in the site file before checking and reloading Nginx.
@@ -138,14 +138,14 @@ Open `https://mcp.example.com/manage` and sign in with the administrator account
 
 Transfer the files manually if the server cannot reach GitHub or GHCR. Sign-in still requires access to Google, and ChatGPT needs an HTTPS route to the gateway.
 
-Download `remote-command-0.8.1-deploy.tar.gz` and `remote-command-0.8.1-gateway-linux-amd64.tar.gz` from [GitHub Releases](https://github.com/91270/Remote.Command/releases/tag/v0.8.1) on a connected computer. This example targets Linux amd64. Upload both files to one directory and run the following commands there.
+Download `remote-command-0.9.0-deploy.tar.gz` and `remote-command-0.9.0-gateway-linux-amd64.tar.gz` from [GitHub Releases](https://github.com/91270/Remote.Command/releases/tag/v0.9.0) on a connected computer. This example targets Linux amd64. Upload both files to one directory and run the following commands there.
 
 ```sh
 mkdir -p remote-command && cd remote-command
-tar -xzf ../remote-command-0.8.1-deploy.tar.gz --strip-components=1
+tar -xzf ../remote-command-0.9.0-deploy.tar.gz --strip-components=1
 sudo install -d -m 0700 -o 1000 -g 1000 ./data
 cp -n deploy/production.env.example .env && chmod 600 .env
-docker image load -i ../remote-command-0.8.1-gateway-linux-amd64.tar.gz
+docker image load -i ../remote-command-0.9.0-gateway-linux-amd64.tar.gz
 ```
 
 Fill in `.env` as in section 1. For a proxy on the host, uncomment `GATEWAY_BIND_IP=127.0.0.1`. **Set `image:` in `compose.yaml` to the exact name printed by the import command**, in the form `remote-command:VERSION`. The default GHCR tag will not select the imported image.
@@ -226,7 +226,7 @@ On macOS or Linux with Node.js 24–26 and npm, run these commands from the down
 ```sh
 rcm_client="$HOME/.remote-command/client"
 mkdir -p "$rcm_client"
-tar -xzf ./remote-command-0.8.1.tgz -C "$rcm_client" --strip-components=1
+tar -xzf ./remote-command-0.9.0.tgz -C "$rcm_client" --strip-components=1
 (cd "$rcm_client" && npm ci --omit=dev --ignore-scripts)
 node "$rcm_client/dist/remote-cli.js" remote --install-service
 ```

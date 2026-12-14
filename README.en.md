@@ -105,13 +105,13 @@ Without an explicit workspace, the first run normally uses the current directory
 <details>
 <summary>Run a release package or download server files</summary>
 
-With Node.js 24–26 and npm installed, download `remote-command-0.8.1.tgz` from [GitHub Releases](https://github.com/91270/Remote.Command/releases/tag/v0.8.1). Run this from the download directory. The first run may need network access to install dependencies.
+With Node.js 24–26 and npm installed, download `remote-command-0.9.0.tgz` from [GitHub Releases](https://github.com/91270/Remote.Command/releases/tag/v0.9.0). Run this from the download directory. The first run may need network access to install dependencies.
 
 ```sh
-npx --yes --ignore-scripts --package=./remote-command-0.8.1.tgz remote-command remote
+npx --yes --ignore-scripts --package=./remote-command-0.9.0.tgz remote-command remote
 ```
 
-Server administrators can download the [Compose file](https://github.com/91270/Remote.Command/releases/download/v0.8.1/remote-command-0.8.1-compose.yaml) separately. See the [deployment guide](docs/production.en.md) for aaPanel, 1Panel and offline images.
+Server administrators can download the [Compose file](https://github.com/91270/Remote.Command/releases/download/v0.9.0/remote-command-0.9.0-compose.yaml) separately. See the [deployment guide](docs/production.en.md) for aaPanel, 1Panel and offline images.
 
 </details>
 
