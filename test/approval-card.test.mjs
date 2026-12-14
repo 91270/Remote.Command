@@ -18,15 +18,20 @@ async function mountApprovalCard(options = {}) {
   const intervals = new Map();
   const timeouts = new Map();
   const elements = new Map();
+  let sectionHeight = options.initialSectionHeight ?? 190;
+  let scrollHeight = options.initialScrollHeight ?? 480;
   const followUpMessages = [];
   const toolCalls = [];
+  const intrinsicHeights = [];
+  const postedMessages = [];
+  const resizeCallbacks = [];
 
   class FakeElement {
     constructor(id) {
       this.id = id;
       this.textContent = '';
       this.className = '';
-      this.hidden = false;
+      this.hidden = id === 'message';
       this.disabled = false;
       this.checked = false;
       this.listeners = new Map();
@@ -52,12 +57,15 @@ async function mountApprovalCard(options = {}) {
 
   const ids = [
     'status-pill', 'tool-pill', 'cap-pill', 'device-name', 'workspace', 'countdown',
-    'outside-banner', 'command-wrap', 'command-pre', 'args-detail-pre', 'digest-detail',
-    'args-wrap', 'args-pre', 'digest-inline', 'remember-wrap', 'remember-check',
-    'remember-label', 'feedback', 'message', 'open-link-btn', 'deny-btn', 'approve-btn'
+    'outside-banner', 'preview-area', 'command-wrap', 'command-pre', 'details-wrap',
+    'args-detail-pre', 'digest-detail', 'args-wrap', 'args-pre', 'remember-wrap',
+    'remember-check', 'remember-label', 'feedback', 'message', 'actions-bar',
+    'open-link-btn', 'deny-btn', 'approve-btn'
   ];
   for (const id of ids) elements.set(id, new FakeElement(id));
   const sectionEl = new FakeElement('section');
+  sectionEl.getBoundingClientRect = () => ({ height: sectionHeight });
+  Object.defineProperty(sectionEl, 'offsetHeight', { get: () => sectionHeight });
 
   class FakeDate extends Date {
     constructor(...args) {
@@ -72,11 +80,15 @@ async function mountApprovalCard(options = {}) {
   const windowObj = {
     location: { origin: 'https://mcp.example.com' },
     document: {
-      documentElement: { scrollHeight: 300 },
+      documentElement: {
+        get scrollHeight() {
+          return scrollHeight;
+        }
+      },
       getElementById: id => elements.get(id) ?? null,
       querySelector: selector => (selector === 'section' ? sectionEl : null)
     },
-    openai: {
+    openai: options.disableOpenAi ? undefined : {
       toolOutput: options.initialToolOutput ?? null,
       callTool: async (name, args) => {
         toolCalls.push({ name, args });
@@ -86,6 +98,9 @@ async function mountApprovalCard(options = {}) {
       sendFollowUpMessage: async payload => {
         followUpMessages.push(payload.prompt);
       },
+      notifyIntrinsicHeight: height => {
+        intrinsicHeights.push(height);
+      },
       openExternal: async () => {}
     },
     addEventListener: (type, fn) => {
@@ -94,14 +109,28 @@ async function mountApprovalCard(options = {}) {
     },
     open: () => {}
   };
-  windowObj.parent = windowObj;
+  const parentObj = options.embedded
+    ? {
+        postMessage: (data, targetOrigin) => {
+          postedMessages.push({ data, targetOrigin });
+        }
+      }
+    : windowObj;
+  windowObj.parent = parentObj;
   windowObj.window = windowObj;
 
   const context = {
     window: windowObj,
     document: windowObj.document,
     Date: FakeDate,
-    ResizeObserver: class { observe() {} },
+    ResizeObserver: class {
+      constructor(cb) {
+        this.cb = cb;
+      }
+      observe() {
+        resizeCallbacks.push(this.cb);
+      }
+    },
     setInterval: (fn, ms) => {
       const id = nextTimerId++;
       intervals.set(id, { fn, ms });
@@ -133,8 +162,22 @@ async function mountApprovalCard(options = {}) {
     el: id => elements.get(id),
     followUpMessages,
     toolCalls,
+    intrinsicHeights,
+    postedMessages,
     activeIntervalCount: () => intervals.size,
     advanceTime: ms => { now += ms; },
+    setSectionHeight: (nextSectionHeight, nextScrollHeight) => {
+      sectionHeight = nextSectionHeight;
+      if (typeof nextScrollHeight === 'number') scrollHeight = nextScrollHeight;
+    },
+    triggerResize: () => {
+      for (const cb of resizeCallbacks) cb();
+    },
+    dispatchParentMessage: (data, origin = 'https://host.example') => {
+      for (const fn of windowListeners.get('message') ?? []) {
+        fn({ source: parentObj, origin, data });
+      }
+    },
     async tickIntervals() {
       for (const entry of [...intervals.values()]) {
         await entry.fn();
@@ -307,4 +350,81 @@ test('approval-card stops timers and locks buttons when local countdown expires'
   assert.equal(card.el('deny-btn').disabled, true);
   assert.equal(card.activeIntervalCount(), 0);
   assert.equal(card.followUpMessages.length, 0);
+});
+
+test('approval-card keeps pending view compact and collapses preview/actions after inline approval', async () => {
+  const card = await mountApprovalCard({
+    initialToolOutput: pendingCardPayload({
+      remember_candidate: { kind: 'prefix', label: 'ls *' }
+    }),
+    callTool: async (name, args) => {
+      assert.equal(name, 'decide_remote_approval');
+      assert.equal(args.decision, 'approve');
+      return {
+        content: [{ type: 'text', text: JSON.stringify({ status: 'queued' }) }],
+        _meta: { remoteCommand: { status: 'queued' } }
+      };
+    }
+  });
+
+  assert.equal(card.el('preview-area').hidden, false);
+  assert.equal(card.el('actions-bar').hidden, false);
+  assert.equal(card.el('message').hidden, true);
+  assert.equal(card.el('countdown').textContent, '剩余 5:00');
+  assert.equal(card.el('digest-detail').textContent, 'digest-123');
+  assert.match(card.el('workspace').textContent, /\/workspace/);
+
+  card.el('approve-btn').click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+
+  assert.equal(card.el('status-pill').textContent, '已批准·排队中');
+  assert.equal(card.el('preview-area').hidden, true);
+  assert.equal(card.el('actions-bar').hidden, true);
+  assert.equal(card.el('remember-wrap').hidden, true);
+  assert.equal(card.el('open-link-btn').hidden, true);
+  assert.equal(card.el('approve-btn').hidden, true);
+  assert.equal(card.el('deny-btn').hidden, true);
+  assert.equal(card.el('feedback').hidden, false);
+  assert.equal(card.el('details-wrap').hidden, false);
+  assert.equal(card.el('message').hidden, false);
+  assert.equal(card.followUpMessages.length, 1);
+});
+
+test('approval-card measures section height accurately and reports smaller heights on collapse', async () => {
+  const card = await mountApprovalCard({
+    embedded: true,
+    initialSectionHeight: 204,
+    initialScrollHeight: 460
+  });
+
+  card.dispatchParentMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    result: { hostCapabilities: { serverTools: true } }
+  });
+  card.dispatchParentMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { structuredContent: pendingCardPayload() }
+  });
+
+  assert.equal(card.intrinsicHeights.at(-1), 204);
+  const sizeChangedNotifications = () =>
+    card.postedMessages.filter(m => m.data?.method === 'ui/notifications/size-changed').map(m => m.data.params.height);
+  assert.deepEqual(sizeChangedNotifications(), [204]);
+
+  card.setSectionHeight(84, 460);
+  card.triggerResize();
+
+  assert.equal(card.intrinsicHeights.at(-1), 84);
+  assert.deepEqual(sizeChangedNotifications(), [204, 84]);
+});
+
+test('approval-card includes narrow-viewport mobile responsive layout rules', async () => {
+  const html = await readFile(new URL('../web/approval-card.html', import.meta.url), 'utf8');
+  assert.match(html, /@media \(max-width: 440px\)/);
+  assert.match(html, /grid-template-columns: 1fr 1fr/);
+  assert.match(html, /min-height: 36px/);
+  assert.match(html, /text-overflow: ellipsis/);
+  assert.match(html, /touch-action: manipulation/);
 });

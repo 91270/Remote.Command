@@ -20,7 +20,7 @@
     --red-soft: rgba(255, 59, 48, 0.14);
     --green: #248a3d;
     --green-soft: rgba(52, 199, 89, 0.15);
-    font: 14px/1.55 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+    font: 13px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
   }
   @media (prefers-color-scheme: dark) {
     :root {
@@ -42,29 +42,52 @@
   }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
+  html, body { max-width: 100%; overflow-x: hidden; }
   body { margin: 0; background: transparent; color: var(--text); -webkit-font-smoothing: antialiased; }
   section {
+    width: 100%;
+    min-width: 0;
     background: var(--surface);
     border: 1px solid var(--border);
-    border-radius: 16px;
-    padding: 18px 20px;
+    border-radius: 12px;
+    padding: 11px 14px;
   }
   .header {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
+    gap: 8px;
     flex-wrap: wrap;
-    margin-bottom: 10px;
   }
-  h2 { font-size: 16px; font-weight: 600; letter-spacing: -0.015em; margin: 0; }
-  .badges { display: flex; gap: 6px; flex-wrap: wrap; }
+  .header-main {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1 1 auto;
+    flex-wrap: nowrap;
+  }
+  .header-main strong {
+    font-size: 13.5px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .badges { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; min-width: 0; }
   .pill {
     display: inline-flex;
     align-items: center;
-    padding: 2px 10px;
+    flex-shrink: 0;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding: 1.5px 8px;
     border-radius: 999px;
-    font-size: 11.5px;
+    font-size: 11px;
     font-weight: 600;
     background: var(--subtle);
     color: var(--text-sec);
@@ -73,27 +96,13 @@
   .pill.warn { background: var(--amber-soft); color: var(--amber); }
   .pill.danger { background: var(--red-soft); color: var(--red); }
   .pill.ok { background: var(--green-soft); color: var(--green); }
-  .device-card {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    flex-wrap: wrap;
-    padding: 10px 13px;
-    border-radius: 12px;
-    background: var(--bg);
-    border: 1px solid var(--border);
-  }
-  .device-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-  .device-main strong { font-size: 14.5px; }
-  .meta { font-size: 12px; color: var(--text-sec); overflow-wrap: anywhere; }
   .countdown { font-variant-numeric: tabular-nums; }
-  .countdown.expiring { color: var(--red); font-weight: 600; }
+  .countdown.expiring { background: var(--red-soft); color: var(--red); }
   .banner {
-    margin: 10px 0 0;
-    padding: 9px 12px;
-    border-radius: 11px;
-    font-size: 12.5px;
+    margin: 8px 0 0;
+    padding: 6px 10px;
+    border-radius: 8px;
+    font-size: 12px;
     background: var(--subtle);
     color: var(--text-sec);
   }
@@ -101,120 +110,122 @@
   .banner.ok { background: var(--green-soft); color: var(--green); }
   .banner.danger { background: var(--red-soft); color: var(--red); }
   .banner.info { background: var(--accent-soft); color: var(--accent); }
-  .code-block { margin-top: 12px; }
-  .code-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    margin-bottom: 5px;
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--text-sec);
-  }
+  .code-block { margin-top: 8px; }
   pre {
     margin: 0;
     background: var(--bg);
     border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 10px 12px;
+    border-radius: 8px;
+    padding: 7px 10px;
     font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
     font-size: 12px;
+    line-height: 1.4;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
-    max-height: 200px;
+    max-height: 112px;
     overflow: auto;
+    -webkit-overflow-scrolling: touch;
   }
-  details {
-    margin-top: 8px;
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 7px 11px;
-    background: var(--bg);
-  }
-  summary {
+  .details-lite { margin-top: 6px; }
+  .details-lite summary {
     cursor: pointer;
-    font-size: 12px;
+    font-size: 11.5px;
     font-weight: 500;
     color: var(--text-sec);
+    width: fit-content;
+    padding: 2px 0;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
   }
-  details[open] summary { margin-bottom: 7px; }
-  .digest { margin: 8px 0 0; font-size: 12px; color: var(--text-sec); overflow-wrap: anywhere; }
+  .details-lite[open] summary { margin-bottom: 6px; }
+  .details-body { display: flex; flex-direction: column; gap: 6px; }
+  .meta, .digest { font-size: 11.5px; color: var(--text-sec); overflow-wrap: anywhere; }
   .checkbox-row {
     display: flex;
     align-items: flex-start;
-    gap: 8px;
-    margin-top: 12px;
-    font-size: 12.5px;
+    gap: 6px;
+    margin-top: 8px;
+    font-size: 12px;
     color: var(--text);
     cursor: pointer;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
   }
-  .checkbox-row input { margin-top: 2px; }
-  .status-text { margin: 10px 0 0; font-size: 12.5px; color: var(--text-sec); }
+  .checkbox-row input { width: 15px; height: 15px; flex-shrink: 0; margin-top: 1px; }
+  .status-text { margin: 6px 0 0; font-size: 12px; color: var(--text-sec); }
   .actions {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
     flex-wrap: wrap;
-    margin-top: 14px;
-    padding-top: 12px;
+    margin-top: 9px;
+    padding-top: 8px;
     border-top: 1px solid var(--border);
   }
-  .decision-group { display: flex; gap: 8px; flex-wrap: wrap; }
+  .decision-group { display: flex; gap: 6px; flex-wrap: wrap; margin-left: auto; }
   button {
     font: inherit;
-    font-size: 12.5px;
+    font-size: 12px;
     font-weight: 500;
-    padding: 6px 14px;
+    padding: 5px 12px;
     border: 1px solid var(--border);
     border-radius: 999px;
     background: var(--surface);
     color: var(--text);
     cursor: pointer;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
   }
   button:disabled { opacity: 0.55; cursor: not-allowed; }
   button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
   button.danger { background: var(--red-soft); color: var(--red); border-color: transparent; }
-  button.secondary { background: var(--subtle); }
+  button.secondary { background: var(--subtle); padding: 4px 10px; }
+  @media (max-width: 440px) {
+    section { padding: 10px 12px; }
+    .header { flex-direction: column; align-items: stretch; gap: 5px; }
+    .header-main { justify-content: space-between; width: 100%; }
+    .badges { width: 100%; gap: 4px; }
+    #countdown { margin-left: auto; }
+    pre { max-height: 96px; font-size: 11.5px; }
+    .actions { flex-direction: column; align-items: stretch; gap: 6px; margin-top: 8px; padding-top: 8px; }
+    .decision-group { order: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; width: 100%; margin-left: 0; }
+    .decision-group button { min-height: 36px; padding: 7px 10px; font-size: 13px; text-align: center; justify-content: center; }
+    #open-link-btn { order: 2; align-self: center; background: transparent; border-color: transparent; color: var(--text-sec); padding: 3px 8px; min-height: 28px; font-size: 12px; }
+  }
 </style>
 <section>
   <div class="header">
-    <h2>操作审批确认</h2>
-    <div class="badges">
+    <div class="header-main">
+      <strong id="device-name">等待加载详情…</strong>
       <span id="status-pill" class="pill">等待中</span>
+    </div>
+    <div class="badges">
       <span id="tool-pill" class="pill" hidden></span>
       <span id="cap-pill" class="pill" hidden></span>
-    </div>
-  </div>
-
-  <div class="device-card">
-    <div class="device-main">
-      <span class="meta">执行设备</span>
-      <strong id="device-name">等待加载详情…</strong>
-      <span id="workspace" class="meta" hidden></span>
-      <span id="countdown" class="meta countdown" hidden></span>
+      <span id="countdown" class="pill countdown" hidden></span>
     </div>
   </div>
 
   <p id="outside-banner" class="banner warn" hidden></p>
-  <p class="banner info">本次批准仅对当前设备与下方参数生效。核对无误后再决定是否执行。</p>
 
-  <div id="command-wrap" class="code-block" hidden>
-    <div class="code-head"><span>待执行命令</span></div>
-    <pre id="command-pre"></pre>
-    <details>
-      <summary>查看完整调用参数</summary>
+  <div id="preview-area">
+    <div id="command-wrap" class="code-block" hidden>
+      <pre id="command-pre"></pre>
+    </div>
+    <div id="args-wrap" class="code-block" hidden>
+      <pre id="args-pre"></pre>
+    </div>
+  </div>
+
+  <details id="details-wrap" class="details-lite">
+    <summary>详情与参数</summary>
+    <div class="details-body">
+      <div id="workspace" class="meta" hidden></div>
       <pre id="args-detail-pre"></pre>
-      <p class="digest">参数摘要：<code id="digest-detail"></code></p>
-    </details>
-  </div>
-
-  <div id="args-wrap" class="code-block" hidden>
-    <div class="code-head"><span>调用参数</span></div>
-    <pre id="args-pre"></pre>
-    <p class="digest">参数摘要：<code id="digest-inline"></code></p>
-  </div>
+      <div class="digest">参数摘要：<code id="digest-detail"></code></div>
+    </div>
+  </details>
 
   <label id="remember-wrap" class="checkbox-row" hidden>
     <input id="remember-check" type="checkbox">
@@ -222,9 +233,9 @@
   </label>
 
   <p id="feedback" class="banner" hidden role="status"></p>
-  <p id="message" class="status-text" role="status"></p>
+  <p id="message" class="status-text" hidden role="status"></p>
 
-  <div class="actions">
+  <div id="actions-bar" class="actions">
     <button id="open-link-btn" type="button" class="secondary" hidden>浏览器打开</button>
     <div class="decision-group">
       <button id="deny-btn" type="button" class="danger" hidden disabled>拒绝执行</button>
@@ -234,6 +245,7 @@
 </section>
 <script>
   const byId = id => document.getElementById(id);
+  const sectionEl = document.querySelector('section');
   const statusPill = byId('status-pill');
   const toolPill = byId('tool-pill');
   const capPill = byId('cap-pill');
@@ -241,18 +253,20 @@
   const workspaceEl = byId('workspace');
   const countdownEl = byId('countdown');
   const outsideBanner = byId('outside-banner');
+  const previewArea = byId('preview-area');
   const commandWrap = byId('command-wrap');
   const commandPre = byId('command-pre');
+  const detailsWrap = byId('details-wrap');
   const argsDetailPre = byId('args-detail-pre');
   const digestDetailEl = byId('digest-detail');
   const argsWrap = byId('args-wrap');
   const argsPre = byId('args-pre');
-  const digestInlineEl = byId('digest-inline');
   const rememberWrap = byId('remember-wrap');
   const rememberCheck = byId('remember-check');
   const rememberLabel = byId('remember-label');
   const feedbackEl = byId('feedback');
   const messageEl = byId('message');
+  const actionsBar = byId('actions-bar');
   const openLinkBtn = byId('open-link-btn');
   const denyBtn = byId('deny-btn');
   const approveBtn = byId('approve-btn');
@@ -276,9 +290,51 @@
   let nextRpcId = 2;
   const pendingRpc = new Map();
   let countdownTimer = null, pollTimer = null, pollCount = 0;
+  let lastOpenAiHeight = 0, lastMcpHeight = 0;
 
   const send = data => window.parent.postMessage({ jsonrpc: '2.0', ...data }, hostOrigin);
   const notify = (method, params) => send({ method, params });
+
+  function measureCardHeight() {
+    const rectHeight = sectionEl && typeof sectionEl.getBoundingClientRect === 'function'
+      ? sectionEl.getBoundingClientRect().height
+      : 0;
+    const candidate = rectHeight || sectionEl?.offsetHeight || document.documentElement?.scrollHeight || 0;
+    return Math.max(0, Math.ceil(candidate));
+  }
+
+  function reportSize() {
+    const height = measureCardHeight();
+    if (!height) return;
+    if (typeof window.openai?.notifyIntrinsicHeight === 'function' && height !== lastOpenAiHeight) {
+      lastOpenAiHeight = height;
+      try { window.openai.notifyIntrinsicHeight(height); } catch { /* ignore host errors */ }
+    }
+    if (initialized && window.parent !== window && height !== lastMcpHeight) {
+      lastMcpHeight = height;
+      notify('ui/notifications/size-changed', { height });
+    }
+  }
+
+  function setMessage(text) {
+    const value = text || '';
+    messageEl.textContent = value;
+    messageEl.hidden = !value;
+    reportSize();
+  }
+
+  function setTerminalCollapsed(collapsed) {
+    previewArea.hidden = collapsed;
+    if (collapsed) {
+      rememberWrap.hidden = true;
+      denyBtn.hidden = true;
+      approveBtn.hidden = true;
+      openLinkBtn.hidden = true;
+      actionsBar.hidden = true;
+    } else {
+      actionsBar.hidden = openLinkBtn.hidden && denyBtn.hidden && approveBtn.hidden;
+    }
+  }
 
   function hasToolBridge() {
     return Boolean(
@@ -373,18 +429,17 @@
     countdownEl.hidden = false;
     if (diffMs <= 0) {
       decided = true;
-      countdownEl.textContent = '审批已过期';
+      countdownEl.textContent = '已过期';
       countdownEl.classList.add('expiring');
       current = { ...current, status: 'timed_out' };
       setStatus('timed_out');
       setButtonsDisabled(true);
-      denyBtn.hidden = true;
-      approveBtn.hidden = true;
-      rememberWrap.hidden = true;
+      setTerminalCollapsed(true);
       const [fbText, fbClass] = feedbackForStatus('timed_out', 'initial');
       feedbackEl.textContent = fbText;
       feedbackEl.className = fbClass;
       feedbackEl.hidden = false;
+      setMessage('');
       stopTimers();
       return;
     }
@@ -392,8 +447,8 @@
     const mins = Math.floor(totalSec / 60);
     const secs = totalSec % 60;
     countdownEl.textContent = mins > 0
-      ? `剩余有效期 ${mins} 分 ${String(secs).padStart(2, '0')} 秒`
-      : `剩余有效期 ${secs} 秒`;
+      ? `剩余 ${mins}:${String(secs).padStart(2, '0')}`
+      : `剩余 ${secs} 秒`;
     countdownEl.classList.toggle('expiring', diffMs <= 60_000);
   }
 
@@ -403,12 +458,12 @@
     try {
       if (typeof window.openai?.sendFollowUpMessage === 'function') {
         await window.openai.sendFollowUpMessage({ prompt: decisionText });
-        messageEl.textContent = '已通知对话继续处理。';
+        setMessage('已通知对话继续处理。');
         return;
       }
     } catch (error) {
       if (!isHelperUnavailableError(error) && window.parent === window) {
-        messageEl.textContent = '已完成操作，如对话未自动继续请回复「继续」。';
+        setMessage('已完成操作，如对话未自动继续请回复「继续」。');
         return;
       }
     }
@@ -418,11 +473,11 @@
           role: 'user',
           content: [{ type: 'text', text: decisionText }]
         });
-        messageEl.textContent = '已通知对话继续处理。';
+        setMessage('已通知对话继续处理。');
         return;
       }
     } catch { /* fallback below */ }
-    messageEl.textContent = '已完成操作，如对话未自动继续请回复「继续」。';
+    setMessage('已完成操作，如对话未自动继续请回复「继续」。');
   }
 
   function feedbackForStatus(status, source) {
@@ -557,17 +612,16 @@
 
     const serializedArgs = JSON.stringify(value.arguments || {}, null, 2);
     const digestText = value.args_digest || '—';
+    argsDetailPre.textContent = serializedArgs;
+    digestDetailEl.textContent = digestText;
     if (typeof value.command === 'string' && value.command.trim()) {
       commandWrap.hidden = false;
       argsWrap.hidden = true;
       commandPre.textContent = value.command.trim();
-      argsDetailPre.textContent = serializedArgs;
-      digestDetailEl.textContent = digestText;
     } else {
       commandWrap.hidden = true;
       argsWrap.hidden = false;
       argsPre.textContent = serializedArgs;
-      digestInlineEl.textContent = digestText;
     }
 
     if (typeof value.approval_url === 'string' && value.approval_url) {
@@ -596,20 +650,24 @@
       decided = true;
       stopTimers();
       clearCountdown();
+      setTerminalCollapsed(true);
       const [fbText, fbClass] = feedbackForStatus(displayStatus, 'initial');
       feedbackEl.textContent = fbText;
       feedbackEl.className = fbClass;
       feedbackEl.hidden = false;
+      setMessage('');
     } else {
+      setTerminalCollapsed(false);
       feedbackEl.hidden = true;
       if (!bridgeReady && normalizedValue.approval_url) {
-        messageEl.textContent = '当前环境不支持卡片内直接操作，请点击「浏览器打开」完成审批。';
+        setMessage('当前环境不支持卡片内直接操作，请点击「浏览器打开」完成审批。');
       } else {
-        messageEl.textContent = '';
+        setMessage('');
       }
       updateCountdown();
       if (!countdownTimer) countdownTimer = setInterval(updateCountdown, 1000);
       if (bridgeReady && !pollTimer) startExternalPoll(normalizedValue.call_id);
+      reportSize();
     }
   }
 
@@ -638,14 +696,13 @@
         clearCountdown();
         current = { ...current, status: nextStatus };
         setStatus(nextStatus);
-        rememberWrap.hidden = true;
         setButtonsDisabled(true);
-        denyBtn.hidden = true;
-        approveBtn.hidden = true;
+        setTerminalCollapsed(true);
         const [fbText, fbClass] = feedbackForStatus(nextStatus, 'external');
         feedbackEl.textContent = fbText;
         feedbackEl.className = fbClass;
         feedbackEl.hidden = false;
+        reportSize();
         await sendContinuation(continuationPromptForStatus(nextStatus, callId));
       } catch {
         // Ignore transient poll errors while waiting
@@ -658,7 +715,7 @@
   async function submitDecision(decision) {
     if (decided || !hasToolBridge() || !current?.call_id || !current?.args_digest) return;
     setButtonsDisabled(true);
-    messageEl.textContent = decision === 'approve' ? '正在提交批准并唤醒设备执行…' : '正在提交拒绝决定…';
+    setMessage(decision === 'approve' ? '正在提交批准并唤醒设备执行…' : '正在提交拒绝决定…');
 
     const remember = decision === 'approve' && Boolean(rememberCheck.checked);
     try {
@@ -682,16 +739,15 @@
       );
       current = { ...current, status: nextStatus };
       setStatus(nextStatus);
-      rememberWrap.hidden = true;
-      denyBtn.hidden = true;
-      approveBtn.hidden = true;
+      setTerminalCollapsed(true);
       const [fbText, fbClass] = feedbackForStatus(nextStatus, 'inline');
       feedbackEl.textContent = fbText;
       feedbackEl.className = fbClass;
       feedbackEl.hidden = false;
+      reportSize();
       await sendContinuation(continuationPromptForStatus(nextStatus, current.call_id));
     } catch (err) {
-      messageEl.textContent = err instanceof Error ? err.message : '审批提交失败';
+      setMessage(err instanceof Error ? err.message : '审批提交失败');
       if (!decided && current?.status === 'awaiting_approval') {
         setButtonsDisabled(false);
       }
@@ -727,6 +783,7 @@
 
   denyBtn.addEventListener('click', () => void submitDecision('deny'));
   approveBtn.addEventListener('click', () => void submitDecision('approve'));
+  detailsWrap?.addEventListener('toggle', reportSize);
   window.addEventListener('openai:set_globals', syncOpenAiGlobals);
 
   window.addEventListener('message', event => {
@@ -741,6 +798,7 @@
       initialized = true;
       notify('ui/notifications/initialized');
       if (current && !decided) showCard(current);
+      reportSize();
       return;
     }
 
@@ -762,6 +820,10 @@
 
   syncOpenAiGlobals();
 
+  if (typeof ResizeObserver === 'function' && sectionEl) {
+    new ResizeObserver(reportSize).observe(sectionEl);
+  }
+
   if (window.parent !== window) {
     send({
       id: 1,
@@ -772,9 +834,6 @@
         protocolVersion: '2026-01-26'
       }
     });
-    new ResizeObserver(() => {
-      if (initialized) notify('ui/notifications/size-changed', { height: document.documentElement.scrollHeight });
-    }).observe(document.querySelector('section'));
   }
 </script>
 </html>
