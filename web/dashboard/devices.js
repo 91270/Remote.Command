@@ -847,18 +847,20 @@ export function renderOnboardingCard() {
     diag.classList.add('is-warn');
     diag.append(
       node('strong', '', '尚未连接 AI 客户端'),
-      node('p', '', '设备已在线，请在 ChatGPT 中添加下方的 MCP 地址并完成 OAuth 授权。')
+      node('p', '', '设备已在线，请在 ChatGPT、Claude 或 Gemini 中添加下方 MCP 地址并完成 OAuth 授权。')
     );
     diagActions.append(
       button('复制 MCP 地址', 'primary', () => copyText(mcpUrl, '已复制 MCP 地址。')),
       button('查看连接步骤', 'secondary', () => {
-        const drawer = byId('drawer-chatgpt');
-        if (drawer) {
-          drawer.hidden = false;
-          const toggleBtn = document.querySelector('.client-toggle[data-target="drawer-chatgpt"]');
-          if (toggleBtn) toggleBtn.textContent = '收起';
-          drawer.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        const body = byId('client-connect-body');
+        const toggleBtn = byId('toggle-client-connect');
+        if (body) body.hidden = false;
+        if (toggleBtn) {
+          toggleBtn.textContent = '收起';
+          toggleBtn.setAttribute('aria-expanded', 'true');
         }
+        document.querySelector('.client-tab[data-client-tab="chatgpt"]')?.click();
+        byId('client-connect-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       })
     );
   } else {

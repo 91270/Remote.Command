@@ -14,7 +14,8 @@ const config = z.strictObject({
   logToFile: z.boolean().default(false),
   logTaskPreviews: z.boolean().default(false),
   chromePath: z.string().refine(isAbsolute).optional(),
-  ripgrep: z.string().refine(isAbsolute).optional()
+  ripgrep: z.string().refine(isAbsolute).optional(),
+  language: z.string().min(1).max(32).optional()
 });
 async function findExecutable(paths: (string | undefined)[], workspace: string) {
   for (const candidate of paths) {

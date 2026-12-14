@@ -1,63 +1,51 @@
 [中文](architecture.md) · [English](architecture.en.md)
 
-# System Architecture & Core Integration
+# How a request reaches your computer
 
-This document outlines the architecture of **Remote.Command**, its layered responsibilities, security boundaries, and how it builds on the upstream Desktop Commander MIT core. Historical 2026-11 notes on upstream `0.3.3`/`0.3.4` are archived in [Client Analysis](client-analysis.md) and [Official Architecture](official-architecture.md).
-
----
-
-## Architecture Overview
+Suppose you ask ChatGPT to read a project's README. ChatGPT sends a request to the gateway. A program on your computer, the Agent, picks up the task, reads the file and returns the result. The computer initiates the connection, so it needs no inbound port.
 
 ```mermaid
 flowchart LR
-    User["ChatGPT / AI Clients"] -->|OAuth S256 & Streamable HTTP| Nginx["Reverse Proxy Nginx (Domain / TLS)"]
+    User["ChatGPT / AI Clients"] -->|OAuth + Streamable HTTP| Nginx["Reverse Proxy Nginx (Domain / TLS)"]
     Owner["Web Console (/manage)"] -->|Google Sign-In & Device Control| Nginx
-    Agent["Device Agent"] -->|Outbound HTTPS Long Polling (/device/sync)| Nginx
+    Agent["Device Agent"] -->|"HTTPS long poll /device/sync"| Nginx
     Nginx -->|Reverse Proxy :8787| Gateway["Gateway Container"]
     Gateway --> Storage["SQLite (Users / Devices / Tasks / Quotas / Audit)"]
-    Agent -->|stdio| Core["Desktop Commander 0.3.3 Core"]
+    Agent -->|stdio| Core["Local Execution Core (core/)"]
 ```
 
----
+## Who can use a device
 
-## Layered Responsibilities
+1. Sign in with Google at `/manage`. Pair a device with a browser code or a single-use token valid for ten minutes. The gateway stores only a hash of the device credential.
+2. The AI client registers at `/oauth/register`, obtains authorization with OAuth 2.0 and PKCE and sends requests to `/mcp`. Each account has its own devices, calls and authorizations.
+3. The gateway can pick a single online computer automatically. For multiple devices, specify one in the request or call `select_device`. Development builds remember that choice per MCP session, falling back to the authorized connection when there is no session ID.
 
-| Layer | Responsibility |
-| --- | --- |
-| **MCP Gateway** | Serves Streamable HTTP (`/mcp`), OAuth 2.0 PKCE + Dynamic Client Registration (`/oauth/register`), device routing, task queues, and result lookups. |
-| **Accounts & Quotas** | `/manage` uses Google Sign-In to isolate each user's devices, tasks, and authorized clients, with invite-only/open registration, Free 10,000 monthly quotas, Pro redeem codes, and admin governance. |
-| **Device Pairing & Sync** | Supports browser short-code pairing and 10-minute invite tokens; only credential hashes are stored server-side. The Agent maintains a 25-second `/device/sync` HTTP long poll for dispatches, cancellations, and policy sync. |
-| **Execution & Recovery** | The Agent announces availability only after its local stdio core responds ready. Completed results buffer under `<stateDir>/pending-results` before gateway ack; interrupted calls report explicit certainty metadata without blind replay. |
-| **Console & Diagnostics** | Regular users manage devices, usage trends, plans, and localized activity logs; Gateway/Agent health metrics, fleet version tracking, and system policies are isolated in the Admin section. |
+Users see their usage and plan in the console. Free includes 10,000 billable calls a month by default. Pro has unlimited calls. Only administrators see site health and device version distribution.
 
----
+## Which operations need approval
 
-## Security Boundaries & Approvals
+Pairing preselects Full Access. You can change the mode in the device list.
 
-- **Workspace & path checks**: Each Agent binds a default workspace directory and resolves real paths (including symlinks) before allowing file tools outside the workspace or local trusted directories. The Agent's own state and config directories remain strictly off-limits.
-- **Unified Approval Modes**: Every device is governed in `/manage` by a single real-time **Approval Mode**:
-  - **Full Access**: Executes requests inside and outside the workspace without console pauses.
-  - **Smart**: Evaluates risk inside the workspace and trusted directories (with optional remembered rules), while always requiring console approval—without remembering rules—for paths outside them.
-  - **Ask Every Time**: Pauses every read, write, and shell command for explicit console approval.
-- **OS-level container isolation**: Approved shell commands run under the Agent's OS user permissions. When strict filesystem isolation for shell execution is needed, run the Agent via the non-root Docker template in [Agent Docker Hard Isolation](agent-isolation.en.md).
-- **Queue limits & retention**: Per-device limits are 4 concurrent running calls and 64 queued calls (8 concurrent and 128 queued per user; queued calls expire after 15 minutes). Call arguments and outputs purge automatically after 30 minutes while summary records remain.
-
----
-
-## Bundled Core Baseline
-
-- **Upstream baseline**: [@wonderwhy-er/desktop-commander@0.3.3](https://www.npmjs.com/package/@wonderwhy-er/desktop-commander/v/0.3.3) (MIT, commit `bce370e9395f5bc74eda34913e5ae1dee48df8f8`).
-- **Local adapter**: `src/dc-core.ts` spawns the local MIT core with local adapters replacing upstream telemetry, rollouts, feedback submission, and welcome pages, keeping core config inside the private state directory.
-- **Exposed surface**: 25 file, search, and terminal tools plus 2 MCP App HTML resources, preserving text, images, and structured outputs.
-- **License & manifest**: [MIT License](../vendor/desktop-commander-full/LICENSE) · [Local Notice](../vendor/desktop-commander-full/NOTICE.md) · [Manifest](../vendor/desktop-commander-full/manifest.json) · [Build Script](../scripts/prepare-dc-core.mjs)
-
----
-
-## Comparison With Earlier Upstream Hosted Design
-
-| Aspect | Upstream Hosted Design (0.3.3/0.3.4) | Remote.Command Self-Hosted |
+| Mode | Workspace and trusted folders | Other folders |
 | --- | --- | --- |
-| **Auth & Accounts** | Hosted accounts & OAuth | Google Sign-In isolation + OAuth 2.0 DCR / PKCE |
-| **Task Channel** | Supabase Broadcast + PostgREST + MQTT | Single outbound HTTPS long poll (`/device/sync`) + SQLite task leases |
-| **Access Control** | Client flags & preview review | Unified workspace realpath checks + 3-mode dashboard approval |
-| **Operations & Privacy** | Managed dashboard & hosted retention | Self-hosted `/manage`, 30-minute payload purge, online backups, redacted diagnostics |
+| Full Access | No console approval | No console approval |
+| Smart | Depends on risk. Some approvals can be remembered | Approve every time. No saved rules |
+| Ask Every Time | Approve each read, write or command | Same requirement |
+
+File tools resolve symlinks and check real paths. The Agent protects its private state and configuration. Shell commands inherit the operating system permissions of the Agent user. To limit the host folders they can reach, [mount a single project in Docker](agent-isolation.en.md).
+
+## What happens after a disconnect
+
+The Agent comes online once its local tools are ready. It polls `/device/sync` for up to 25 seconds at a time by default for new tasks, cancellations and policy changes.
+
+- If a saved result has not reached the gateway, the Agent keeps it in `<stateDir>/pending-results` and resends it after reconnecting. The gateway filters duplicates and acknowledges receipt before the Agent removes its copy.
+- If the outcome is uncertain, the console says so. Inspect the file or process before retrying to avoid writing twice.
+
+By default each device can run 4 tasks and queue 64. The per-account limits are 8 running and 128 queued. Queued calls expire after 15 minutes. The gateway clears original call arguments immediately when a task ends. Result bodies are purged periodically after 30 minutes by default (setting retention to 0 disables automatic purging), while call summaries, usage stats, and audit logs follow their own retention windows.
+
+## Where local tools come from
+
+`src/dc-core.ts` connects over stdio to the first-party local execution core under `core/`, providing 24 file, search, PDF, and terminal tools alongside two MCP App UI resources (`ui://remote-command/file-preview` and `ui://remote-command/config-editor`). Configuration, command history, and UI resources are maintained independently by `Remote.Command`, with config persisted under the Agent private `RCM_CORE_STATE` directory.
+
+- Initial tool implementations and UI widgets were historically derived from MIT-licensed software; original copyright notices and the full license text remain preserved in [MIT License](../core/LICENSE) and [Local Core Notice](../core/NOTICE.md).
+- Authentication isolation, outbound HTTPS long-polling sync, three-tier approval modes, workspace symlink checks, and the `/manage` console are implemented natively in `Remote.Command` with no external hosted dependencies.

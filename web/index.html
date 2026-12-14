@@ -22,9 +22,9 @@
     <div class="login-intro">
       <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">RC</span><span>Remote.Command</span></a>
       <h1>连接你的<br>每一台设备</h1>
-      <p>通过自建 Remote MCP 网关连接 ChatGPT 与你的设备，按工作区目录和审批方式灵活管控访问权限。</p>
-      <div class="connection-map" aria-label="ChatGPT 连接自建网关，设备主动连接网关">
-        <span>ChatGPT</span><i aria-hidden="true"></i><span>网关</span><i aria-hidden="true"></i><span>你的设备</span>
+      <p>通过自建 MCP Gateway 为网页与手机端 ChatGPT 配备 Desktop Agent，按工作区目录和审批方式灵活管控访问权限。</p>
+      <div class="connection-map" aria-label="ChatGPT 连接 MCP Gateway，Desktop Agent 主动连接网关">
+        <span>ChatGPT</span><i aria-hidden="true"></i><span>MCP Gateway</span><i aria-hidden="true"></i><span>Desktop Agent</span>
       </div>
     </div>
     <div class="login-main">
@@ -56,7 +56,7 @@
     <aside id="app-sidebar" class="sidebar">
       <a class="brand" href="/">
         <span class="brand-mark" aria-hidden="true">RC</span>
-        <span>Remote.Command<span class="brand-sub">Remote MCP</span></span>
+        <span>Remote.Command<span class="brand-sub">设备控制台</span></span>
       </a>
 
       <nav aria-label="控制台导航">
@@ -156,7 +156,7 @@
           <div class="card-head">
             <div>
               <h2>连接 AI 客户端</h2>
-              <p>使用 Remote MCP 地址接入 ChatGPT 等客户端，并通过 OAuth 完成授权。</p>
+              <p>复制统一 MCP 地址接入 ChatGPT、Claude 或 Gemini，通过 OAuth 自动完成授权。</p>
             </div>
             <div class="heading-actions">
               <button id="quick-copy-mcp" type="button" class="secondary btn-sm">复制 MCP 地址</button>
@@ -165,22 +165,21 @@
           </div>
 
           <div id="client-connect-body">
-          <div class="client-row">
-            <div class="client-row-head">
-              <div class="client-row-title">
-                <span class="client-icon" aria-hidden="true">GPT</span>
-                <div>
-                  <strong>ChatGPT（推荐）</strong>
-                  <span>添加自定义 MCP 连接，支持自动客户端注册</span>
-                </div>
-              </div>
-              <button type="button" class="secondary client-toggle" data-target="drawer-chatgpt">收起</button>
+            <div class="copy-field">
+              <code id="mcp-url"></code>
+              <button id="copy-mcp" type="button" class="secondary">复制地址</button>
             </div>
-            <div id="drawer-chatgpt" class="client-drawer">
-              <div class="copy-field">
-                <code id="mcp-url"></code>
-                <button id="copy-mcp" type="button" class="secondary">复制地址</button>
+
+            <div class="prompt-toolbar">
+              <div class="segmented" role="tablist" aria-label="选择 AI 客户端">
+                <button type="button" class="seg-btn client-tab active" role="tab" aria-selected="true" aria-controls="client-panel-chatgpt" data-client-tab="chatgpt">ChatGPT（推荐）</button>
+                <button type="button" class="seg-btn client-tab" role="tab" aria-selected="false" aria-controls="client-panel-claude" data-client-tab="claude">Claude</button>
+                <button type="button" class="seg-btn client-tab" role="tab" aria-selected="false" aria-controls="client-panel-gemini" data-client-tab="gemini">Gemini</button>
+                <button type="button" class="seg-btn client-tab" role="tab" aria-selected="false" aria-controls="client-panel-other" data-client-tab="other">其他客户端</button>
               </div>
+            </div>
+
+            <div id="client-panel-chatgpt" class="client-drawer" role="tabpanel">
               <ol class="steps">
                 <li>在 ChatGPT 设置中新增自定义 MCP 连接，粘贴上方地址并选择 <strong>OAuth</strong> 认证，无需填写 Client ID 或 Secret。</li>
                 <li>跳转至授权页面后确认授权，即可完成连接。</li>
@@ -194,28 +193,28 @@
                 <span id="prompt-sample-2">读取工作区里的文件目录结构并总结项目概况，执行任何修改前先给我方案。</span>
                 <button type="button" class="text-button copy-prompt" data-source="prompt-sample-2">复制</button>
               </div>
+              <p class="subtle">如需向 OpenAI 开发者后台提交插件包，可<a id="download-plugin-package" href="/install/plugin-package.zip" download>下载 ChatGPT 插件包（.zip）</a>。</p>
             </div>
-          </div>
 
-          <div class="client-row">
-            <div class="client-row-head">
-              <div class="client-row-title">
-                <span class="client-icon" aria-hidden="true">MCP</span>
-                <div>
-                  <strong>其他 MCP 客户端</strong>
-                  <span>支持 Codex、Cursor 及自定义 Remote MCP 客户端</span>
-                </div>
-              </div>
-              <button type="button" class="secondary client-toggle" data-target="drawer-other-mcp">展开</button>
+            <div id="client-panel-claude" class="client-drawer" role="tabpanel" hidden>
+              <ol class="steps">
+                <li>打开 Claude（网页端、桌面端或手机端）的「设置 → 连接器」，新增自定义远程 MCP 连接器。</li>
+                <li>粘贴上方 MCP 地址并选择 <strong>OAuth</strong>（已默认支持动态客户端注册，无需填写 Client ID 或 Secret）。</li>
+                <li>确认 Google 账号授权并在对话中启用 Remote.Command 后，即可让 Claude 列出在线设备并开始操作。</li>
+              </ol>
             </div>
-            <div id="drawer-other-mcp" class="client-drawer" hidden>
-              <p class="subtle">在任意支持 Streamable HTTP 与 OAuth 2.0（DCR + PKCE）的客户端中填入下方地址即可连接：</p>
-              <div class="copy-field">
-                <code id="overview-mcp-url"></code>
-                <button id="copy-overview-mcp" type="button" class="secondary">复制地址</button>
-              </div>
+
+            <div id="client-panel-gemini" class="client-drawer" role="tabpanel" hidden>
+              <ol class="steps">
+                <li>在 Gemini（网页端或 Gemini Enterprise）的自定义 MCP 连接设置中填入上方地址，并选择 <strong>OAuth</strong> 认证。</li>
+                <li>网关已默认放行 Google 官方 OAuth 回调域名，无需额外配置白名单或手填凭证。</li>
+                <li>完成授权后，在新对话中启用该连接并让 Gemini 列出在线设备即可开始使用。</li>
+              </ol>
             </div>
-          </div>
+
+            <div id="client-panel-other" class="client-drawer" role="tabpanel" hidden>
+              <p class="subtle">任何支持 MCP <strong>Streamable HTTP</strong> 与 <strong>OAuth 2.0（DCR + PKCE）</strong> 的客户端（如 Cursor、Claude Desktop 或其他工具）均可直接使用上方同一个 MCP 地址完成接入，本机回环回调（<code>127.0.0.1</code> / <code>localhost</code>）也已默认放行。</p>
+            </div>
           </div>
         </div>
 
@@ -332,7 +331,7 @@
             </div>
             <ul class="plan-features">
               <li>每月 10,000 次设备工具调用，每月 1 日 00:00 UTC 重置</li>
-              <li>支持 ChatGPT 及标准 Remote MCP 客户端</li>
+              <li>支持 ChatGPT 网页与手机端直连，兼容标准 MCP 远程接入</li>
               <li>支持目录边界控制、审批记录与审计查询</li>
             </ul>
             <button type="button" class="secondary" disabled>基础免费套餐</button>
@@ -381,7 +380,7 @@
           <div class="faq-list">
             <details>
               <summary>Free 套餐的 10,000 次额度何时重置？</summary>
-              <p>每月 1 日 00:00 UTC 自动重置。用量达到 80% 时，控制台与对话提示中均会提醒。</p>
+              <p>每月 1 日 00:00 UTC 自动重置，用量达到 80% 时会在控制台与对话中提醒。已送达设备执行结束的调用（含成功、失败及断线重连后补传确认的结果）按 UTC 完成月份计次；拒绝、取消、超时、未恢复中断及控制工具不计次。</p>
             </details>
             <details>
               <summary>额度用完后已连接的设备会断开吗？</summary>
@@ -475,8 +474,8 @@
         <div class="card">
           <div class="card-head">
             <div>
-              <h2>已授权的 AI 客户端</h2>
-              <p>查看已连接的外部 MCP 客户端，可单独取消授权或全部断开。</p>
+              <h2>已授权连接</h2>
+              <p>查看已授权访问设备的远程连接，可单独取消授权或全部断开。</p>
             </div>
             <button id="revoke-oauth" type="button" class="danger">取消全部授权</button>
           </div>
@@ -645,7 +644,7 @@
           <div class="card-head">
             <div>
               <h2>全局运行设置</h2>
-              <p>保存后立即生效，结果缓存时长会在下次定期清理时同步应用。</p>
+              <p>保存后立即生效，结果保留时长会在下次定期清理时同步应用。</p>
             </div>
             <div class="policy-head-actions">
               <span id="admin-policy-state" class="form-state-pill idle" aria-live="polite">已保存</span>
@@ -661,7 +660,7 @@
               </select>
               <label for="policy-free-quota">Free 套餐默认月度额度（次/月）</label>
               <input id="policy-free-quota" type="number" min="1" max="10000000" required>
-              <label for="policy-result-ttl">调用结果保留时长（分钟，设为 0 表示不自动清理）</label>
+              <label for="policy-result-ttl">调用结果正文保留时长（分钟，设为 0 关闭自动清理）</label>
               <input id="policy-result-ttl" type="number" min="0" max="525600" required>
               <p id="admin-policy-feedback" class="subtle" role="status"></p>
               <div class="form-actions">
@@ -674,7 +673,7 @@
               <ul>
                 <li><strong>注册方式</strong>：保存后立即应用于新的 Google 登录流程，不影响已激活账号。</li>
                 <li><strong>默认额度</strong>：对所有未设置自定义额度的 Free 用户生效；Pro 用户不限次数。</li>
-                <li><strong>结果保留</strong>：到期后仅清理调用参数与输出正文，操作摘要与安全日志保留。</li>
+                <li><strong>结果保留</strong>：原始调用参数在任务结束时立即清空；此处仅控制结果正文的定期清理周期（设为 0 则关闭自动清理，随调用摘要保留），操作摘要、用量统计与安全日志不受影响。</li>
               </ul>
             </aside>
           </div>
@@ -893,7 +892,7 @@
     <p id="remote-approval-error" class="error" role="alert"></p>
     <div class="dialog-actions">
       <button type="button" data-close class="secondary">稍后处理</button>
-      <button id="remote-approval-deny" type="button" class="danger">拒绝</button>
+      <button id="remote-approval-deny" type="button" class="danger">拒绝执行</button>
       <button id="remote-approval-approve" type="button" class="primary">批准执行</button>
     </div>
   </dialog>

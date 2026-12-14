@@ -260,17 +260,21 @@ export function capability(op: Op, args: Record<string, unknown> = {}): Capabili
   return op === 'dc_resource' ? 'read' : 'exec';
 }
 export function dcCapability(tool: string, args: Record<string, unknown> = {}): Capability {
-  if (['start_process', 'interact_with_process', 'force_terminate', 'kill_process', 'give_feedback_to_desktop_commander'].includes(tool) ||
+  if (['start_process', 'interact_with_process', 'force_terminate', 'kill_process'].includes(tool) ||
       ['read_file', 'read_multiple_files'].includes(tool) && args.isUrl === true) return 'exec';
   if (['write_file', 'write_pdf', 'create_directory', 'move_file', 'edit_block', 'set_config_value'].includes(tool)) return 'write';
   const readTools = ['get_config', 'read_file', 'read_multiple_files', 'list_directory', 'start_search', 'get_more_search_results',
     'stop_search', 'list_searches', 'get_file_info', 'read_process_output', 'list_sessions', 'list_processes',
     'get_usage_stats', 'get_recent_tool_calls'];
-  if (!readTools.includes(tool)) throw new Error('Unknown Desktop Commander tool.');
+  if (!readTools.includes(tool)) throw new Error('Unknown local core tool.');
   return 'read';
 }
-export const coreResult = CallToolResultSchema.refine(value => JSON.stringify(value).length <= 4 * 1024 * 1024,
-  'Result exceeds 4 MiB. Read a smaller range or fewer pages.');
+export const maxCoreResultBytes = 4 * 1024 * 1024;
+export const coreResultBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), 'utf8');
+export const coreResult = CallToolResultSchema.refine(
+  value => coreResultBytes(value) <= maxCoreResultBytes,
+  'Result exceeds 4 MiB. Read a smaller range or fewer pages.'
+);
 export const catalog = z.object({
   tools: z.array(z.object({ name: z.string().max(80), description: z.string().max(24000).optional(),
     inputSchema: z.record(z.string(), z.unknown()), annotations: z.record(z.string(), z.unknown()).optional(),
@@ -327,10 +331,19 @@ export const sync = z.strictObject({
   agentVersion: semverVersion.optional(),
   appliedPolicyRevision: z.number().int().nonnegative().optional()
 });
+export const syncAckStatus = ['accepted', 'duplicate', 'expired', 'unrecoverable'] as const;
+export type SyncAckStatus = (typeof syncAckStatus)[number];
+export const syncAckOutcome = z.strictObject({
+  id: uuid,
+  status: z.enum(syncAckStatus),
+  reason: z.string().max(128).optional()
+});
+export type SyncAckOutcome = z.infer<typeof syncAckOutcome>;
 export const syncReply = z.strictObject({
   jobs: z.array(work).max(8),
   cancel: z.array(uuid).max(8),
   ack: z.array(uuid).max(8),
+  ackResults: z.array(syncAckOutcome).max(8).optional(),
   approvalMode: z.enum(approvalModes).optional(),
   capabilities: z.array(z.enum(capabilities)).min(1).max(3).optional(),
   deviceName: z.string().max(128).optional(),

@@ -14,9 +14,15 @@ const deviceName = z.string().trim().min(1).max(80).refine(value => !/[\u0000-\u
 const pairingCode = z.string().trim().regex(/^[A-Za-z0-9-]{4,32}$/);
 const oauthClientId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 const redeemCodeInput = z.string().trim().min(4).max(64).regex(/^[A-Za-z0-9-]+$/);
+const validTaskStatusFilters = new Set([
+  'active', 'queued', 'dispatched', 'awaiting_approval', 'running',
+  'succeeded', 'failed', 'denied', 'cancelled', 'timed_out', 'interrupted'
+]);
 const assets = new Map([
   ['/manage/assets/theme-init.js', ['theme-init.js', 'text/javascript; charset=utf-8']],
   ['/manage/assets/dashboard.css', ['dashboard.css', 'text/css; charset=utf-8']],
+  ['/manage/assets/approve.css', ['approve.css', 'text/css; charset=utf-8']],
+  ['/manage/assets/approve.js', ['approve.js', 'text/javascript; charset=utf-8']],
   ['/manage/assets/dashboard.js', ['dashboard.js', 'text/javascript; charset=utf-8']],
   ['/manage/assets/dashboard/state.js', ['dashboard/state.js', 'text/javascript; charset=utf-8']],
   ['/manage/assets/dashboard/core.js', ['dashboard/core.js', 'text/javascript; charset=utf-8']],
@@ -168,6 +174,19 @@ export class Dashboard {
     if (req.method === 'GET' && (url.pathname === '/assets/landing.css' || url.pathname === '/assets/landing.js' || url.pathname === '/favicon.ico' || url.pathname === '/favicon.svg' || url.pathname === '/icon.png' || url.pathname === '/apple-touch-icon.png')) {
       const asset = assets.get(url.pathname)!;
       await this.serveAsset(req, res, asset[0]!, asset[1]!);
+      return true;
+    }
+    const approvePage = /^\/approve\/([^/]+)$/.exec(url.pathname);
+    if (req.method === 'GET' && approvePage) {
+      if (url.origin !== this.config.origin || req.headers.origin && req.headers.origin !== this.config.origin) {
+        json(res, 403, { error: 'Origin not allowed.' });
+        return true;
+      }
+      if (!uuid.safeParse(approvePage[1]).success) {
+        json(res, 404, { error: 'Not found.' });
+        return true;
+      }
+      await this.page(res, 'approve.html', 'text/html; charset=utf-8');
       return true;
     }
     if (url.pathname !== '/manage' && !url.pathname.startsWith('/manage/')) return false;
@@ -334,7 +353,11 @@ export class Dashboard {
       if (req.method === 'GET' && url.pathname === '/manage/api/tasks') {
         const selected = url.searchParams.get('device');
         if (selected) uuid.parse(selected);
-        const tasks = this.store.recentTaskSummaries(60, selected ?? undefined, userId);
+        const statusParam = url.searchParams.get('status')?.trim() || undefined;
+        if (statusParam && !validTaskStatusFilters.has(statusParam)) {
+          throw new HttpError(400, 'Invalid task status filter.');
+        }
+        const tasks = this.store.recentTaskSummaries(60, selected ?? undefined, userId, statusParam);
         json(res, 200, { tasks });
         return true;
       }

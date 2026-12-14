@@ -10,6 +10,7 @@ export const VERSION_FILES = [
   'package-lock.json',
   'deploy/gateway/package.json',
   'deploy/gateway/package-lock.json',
+  'plugins/remote-command/plugin.json',
   'deploy/production.env.example',
   'README.md',
   'README.en.md',
@@ -41,7 +42,11 @@ export function updateVersionInContent(relPath, content, nextVersion) {
   if (!SEMVER_PATTERN.test(nextVersion)) {
     throw new Error(`Invalid semantic version: ${nextVersion}`);
   }
-  if (relPath === 'package.json' || relPath === 'deploy/gateway/package.json') {
+  if (
+    relPath === 'package.json' ||
+    relPath === 'deploy/gateway/package.json' ||
+    relPath === 'plugins/remote-command/plugin.json'
+  ) {
     return applyRule(
       content,
       new RegExp(`("name":\\s*"remote-command",\\s*\\r?\\n\\s*"version":\\s*")(${SEMVER_GLOBAL})(")`),
@@ -116,7 +121,11 @@ export function updateVersionInContent(relPath, content, nextVersion) {
 }
 
 export function checkVersionInContent(relPath, content, expectedVersion) {
-  if (relPath === 'package.json' || relPath === 'deploy/gateway/package.json') {
+  if (
+    relPath === 'package.json' ||
+    relPath === 'deploy/gateway/package.json' ||
+    relPath === 'plugins/remote-command/plugin.json'
+  ) {
     const pkg = JSON.parse(content);
     return pkg.version === expectedVersion ? [] : [`${relPath}: expected ${expectedVersion}, got ${pkg.version}`];
   }

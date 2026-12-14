@@ -59,9 +59,12 @@ function syncTaskDeviceOptions() {
 
 export async function refreshTasks() {
   const selectedDevice = syncTaskDeviceOptions();
-  const qs = selectedDevice ? '?device=' + encodeURIComponent(selectedDevice) : '';
-  const { tasks } = await api('tasks' + qs);
   const statusFilter = byId('task-status').value;
+  const params = new URLSearchParams();
+  if (selectedDevice) params.set('device', selectedDevice);
+  if (statusFilter) params.set('status', statusFilter);
+  const qs = params.toString() ? '?' + params.toString() : '';
+  const { tasks } = await api('tasks' + qs);
   const filtered = tasks.filter(t => {
     if (!statusFilter) return true;
     if (statusFilter === 'active') return !terminalStates.has(t.status);
@@ -233,13 +236,13 @@ export async function updateTask(id, { seq } = {}) {
     purgedNotice.hidden = !t.payloadPurged;
     if (t.payloadPurged) {
       purgedNotice.textContent = t.payloadPurgedAt
-        ? `该次调用的参数与结果内容已按保留策略于 ${formatTime(t.payloadPurgedAt)} 自动清理，仅保留调用记录摘要。`
-        : '该次调用的参数与结果内容已按保留策略自动清理，仅保留调用记录摘要。';
+        ? `该次调用的结果正文已按保留策略于 ${formatTime(t.payloadPurgedAt)} 自动清理（原始参数在任务结束时已清空），仅保留调用记录摘要。`
+        : '该次调用的结果正文已按保留策略自动清理（原始参数在任务结束时已清空），仅保留调用记录摘要。';
     }
   }
 
   byId('task-output').textContent = t.payloadPurged
-    ? '（参数与结果内容已按保留策略清理，仅保留记录摘要）'
+    ? '（结果正文已按保留策略清理，仅保留记录摘要）'
     : (t.output || (t.result ? JSON.stringify(t.result, null, 2) : '（暂无输出）'));
   byId('cancel-task').hidden = terminalStates.has(t.status);
 

@@ -8,7 +8,7 @@ services:
     image: remote-command-agent:local
     hostname: ${AGENT_DEVICE_NAME:-rcm-docker-agent}
     init: true
-    restart: unless-stopped
+    restart: on-failure
     stop_grace_period: 20s
     environment:
       # 必填 / Required: 自建 Gateway 的 HTTPS Origin（无路径尾斜杠）

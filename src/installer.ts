@@ -1,6 +1,7 @@
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { json } from './http.js';
+import { buildStandalonePluginZip } from './plugin-bundle.js';
 import { projectVersion } from './protocol.js';
 import type { RateLimiter } from './rate-limit.js';
 
@@ -376,12 +377,24 @@ export class Installer {
   private readonly tgzUrl?: string;
   private readonly rateLimiter?: RateLimiter;
   private readonly bundledPath?: string;
+  private standalonePluginZipCache?: Buffer;
 
   constructor(origin: string, options: { tgzUrl?: string; rateLimiter?: RateLimiter; bundledPath?: string } = {}) {
     this.safeOrigin = assertSafeOrigin(origin);
     this.tgzUrl = options.tgzUrl ? assertSafeTgzUrl(options.tgzUrl) : undefined;
     this.rateLimiter = options.rateLimiter;
     this.bundledPath = options.bundledPath;
+  }
+
+  private consumeDownloadRateLimit(req: IncomingMessage, res: ServerResponse): boolean {
+    if (!this.rateLimiter) return true;
+    const ip = this.rateLimiter.clientIp(req);
+    const st = this.rateLimiter.consume('install_tgz', ip);
+    if (!st.allowed) {
+      json(res, 429, { error: `Too many installer downloads. Try again in ${st.retryAfterSec} seconds.` }, { 'Retry-After': String(st.retryAfterSec) });
+      return false;
+    }
+    return true;
   }
 
   async route(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
@@ -428,6 +441,19 @@ export class Installer {
         'Cache-Control': 'no-store',
         'X-Content-Type-Options': 'nosniff'
       }).end(body);
+      return true;
+    }
+    if (url.pathname === '/install/plugin-package.zip') {
+      if (!this.consumeDownloadRateLimit(req, res)) return true;
+      const zip = this.standalonePluginZipCache ?? (this.standalonePluginZipCache = buildStandalonePluginZip(this.safeOrigin, projectVersion));
+      res.writeHead(200, {
+        'Content-Type': 'application/zip',
+        'Content-Length': String(zip.length),
+        'Content-Disposition': `attachment; filename="remote-command-package-${projectVersion}.zip"`,
+        'X-Remote-Command-Version': projectVersion,
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff'
+      }).end(zip);
       return true;
     }
     if (url.pathname === '/install/agent.tgz') {

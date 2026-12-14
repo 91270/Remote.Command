@@ -23,54 +23,74 @@ export function renderQuotaAndUsage(monthlyCalls, softQuota = null, planQuota = 
   const freeUsed = planQuota && !isPro ? planQuota.used : monthlyCalls;
   const { label: resetLabel, daysLeft } = nextMonthResetLabel();
 
-  const useSoft = !!softQuota;
-  const pct = useSoft
-    ? softQuota.percent
-    : isPro
-      ? 0
-      : (freeLimit > 0 ? Math.min(100, Math.round((freeUsed / freeLimit) * 100)) : 100);
-  const barWidth = useSoft
-    ? `${Math.min(100, softQuota.percent)}%`
+  const planExceeded = !isPro && (planQuota ? Boolean(planQuota.exceeded) : (freeLimit <= 0 || freeUsed >= freeLimit));
+  const rawPlanPct = isPro
+    ? 0
+    : (planQuota && typeof planQuota.percent === 'number'
+      ? planQuota.percent
+      : (freeLimit > 0 ? Math.round((freeUsed / freeLimit) * 100) : 100));
+  const planPct = isPro
+    ? 0
+    : (planExceeded ? Math.max(100, rawPlanPct) : Math.min(99, rawPlanPct));
+  const planWarning = !isPro && !planExceeded && Boolean(planQuota?.warning || planPct >= 80);
+
+  const hasSoft = Boolean(softQuota && Number.isFinite(softQuota.limit) && softQuota.limit > 0);
+  const softPct = hasSoft
+    ? (softQuota.used >= softQuota.limit ? Math.max(100, softQuota.percent) : Math.min(99, softQuota.percent))
+    : 0;
+  const useSoftForPrimary = isPro && hasSoft;
+
+  const pct = useSoftForPrimary ? softPct : planPct;
+  const barWidth = useSoftForPrimary
+    ? `${Math.min(100, softPct)}%`
     : isPro
       ? '100%'
-      : `${pct}%`;
-  const barClass = useSoft
+      : `${Math.min(100, planPct)}%`;
+  const barClass = useSoftForPrimary
     ? 'quota-fill' + (softQuota.status === 'exceeded' ? ' full' : softQuota.status === 'warning' ? ' warn' : '')
-    : 'quota-fill' + (!isPro && (planQuota?.exceeded || pct >= 100) ? ' full' : !isPro && (planQuota?.warning || pct >= 80) ? ' warn' : '');
+    : 'quota-fill' + (planExceeded ? ' full' : planWarning ? ' warn' : '');
 
   // Sidebar quota card
-  byId('sidebar-quota-pct').textContent = useSoft ? `${softQuota.percent}%` : (isPro ? 'Pro' : `${pct}%`);
+  byId('sidebar-quota-pct').textContent = useSoftForPrimary ? `${softPct}%` : (isPro ? 'Pro' : `${planPct}%`);
   const sFill = byId('sidebar-quota-fill');
   sFill.style.width = barWidth;
   sFill.className = barClass;
-  byId('sidebar-quota-text').textContent = useSoft
+  byId('sidebar-quota-text').textContent = useSoftForPrimary
     ? `${softQuota.used.toLocaleString()} / ${softQuota.limit.toLocaleString()} 本月`
     : isPro
       ? `${monthlyCalls.toLocaleString()} 次 · 不限次数`
       : `${freeUsed.toLocaleString()} / ${freeLimit.toLocaleString()} 本月`;
-  byId('sidebar-quota-reset').textContent = useSoft
+  const softSummarySuffix = !isPro && hasSoft
+    ? ` · 软配额 ${softQuota.used.toLocaleString()}/${softQuota.limit.toLocaleString()}（${softPct}%）`
+    : '';
+  byId('sidebar-quota-reset').textContent = useSoftForPrimary
     ? `软配额提醒（不限制调用）· ${resetLabel} 重置`
     : isPro
       ? (planQuota?.planExpiresAt ? `有效期至 ${formatTime(planQuota.planExpiresAt)}` : '本月不限调用次数')
-      : `将于 ${resetLabel} 00:00 UTC 重置`;
+      : `将于 ${resetLabel} 00:00 UTC 重置${softSummarySuffix}`;
   byId('sidebar-upgrade-btn').hidden = isPro;
 
   // Global top banner
   const banner = byId('quota-banner');
-  if (!isPro && (planQuota?.exceeded || (!useSoft && pct >= 100))) {
+  const softBannerNote = hasSoft && softQuota.warning
+    ? (softQuota.status === 'exceeded'
+      ? `（同时已达软配额 ${softPct}%：${softQuota.used.toLocaleString()} / ${softQuota.limit.toLocaleString()}，仅告警不阻断调用）`
+      : `（同时已达软配额 80% 提醒线：${softQuota.used.toLocaleString()} / ${softQuota.limit.toLocaleString()}，${softPct}%）`)
+    : '';
+  if (planExceeded) {
     banner.hidden = false;
     banner.className = 'quota-banner full';
     byId('quota-banner-text').textContent = `本月 Free 套餐 ${freeLimit.toLocaleString()} 次设备调用额度已用完（${freeUsed.toLocaleString()} / ${freeLimit.toLocaleString()}）。已配对设备仍保持在线，将于 ${resetLabel} 00:00 UTC 重置，或使用兑换码升级 Pro 立即恢复。`;
-  } else if (useSoft && softQuota.warning) {
+  } else if (planWarning) {
+    banner.hidden = false;
+    banner.className = 'quota-banner';
+    byId('quota-banner-text').textContent = `本月 Free 套餐调用额度已使用 ${planPct}%（${freeUsed.toLocaleString()} / ${freeLimit.toLocaleString()}），将于 ${resetLabel} 00:00 UTC 重置。${softBannerNote}`;
+  } else if (hasSoft && softQuota.warning) {
     banner.hidden = false;
     banner.className = 'quota-banner' + (softQuota.status === 'exceeded' ? ' full' : '');
     byId('quota-banner-text').textContent = softQuota.status === 'exceeded'
-      ? `本月工具调用已达软配额 ${softQuota.percent}%（${softQuota.used.toLocaleString()} / ${softQuota.limit.toLocaleString()}，仅告警不阻断调用），将于 ${resetLabel} 重置。`
-      : `本月工具调用已达软配额 80% 提醒线（${softQuota.used.toLocaleString()} / ${softQuota.limit.toLocaleString()}，${softQuota.percent}%，仅告警不阻断调用），将于 ${resetLabel} 重置。`;
-  } else if (!isPro && (planQuota?.warning || pct >= 80)) {
-    banner.hidden = false;
-    banner.className = 'quota-banner';
-    byId('quota-banner-text').textContent = `本月 Free 套餐调用额度已使用 ${pct}%（${freeUsed.toLocaleString()} / ${freeLimit.toLocaleString()}），将于 ${resetLabel} 00:00 UTC 重置。`;
+      ? `本月工具调用已达软配额 ${softPct}%（${softQuota.used.toLocaleString()} / ${softQuota.limit.toLocaleString()}，仅告警不阻断调用），将于 ${resetLabel} 重置。`
+      : `本月工具调用已达软配额 80% 提醒线（${softQuota.used.toLocaleString()} / ${softQuota.limit.toLocaleString()}，${softPct}%，仅告警不阻断调用），将于 ${resetLabel} 重置。`;
   } else {
     banner.hidden = true;
   }
@@ -78,7 +98,7 @@ export function renderQuotaAndUsage(monthlyCalls, softQuota = null, planQuota = 
   // Usage primary KPI card
   const monthValEl = byId('usage-month-value');
   if (monthValEl) {
-    if (useSoft) {
+    if (useSoftForPrimary) {
       monthValEl.replaceChildren(
         document.createTextNode(softQuota.used.toLocaleString()),
         node('span', 'kpi-unit', ` / ${softQuota.limit.toLocaleString()}`)
@@ -95,11 +115,11 @@ export function renderQuotaAndUsage(monthlyCalls, softQuota = null, planQuota = 
   const uFill = byId('usage-quota-fill');
   uFill.style.width = barWidth;
   uFill.className = barClass;
-  byId('usage-month-sub').textContent = useSoft
-    ? `已用 ${softQuota.percent}%（不限制调用）· ${resetLabel} 重置`
+  byId('usage-month-sub').textContent = useSoftForPrimary
+    ? `已用 ${softPct}%（不限制调用）· ${resetLabel} 重置`
     : isPro
       ? '当前为 Pro 套餐，不限制月度调用次数'
-      : `已使用 ${pct}% · ${resetLabel} 重置（剩余 ${daysLeft} 天）`;
+      : `已使用 ${planPct}% · ${resetLabel} 重置（剩余 ${daysLeft} 天）${softSummarySuffix}`;
 
   if (!state.usageData) {
     const dayOfMonth = Math.max(1, new Date().getUTCDate());
@@ -116,7 +136,7 @@ export function renderQuotaAndUsage(monthlyCalls, softQuota = null, planQuota = 
   const freeUsageEl = byId('plan-free-usage');
   if (freeUsageEl) {
     freeUsageEl.textContent = !isPro
-      ? `本月已调用：${freeUsed.toLocaleString()} / ${freeLimit.toLocaleString()} 次（${pct}%）`
+      ? `本月已调用：${freeUsed.toLocaleString()} / ${freeLimit.toLocaleString()} 次（${planPct}%）`
       : `基础版包含每月 ${freeLimit.toLocaleString()} 次调用`;
   }
   const proExpiryEl = byId('plan-pro-expiry');

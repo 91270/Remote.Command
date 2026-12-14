@@ -1,6 +1,8 @@
 import { appendFileSync, mkdirSync, readdirSync, statSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 
+export type LogLevel = 'DEBUG' | 'INFO' | 'WARN' | 'ERROR';
+
 export type LoggerOptions = {
   dir: string;
   maxBytes?: number;
@@ -47,11 +49,15 @@ export class RotatingLogger {
 
   private pruneOldFiles(): void {
     const files = this.listLogFiles();
-    while (files.length > this.maxFiles) {
-      const oldest = files.shift()!;
+    let total = files.length;
+    for (const oldest of files) {
+      if (total <= this.maxFiles) break;
       const full = join(this.dir, oldest);
       if (full === this.currentFile) continue;
-      try { unlinkSync(full); } catch { /* ignore */ }
+      try {
+        unlinkSync(full);
+        total--;
+      } catch { /* ignore */ }
     }
   }
 
@@ -90,7 +96,7 @@ export class RotatingLogger {
     return this.currentFile;
   }
 
-  write(level: 'INFO' | 'WARN' | 'ERROR', message: string, mirrorConsole = false): void {
+  write(level: LogLevel, message: string, mirrorConsole = false): void {
     const line = `[${new Date().toISOString()}] [${level}] ${message}\n`;
     const incomingBytes = Buffer.byteLength(line, 'utf8');
     const target = this.resolveTargetFile(incomingBytes);
@@ -98,12 +104,22 @@ export class RotatingLogger {
     this.pruneOldFiles();
     if (mirrorConsole) {
       if (level === 'ERROR') console.error(message);
+      else if (level === 'WARN') console.warn(message);
+      else if (level === 'DEBUG') console.log(`[DEBUG] ${message}`);
       else console.log(message);
     }
   }
 
+  debug(message: string, mirrorConsole = false): void {
+    this.write('DEBUG', message, mirrorConsole);
+  }
+
   info(message: string, mirrorConsole = false): void {
     this.write('INFO', message, mirrorConsole);
+  }
+
+  warn(message: string, mirrorConsole = false): void {
+    this.write('WARN', message, mirrorConsole);
   }
 
   error(message: string, mirrorConsole = false): void {

@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store, describeTaskOutcome, evaluateMonthlySoftQuota } from '../dist/store.js';
-import { compareSemver, describeApprovalRuleCandidate, devicePolicy, endpoint, evaluateVersionStatus, extractSafeCommandPrefix, hash, parseSemver, projectVersion, secret, syncReply } from '../dist/protocol.js';
+import { compareSemver, coreResult, coreResultBytes, describeApprovalRuleCandidate, devicePolicy, endpoint, evaluateVersionStatus, extractSafeCommandPrefix, hash, maxCoreResultBytes, parseSemver, projectVersion, secret, syncReply } from '../dist/protocol.js';
 
 test('store: invites, capability checks, lost responses, replacement, terminal acknowledgement and revocation', () => {
   const tmp = mkdtempSync(join(tmpdir(), 'rcm-store-'));
@@ -888,6 +888,9 @@ test('store: disconnect recovery, deduplication, uncertain outcomes, and non-rec
     assert.deepEqual(describeTaskOutcome({ status: 'denied', output: 'Denied', outcome_reason: null, result_recovered: 0 }), {
       certainty: 'known', execution: 'not_executed', recoverable: false, recovered: false
     });
+    assert.deepEqual(describeTaskOutcome({ status: 'denied', output: 'Remote approval expired.', outcome_reason: 'approval_expired', result_recovered: 0 }), {
+      certainty: 'known', execution: 'not_executed', recoverable: false, recovered: false, reason: 'approval_expired'
+    });
 
     // 5. Revoked device tasks cannot be reconciled
     const tRevoked = db.submit(dev.id, 'dc_call', { tool: 'write_file', arguments: { path: 'd.txt', content: '4' } }, userId);
@@ -1356,6 +1359,426 @@ test('store: unified full/smart/ask workspace & trusted-dir approval rules, esca
     assert.equal(typeof ov.devices.unknownVersion, 'number');
     assert.equal(ov.devices.outdated >= 1, true);
     assert.equal(ov.devices.unknownVersion >= 1, true);
+  } finally {
+    store.db.close();
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('store: sync ackResults distinguishes accepted, duplicate, expired, and unrecoverable across retention windows (#63)', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'rcm-store-63-'));
+  let now = 1_700_000_000_000;
+  const store = new Store(join(tmp, 'state.sqlite'), {
+    now: () => now,
+    limits: { defaultResultTtlMinutes: 1 }
+  });
+  try {
+    const owner = store.createGoogleUser({
+      sub: 'sub-63',
+      email: 'u63@example.com',
+      displayName: 'User 63',
+      avatarUrl: null,
+      adminEmails: new Set(['u63@example.com'])
+    });
+    assert.equal(owner.status, 'ok');
+    const userId = owner.user.id;
+    const dev = store.pair(store.invite('Box-63', ['read', 'write'], userId, 'client'), secret());
+    assert.ok(dev);
+    const boot1 = randomUUID();
+    store.sync(dev.id, boot1, 'linux', []);
+
+    // 1. Expired upload after 90s under 1-minute retention (before maintain() runs)
+    const tExpiredLive = store.submit(dev.id, 'dc_call', { tool: 'write_file', arguments: { path: 'a.txt', content: '1' } }, userId);
+    assert.equal(store.sync(dev.id, boot1, 'linux', []).jobs.length, 1);
+    store.markOffline(dev.id, boot1);
+
+    now += 90_000;
+    const boot2 = randomUUID();
+    const expiredReply = store.sync(dev.id, boot2, 'linux', [
+      { id: tExpiredLive.id, seq: 2, status: 'succeeded', boot: boot1, output: 'wrote a.txt', result: { content: [{ type: 'text', text: 'wrote a.txt' }] } }
+    ]);
+    assert.deepEqual(expiredReply.ack, [tExpiredLive.id]);
+    assert.deepEqual(expiredReply.ackResults, [{ id: tExpiredLive.id, status: 'expired', reason: 'retention_expired' }]);
+    const expiredRow = store.task(tExpiredLive.id, userId);
+    assert.equal(expiredRow?.status, 'interrupted');
+    assert.equal(expiredRow?.payload_purged, 1);
+    assert.equal(expiredRow?.output, null);
+    assert.equal(expiredRow?.mcp_result, null);
+    assert.equal(store.getUserPlanStatus(userId, now).used, 0);
+
+    // 2. Expired upload when purgeExpiredPayloads() already ran
+    const tPurged = store.submit(dev.id, 'dc_call', { tool: 'write_file', arguments: { path: 'b.txt', content: '2' } }, userId);
+    assert.equal(store.sync(dev.id, boot2, 'linux', []).jobs.length, 1);
+    store.markOffline(dev.id, boot2);
+    now += 90_000;
+    assert.equal(store.purgeExpiredPayloads(1, now), 1);
+    const boot3 = randomUUID();
+    const purgedReply = store.sync(dev.id, boot3, 'linux', [
+      { id: tPurged.id, seq: 2, status: 'succeeded', boot: boot2, output: 'wrote b.txt' }
+    ]);
+    assert.deepEqual(purgedReply.ackResults, [{ id: tPurged.id, status: 'expired', reason: 'payload_purged' }]);
+    assert.equal(store.task(tPurged.id, userId)?.status, 'interrupted');
+    assert.equal(store.getUserPlanStatus(userId, now).used, 0);
+
+    // 3. In-window recovery (+30s under 1-minute retention across restart) succeeds once; duplicate does not double-count
+    const tInWindow = store.submit(dev.id, 'dc_call', { tool: 'write_file', arguments: { path: 'c.txt', content: '3' } }, userId);
+    assert.equal(store.sync(dev.id, boot3, 'linux', []).jobs.length, 1);
+    store.markOffline(dev.id, boot3);
+    now += 30_000;
+    const boot4 = randomUUID();
+    const okReply = store.sync(dev.id, boot4, 'linux', [
+      { id: tInWindow.id, seq: 2, status: 'succeeded', boot: boot3, output: 'wrote c.txt', result: { content: [{ type: 'text', text: 'wrote c.txt' }] } }
+    ]);
+    assert.deepEqual(okReply.ackResults, [{ id: tInWindow.id, status: 'accepted' }]);
+    assert.equal(store.task(tInWindow.id, userId)?.status, 'succeeded');
+    assert.equal(store.task(tInWindow.id, userId)?.result_recovered, 1);
+    assert.equal(store.getUserPlanStatus(userId, now).used, 1);
+
+    const dupReply = store.sync(dev.id, boot4, 'linux', [
+      { id: tInWindow.id, seq: 2, status: 'succeeded', boot: boot3, output: 'wrote c.txt' }
+    ]);
+    assert.deepEqual(dupReply.ackResults, [{ id: tInWindow.id, status: 'duplicate', reason: 'already_terminal' }]);
+    assert.equal(store.getUserPlanStatus(userId, now).used, 1);
+
+    // 4. Retention disabled (0 minutes) allows recovery even after 2 hours
+    store.updateSystemPolicies({ resultTtlMinutes: 0 }, userId);
+    const tNoTtl = store.submit(dev.id, 'dc_call', { tool: 'write_file', arguments: { path: 'd.txt', content: '4' } }, userId);
+    assert.equal(store.sync(dev.id, boot4, 'linux', []).jobs.length, 1);
+    store.markOffline(dev.id, boot4);
+    now += 2 * 3_600_000;
+    const boot5 = randomUUID();
+    const noTtlReply = store.sync(dev.id, boot5, 'linux', [
+      { id: tNoTtl.id, seq: 2, status: 'succeeded', boot: boot4, output: 'wrote d.txt' }
+    ]);
+    assert.deepEqual(noTtlReply.ackResults, [{ id: tNoTtl.id, status: 'accepted' }]);
+    assert.equal(store.task(tNoTtl.id, userId)?.status, 'succeeded');
+    assert.equal(store.getUserPlanStatus(userId, now).used, 2);
+
+    // 5. Unrecoverable reasons (non-recoverable interrupt reason & mismatched boot)
+    const tUnrec = store.submit(dev.id, 'dc_call', { tool: 'write_file', arguments: { path: 'e.txt', content: '5' } }, userId);
+    assert.equal(store.sync(dev.id, boot5, 'linux', []).jobs.length, 1);
+    store.finish(tUnrec.id, 'interrupted', 'Restored DB', undefined, 'database_restored', now);
+    const mismatchReply = store.sync(dev.id, boot5, 'linux', [
+      { id: tUnrec.id, seq: 2, status: 'succeeded', boot: boot4, output: 'wrote e.txt' }
+    ]);
+    assert.equal(mismatchReply.ackResults?.[0]?.status, 'unrecoverable');
+    assert.equal(mismatchReply.ackResults?.[0]?.reason, 'boot_mismatch');
+
+    const unrecReply = store.sync(dev.id, boot5, 'linux', [
+      { id: tUnrec.id, seq: 2, status: 'succeeded', boot: boot5, output: 'wrote e.txt' }
+    ]);
+    assert.equal(unrecReply.ackResults?.[0]?.status, 'unrecoverable');
+    assert.equal(unrecReply.ackResults?.[0]?.reason, 'database_restored');
+    assert.equal(store.task(tUnrec.id, userId)?.status, 'interrupted');
+    assert.equal(store.getUserPlanStatus(userId, now).used, 2);
+  } finally {
+    store.db.close();
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('protocol: coreResult enforces exact 4 MiB serialized UTF-8 byte boundary across ASCII, Chinese, emoji, and escaped characters (#74)', () => {
+  const wrap = text => ({ content: [{ type: 'text', text }] });
+  const overhead = coreResultBytes(wrap(''));
+  const makeAtTotalBytes = (unit, totalBytes) => {
+    const unitBytes = Buffer.byteLength(JSON.stringify(unit).slice(1, -1), 'utf8');
+    const targetTextBytes = totalBytes - overhead;
+    const count = Math.floor(targetTextBytes / unitBytes);
+    const rem = targetTextBytes - count * unitBytes;
+    const payload = wrap(unit.repeat(count) + 'a'.repeat(rem));
+    assert.equal(coreResultBytes(payload), totalBytes);
+    return payload;
+  };
+
+  for (const [label, unit] of [['ascii', 'a'], ['chinese', '中'], ['emoji', '😀'], ['escaped_newline', '\n'], ['escaped_quote', '"']]) {
+    const minusOne = makeAtTotalBytes(unit, maxCoreResultBytes - 1);
+    const exact = makeAtTotalBytes(unit, maxCoreResultBytes);
+    const plusOne = makeAtTotalBytes(unit, maxCoreResultBytes + 1);
+
+    assert.equal(coreResult.safeParse(minusOne).success, true, `${label} at limit-1`);
+    assert.equal(coreResult.safeParse(exact).success, true, `${label} at exact limit`);
+    const over = coreResult.safeParse(plusOne);
+    assert.equal(over.success, false, `${label} at limit+1`);
+    assert.match(over.error.issues[0]?.message ?? '', /Result exceeds 4 MiB\. Read a smaller range or fewer pages\./);
+    if (label === 'chinese') {
+      assert.ok(JSON.stringify(plusOne).length < maxCoreResultBytes, 'UTF-16 length was under 4 MiB while UTF-8 exceeded 4 MiB');
+    }
+  }
+
+  // An oversized failed task syncs cleanly alongside another succeeded task in the same batch
+  const tmp = mkdtempSync(join(tmpdir(), 'rcm-store-74-'));
+  const store = new Store(join(tmp, 'state.sqlite'));
+  try {
+    const dev = store.pair(store.invite('Box-74', ['read']), secret());
+    assert.ok(dev);
+    const boot = randomUUID();
+    store.sync(dev.id, boot, 'linux', []);
+    const tOver = store.submit(dev.id, 'dc_call', { tool: 'read_file', arguments: { path: 'big.txt' } });
+    const tOk = store.submit(dev.id, 'dc_call', { tool: 'read_file', arguments: { path: 'small.txt' } });
+    assert.equal(store.sync(dev.id, boot, 'linux', []).jobs.length, 2);
+
+    const batchReply = store.sync(dev.id, boot, 'linux', [
+      { id: tOver.id, seq: 1, status: 'failed', boot, output: 'Result exceeds 4 MiB. Read a smaller range or fewer pages.' },
+      { id: tOk.id, seq: 1, status: 'succeeded', boot, output: 'ok', result: wrap('ok') }
+    ]);
+    assert.deepEqual(batchReply.ack.sort(), [tOver.id, tOk.id].sort());
+    assert.equal(store.task(tOver.id)?.status, 'failed');
+    assert.match(store.task(tOver.id)?.output ?? '', /Read a smaller range or fewer pages/);
+    assert.equal(store.task(tOk.id)?.status, 'succeeded');
+  } finally {
+    store.db.close();
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('store: deviceCallSummaries uses indexed per-device lookups (#68), recentTaskSummaries filters before limit (#69), and quota percent avoids premature 100% (#71)', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'rcm-store-batch2-'));
+  const store = new Store(join(tmp, 'state.sqlite'));
+  try {
+    const owner = store.createGoogleUser({
+      sub: 'sub-b2',
+      email: 'b2@example.com',
+      displayName: 'Batch 2',
+      avatarUrl: null,
+      adminEmails: new Set(['b2@example.com'])
+    });
+    assert.equal(owner.status, 'ok');
+    const userId = owner.user.id;
+    const devA = store.pair(store.invite('Dev-A', ['read', 'write'], userId, 'client'), secret());
+    const devB = store.pair(store.invite('Dev-B', ['read', 'write'], userId, 'client'), secret());
+    assert.ok(devA && devB);
+    const bootA = randomUUID();
+    const bootB = randomUUID();
+    store.sync(devA.id, bootA, 'linux', []);
+    store.sync(devB.id, bootB, 'linux', []);
+
+    // #68: Insert 1,200 historical usage_events across devA and devB and verify indexed query plan + exact summary
+    const now = Date.now();
+    const insertTask = store.db.prepare(
+      "INSERT INTO tasks(id,user_id,device,op,args,status,created,changed,deadline,tool_name,output) VALUES(?,?,?,?,?,?,?,?,?,?,?)"
+    );
+    const insertEvent = store.db.prepare(
+      'INSERT INTO usage_events(task_id,user_id,device_id,tool_name,op,status,created_at,finished_at,duration_ms) VALUES(?,?,?,?,?,?,?,?,?)'
+    );
+    store.tx(() => {
+      for (let i = 0; i < 600; i++) {
+        const tsA = now - (700 - i) * 1000;
+        const idA = randomUUID();
+        insertTask.run(idA, userId, devA.id, 'dc_call', '{}', 'succeeded', tsA, tsA + 10, tsA + 1000, i === 0 ? 'list_directory' : 'read_file', 'ok');
+        insertEvent.run(idA, userId, devA.id, i === 0 ? 'list_directory' : 'read_file', 'dc_call', 'succeeded', tsA, tsA + 10, 10);
+
+        const tsB = now - (700 - i) * 1000;
+        const idB = randomUUID();
+        const isLastB = i === 599;
+        insertTask.run(idB, userId, devB.id, 'dc_call', '{}', isLastB ? 'failed' : 'succeeded', tsB, tsB + 20, tsB + 1000, isLastB ? 'write_file' : 'get_config', isLastB ? 'disk full' : 'ok');
+        insertEvent.run(idB, userId, devB.id, isLastB ? 'write_file' : 'get_config', 'dc_call', isLastB ? 'failed' : 'succeeded', tsB, tsB + 20, 20);
+      }
+    });
+
+    const summaries = store.deviceCallSummaries(userId);
+    assert.equal(summaries[devA.id]?.firstSucceededTool, 'list_directory');
+    assert.equal(summaries[devA.id]?.lastCall?.tool, 'read_file');
+    assert.equal(summaries[devA.id]?.lastCall?.status, 'succeeded');
+    assert.equal(summaries[devB.id]?.firstSucceededTool, 'get_config');
+    assert.equal(summaries[devB.id]?.lastCall?.tool, 'write_file');
+    assert.equal(summaries[devB.id]?.lastCall?.status, 'failed');
+    assert.equal(summaries[devB.id]?.lastCall?.errorSummary, 'disk full');
+
+    const planFirst = store.db.prepare(
+      "EXPLAIN QUERY PLAN SELECT tool_name, op, COALESCE(finished_at, created_at) AS completed_at FROM usage_events WHERE user_id=? AND device_id=? AND status='succeeded' AND op IN ('dc_call','dc_resource') ORDER BY COALESCE(finished_at, created_at) ASC, created_at ASC LIMIT 1"
+    ).all(userId, devA.id).map(r => String(r.detail)).join(' | ');
+    assert.match(planFirst, /USING INDEX usage_events_device_first_ok/);
+
+    const planLatest = store.db.prepare(
+      "EXPLAIN QUERY PLAN SELECT u.task_id FROM usage_events u WHERE u.user_id=? AND u.device_id=? AND u.op IN ('dc_call','dc_resource') ORDER BY u.created_at DESC, COALESCE(u.finished_at, u.created_at) DESC LIMIT 1"
+    ).all(userId, devA.id).map(r => String(r.detail)).join(' | ');
+    assert.match(planLatest, /USING INDEX usage_events_device_latest/);
+
+    // #69: Older running task buried behind >60 newer succeeded tasks is still returned when filtering by 'active'
+    const oldRunningId = randomUUID();
+    const olderTs = now - 10_000_000;
+    insertTask.run(oldRunningId, userId, devA.id, 'dc_call', '{}', 'running', olderTs, olderTs, olderTs + 60_000, 'start_process', null);
+    const activeOnly = store.recentTaskSummaries(60, undefined, userId, 'active');
+    assert.ok(activeOnly.some(t => t.id === oldRunningId && t.status === 'running'));
+    const failedOnly = store.recentTaskSummaries(60, devB.id, userId, 'failed');
+    assert.equal(failedOnly.length, 1);
+    assert.equal(failedOnly[0]?.status, 'failed');
+
+    // #71: 9,950 / 10,000 does not round up to 100% while not exceeded
+    store.setRegistrationMode('open');
+    const freeRes = store.createGoogleUser({
+      sub: 'sub-b2-free',
+      email: 'b2-free@example.com',
+      displayName: 'Free User',
+      avatarUrl: null,
+      adminEmails: new Set(['b2@example.com'])
+    });
+    assert.equal(freeRes.status, 'ok');
+    const freeUserId = freeRes.user.id;
+    const month = `${new Date(now).getUTCFullYear()}-${String(new Date(now).getUTCMonth() + 1).padStart(2, '0')}`;
+    store.db.prepare(
+      'INSERT INTO usage_monthly(user_id,month,billable_calls,updated_at) VALUES(?,?,?,?) ON CONFLICT(user_id,month) DO UPDATE SET billable_calls=excluded.billable_calls'
+    ).run(freeUserId, month, 9950, now);
+    const nearFull = store.getUserPlanStatus(freeUserId, now);
+    assert.equal(nearFull?.exceeded, false);
+    assert.equal(nearFull?.warning, true);
+    assert.equal(nearFull?.percent, 99);
+
+    const softNearFull = evaluateMonthlySoftQuota(9950, 10000, now);
+    assert.equal(softNearFull?.status, 'warning');
+    assert.equal(softNearFull?.percent, 99);
+
+    store.db.prepare(
+      'UPDATE usage_monthly SET billable_calls=10000 WHERE user_id=? AND month=?'
+    ).run(freeUserId, month);
+    const atFull = store.getUserPlanStatus(freeUserId, now);
+    assert.equal(atFull?.exceeded, true);
+    assert.equal(atFull?.percent, 100);
+  } finally {
+    store.db.close();
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Issue #70 & #75: billable quota matrix, cross-month accounting, and argument vs result retention', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'rcm-store-70-75-'));
+  const file = join(tmp, 'state.sqlite');
+  let now = Date.UTC(2026, 2, 31, 23, 59, 0); // 2026-03-31 23:59:00 UTC
+  let store = new Store(file, { now: () => now, limits: { defaultResultTtlMinutes: 30 } });
+  try {
+    const adminRes = store.createGoogleUser({
+      sub: 'sub-admin-70',
+      email: 'admin-70@example.com',
+      displayName: 'Admin 70',
+      avatarUrl: null,
+      adminEmails: new Set(['admin-70@example.com'])
+    });
+    assert.equal(adminRes.status, 'ok');
+    store.setRegistrationMode('open');
+    const freeRes = store.createGoogleUser({
+      sub: 'sub-free-70',
+      email: 'free-70@example.com',
+      displayName: 'Free 70',
+      avatarUrl: null,
+      adminEmails: new Set(['admin-70@example.com'])
+    });
+    assert.equal(freeRes.status, 'ok');
+    assert.equal(freeRes.user.plan, 'free');
+    const freeId = freeRes.user.id;
+
+    const dev = store.pair(store.invite('Box-70', ['read', 'write', 'exec'], freeId, 'client'), secret());
+    assert.ok(dev);
+    const boot1 = randomUUID();
+    store.sync(dev.id, boot1, 'linux', []);
+
+    // 1. Billable terminal statuses (+4): dc_call succeeded/failed, dc_resource succeeded/failed
+    const callSucc = store.submit(dev.id, 'dc_call', { tool: 'read_file', arguments: { path: 'ok.txt' } }, freeId);
+    const callFail = store.submit(dev.id, 'dc_call', { tool: 'read_file', arguments: { path: 'missing.txt' } }, freeId);
+    const resSucc = store.submit(dev.id, 'dc_resource', { uri: 'file:///ok.txt' }, freeId);
+    const resFail = store.submit(dev.id, 'dc_resource', { uri: 'file:///missing.txt' }, freeId);
+    const dispatched = store.sync(dev.id, boot1, 'linux', []);
+    assert.equal(dispatched.jobs.length, 4);
+
+    const terminalReply = store.sync(dev.id, boot1, 'linux', [
+      { id: callSucc.id, seq: 1, status: 'succeeded', output: 'ok-body', result: { content: [{ type: 'text', text: 'ok-body' }] } },
+      { id: callFail.id, seq: 1, status: 'failed', output: 'ENOENT' },
+      { id: resSucc.id, seq: 1, status: 'succeeded', output: 'res-body', result: { contents: [{ uri: 'file:///ok.txt', text: 'res-body' }] } },
+      { id: resFail.id, seq: 1, status: 'failed', output: 'resource error' }
+    ]);
+    assert.deepEqual(terminalReply.ackResults?.map(r => r.status), ['accepted', 'accepted', 'accepted', 'accepted']);
+
+    // Duplicate terminal updates (sync + finish) do not double-bill
+    const dupReply = store.sync(dev.id, boot1, 'linux', [
+      { id: callSucc.id, seq: 1, status: 'succeeded', output: 'ok-body' },
+      { id: callFail.id, seq: 1, status: 'failed', output: 'ENOENT' }
+    ]);
+    assert.deepEqual(dupReply.ackResults?.map(r => r.status), ['duplicate', 'duplicate']);
+    store.finish(callFail.id, 'failed', 'dup-finish');
+
+    // Non-billable outcomes (+0): denied, cancelled, timed_out, unrecovered interrupted, control op disconnect
+    const tDeny = store.submit(dev.id, 'dc_call', { tool: 'write_file', arguments: { path: 'deny.txt', content: 'x' } }, freeId);
+    store.finish(tDeny.id, 'denied', 'denied by policy');
+    const tCancel = store.submit(dev.id, 'dc_call', { tool: 'read_file', arguments: { path: 'cancel.txt' } }, freeId);
+    store.cancel(tCancel.id, freeId);
+    const tTimedOut = store.submit(dev.id, 'dc_call', { tool: 'read_file', arguments: { path: 'timeout.txt' } }, freeId);
+    store.finish(tTimedOut.id, 'timed_out', 'Expired before dispatch.', undefined, 'queued_expired');
+    const tUnrecInt = store.submit(dev.id, 'dc_call', { tool: 'read_file', arguments: { path: 'lost.txt' } }, freeId);
+    store.finish(tUnrecInt.id, 'interrupted', 'Device disconnected.', undefined, 'disconnected');
+    const tCtrl = store.submit(dev.id, 'disconnect', {}, freeId);
+    store.finish(tCtrl.id, 'succeeded', 'bye');
+
+    // Interrupted -> recovered succeeded & failed (+2)
+    const recSucc = store.submit(dev.id, 'dc_call', { tool: 'read_file', arguments: { path: 'rec-ok.txt' } }, freeId);
+    const recFail = store.submit(dev.id, 'dc_call', { tool: 'read_file', arguments: { path: 'rec-fail.txt' } }, freeId);
+    assert.equal(store.sync(dev.id, boot1, 'linux', []).jobs.length, 2);
+    store.markOffline(dev.id, boot1);
+
+    const boot2 = randomUUID();
+    now += 10_000; // still 2026-03-31 23:59:10 UTC
+    const recReply = store.sync(dev.id, boot2, 'linux', [
+      { id: recSucc.id, seq: 2, status: 'succeeded', boot: boot1, output: 'recovered ok', result: { content: [{ type: 'text', text: 'recovered ok' }] } },
+      { id: recFail.id, seq: 2, status: 'failed', boot: boot1, output: 'recovered fail' }
+    ]);
+    assert.deepEqual(recReply.ackResults?.map(r => r.status), ['accepted', 'accepted']);
+    // Duplicate recovery upload does not double-bill
+    const recDup = store.sync(dev.id, boot2, 'linux', [
+      { id: recSucc.id, seq: 2, status: 'succeeded', boot: boot1, output: 'recovered ok' }
+    ]);
+    assert.deepEqual(recDup.ackResults?.map(r => r.status), ['duplicate']);
+
+    assert.equal(store.billableMonthlyCalls(freeId, now), 6);
+
+    // 2. Cross-UTC-month completion & v3 -> v4 backfill attribution (COALESCE(finished_at, created_at))
+    const crossMonthTask = store.submit(dev.id, 'dc_call', { tool: 'read_file', arguments: { path: 'cross.txt' } }, freeId);
+    assert.equal(store.sync(dev.id, boot2, 'linux', []).jobs.length, 1);
+    const apr = Date.UTC(2026, 3, 1, 0, 0, 10); // 2026-04-01 00:00:10 UTC
+    now = apr;
+    store.finish(crossMonthTask.id, 'failed', 'failed across UTC midnight', undefined, null, apr);
+
+    const marTs = Date.UTC(2026, 2, 15, 0, 0, 0);
+    assert.equal(store.billableMonthlyCalls(freeId, marTs), 6);
+    assert.equal(store.billableMonthlyCalls(freeId, apr), 1);
+
+    store.db.exec('DELETE FROM usage_monthly; PRAGMA user_version = 3;');
+    store.db.close();
+    store = new Store(file, { now: () => now, limits: { defaultResultTtlMinutes: 30 } });
+    assert.equal(store.billableMonthlyCalls(freeId, marTs), 6);
+    assert.equal(store.billableMonthlyCalls(freeId, apr), 1);
+
+    // 3. #75: args cleared immediately across completion, cancellation, and recovery; TTL=0 disables result body purge only
+    const rowSucc = store.task(callSucc.id, freeId);
+    assert.equal(rowSucc?.args, '{}');
+    assert.equal(rowSucc?.output, 'ok-body');
+    assert.ok(rowSucc?.mcp_result);
+    assert.equal(rowSucc?.payload_purged, 0);
+
+    const rowCancel = store.task(tCancel.id, freeId);
+    assert.equal(rowCancel?.args, '{}');
+    assert.equal(rowCancel?.output, 'Cancelled before dispatch.');
+    assert.equal(rowCancel?.payload_purged, 0);
+
+    const rowRecovered = store.task(recSucc.id, freeId);
+    assert.equal(rowRecovered?.args, '{}');
+    assert.equal(rowRecovered?.output, 'recovered ok');
+    assert.ok(rowRecovered?.mcp_result);
+    assert.equal(rowRecovered?.payload_purged, 0);
+
+    const future = apr + 2 * 3_600_000;
+    assert.equal(store.purgeExpiredPayloads(0, future), 0);
+    assert.equal(store.task(callSucc.id, freeId)?.args, '{}');
+    assert.equal(store.task(callSucc.id, freeId)?.output, 'ok-body');
+    assert.equal(store.task(tCancel.id, freeId)?.output, 'Cancelled before dispatch.');
+    assert.equal(store.task(recSucc.id, freeId)?.output, 'recovered ok');
+    assert.equal(store.task(callSucc.id, freeId)?.payload_purged, 0);
+
+    assert.ok(store.purgeExpiredPayloads(30, future) >= 3);
+    const purgedSucc = store.task(callSucc.id, freeId);
+    assert.equal(purgedSucc?.payload_purged, 1);
+    assert.equal(purgedSucc?.args, '{}');
+    assert.equal(purgedSucc?.output, null);
+    assert.equal(purgedSucc?.mcp_result, null);
+    assert.equal(purgedSucc?.tool_name, 'read_file');
+    assert.equal(purgedSucc?.status, 'succeeded');
   } finally {
     store.db.close();
     rmSync(tmp, { recursive: true, force: true });

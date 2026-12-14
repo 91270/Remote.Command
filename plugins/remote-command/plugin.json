@@ -1,0 +1,33 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "remote-command",
+  "version": "0.9.0",
+  "description": "Self-hosted Remote MCP gateway for safely operating paired local devices with workspace isolation and human-in-the-loop approvals.",
+  "author": {
+    "name": "Remote.Command"
+  },
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Remote.Command",
+        "shortDescription": "Operate local devices by MCP",
+        "longDescription": "Remote.Command connects ChatGPT Web and Mobile to your paired macOS, Linux, and Windows devices through a self-hosted Remote MCP gateway with workspace isolation, configurable approval modes (full/smart/ask), and interactive approval cards.",
+        "developerName": "Remote.Command",
+        "category": "Developer Tools",
+        "capabilities": [
+          "Interactive",
+          "Read",
+          "Write"
+        ],
+        "websiteURL": "https://github.com/91270/Remote.Command",
+        "defaultPrompt": [
+          "Use Remote.Command to list my online devices without modifying any files.",
+          "Inspect the project structure in my Remote.Command workspace and propose a brief plan before making changes."
+        ],
+        "brandColor": "#2563EB",
+        "composerIcon": "./assets/icon.svg",
+        "logo": "./assets/icon.png"
+      }
+    }
+  }
+}

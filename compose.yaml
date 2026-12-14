@@ -15,6 +15,8 @@ services:
       ADMIN_GOOGLE_EMAILS: ${ADMIN_GOOGLE_EMAILS:-}
       # 部署在宿主机 Nginx 等反向代理后时建议开启，用于限流识别真实客户端 IP / Enable behind a trusted reverse proxy
       TRUST_PROXY: ${TRUST_PROXY:-}
+      # 可选：设为 1 在容器日志中输出脱敏后的 HTTP / MCP 调试日志 / Optional: set to 1 for sanitized HTTP & MCP debug logs
+      RCM_DEBUG: ${RCM_DEBUG:-}
       # 可选：数据保留策略 / Optional retention policies
       RCM_TASK_RETENTION_DAYS: ${RCM_TASK_RETENTION_DAYS:-}
       RCM_AUDIT_RETENTION_DAYS: ${RCM_AUDIT_RETENTION_DAYS:-}
@@ -34,8 +36,8 @@ services:
       MCP_ICON_URL: ${MCP_ICON_URL:-}
       RCM_MCP_RATE_LIMIT_PER_MIN: ${RCM_MCP_RATE_LIMIT_PER_MIN:-}
       RCM_DASHBOARD_RATE_LIMIT_PER_MIN: ${RCM_DASHBOARD_RATE_LIMIT_PER_MIN:-}
-      # OAuth 客户端与回调地址已通过 DCR (/oauth/register) 自动发现并注册，无需手动配置
-      # 如需限制额外回调域名，可按需配置 OAUTH_ALLOWED_REDIRECT_HOSTS: chatgpt.com,platform.openai.com
+      # 默认已放行 ChatGPT、Claude 与 Gemini 官方回调域（以及本机回环）；仅需收窄或自定义时再配置此项
+      # Default allowlist covers ChatGPT, Claude, Gemini, and loopback callbacks; set only to override
       OAUTH_ALLOWED_REDIRECT_HOSTS: ${OAUTH_ALLOWED_REDIRECT_HOSTS:-}
     volumes:
       - type: bind

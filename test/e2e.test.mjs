@@ -334,24 +334,66 @@ test('OAuth + Streamable HTTP + Gateway + Agent + native tools, including reconn
     client = new Client({ name: 'test-mcp-client', version: '1.0.0' });
     await client.connect(new StreamableHTTPClientTransport(new URL(resource), { requestInit: { headers: jwt(tokens.access_token) } }));
     const list = await client.listTools();
-    const catalog = JSON.parse(await readFile('vendor/desktop-commander-full/catalog.json', 'utf8'));
+    const catalog = JSON.parse(await readFile('core/catalog.json', 'utf8'));
     assert.deepEqual(new Set(list.tools.map(tool => tool.name)), new Set([
       'shutdown', 'list_devices', 'select_device', 'who_am_i', 'get_tool_result', 'cancel_tool_call', 'list_remote_tool_calls', 'review_device_call',
+      'show_approval_card', 'decide_remote_approval',
       ...catalog.tools.map(tool => tool.name)
     ]));
     assert.equal(client.getServerVersion().name, 'remote-command');
     assert.equal(client.getServerVersion().version, JSON.parse(await readFile('package.json', 'utf8')).version);
     const instructions = client.getInstructions() ?? '';
-    for (const keyword of ['list_devices', 'select_device', 'get_tool_result', 'awaiting_approval', 'review_device_call', 'untrusted data']) {
+    for (const keyword of ['list_devices', 'select_device', 'get_tool_result', 'awaiting_approval', 'show_approval_card', 'review_device_call', 'untrusted data']) {
       assert.equal(instructions.includes(keyword), true, `Missing instruction keyword: ${keyword}`);
     }
-    const reviewTool = list.tools.find(tool => tool.name === 'review_device_call');
-    assert.equal(reviewTool._meta.ui.resourceUri, 'ui://remote-command/call-review.html');
-    const reviewUI = await client.readResource({ uri: reviewTool._meta.ui.resourceUri });
+    assert.equal(instructions.includes('decide_remote_approval'), false);
     const pkgVersion = JSON.parse(await readFile('package.json', 'utf8')).version;
+    const expectedVersionSuffix = '?v=' + encodeURIComponent(pkgVersion);
+    const reviewTool = list.tools.find(tool => tool.name === 'review_device_call');
+    assert.equal(reviewTool._meta.ui.resourceUri, 'ui://remote-command/call-review.html' + expectedVersionSuffix);
+    const showApprovalTool = list.tools.find(tool => tool.name === 'show_approval_card');
+    assert.equal(showApprovalTool._meta.ui.resourceUri, 'ui://remote-command/approval-card.html' + expectedVersionSuffix);
+    assert.equal(showApprovalTool._meta['ui/resourceUri'], 'ui://remote-command/approval-card.html' + expectedVersionSuffix);
+    assert.equal(showApprovalTool._meta['openai/outputTemplate'], 'ui://remote-command/approval-card.html' + expectedVersionSuffix);
+    assert.equal(showApprovalTool._meta['openai/widgetAccessible'], true);
+    assert.deepEqual(showApprovalTool._meta.ui.visibility, ['model']);
+    const decideApprovalTool = list.tools.find(tool => tool.name === 'decide_remote_approval');
+    assert.deepEqual(decideApprovalTool._meta.ui.visibility, ['app']);
+    assert.equal(decideApprovalTool._meta['openai/widgetAccessible'], true);
+    assert.equal(decideApprovalTool._meta['openai/visibility'], undefined);
+    const getResultTool = list.tools.find(tool => tool.name === 'get_tool_result');
+    assert.equal(getResultTool._meta['openai/widgetAccessible'], true);
+    const getConfigTool = list.tools.find(tool => tool.name === 'get_config');
+    assert.equal(getConfigTool._meta.ui.resourceUri, 'ui://remote-command/config-editor' + expectedVersionSuffix);
+    assert.equal(getConfigTool._meta['ui/resourceUri'], 'ui://remote-command/config-editor' + expectedVersionSuffix);
+    assert.equal(getConfigTool._meta['openai/outputTemplate'], 'ui://remote-command/config-editor' + expectedVersionSuffix);
+    for (const t of list.tools) {
+      assert.equal(/Desktop\s*Commander/.test(t.description ?? ''), false, `Tool ${t.name} description leaked upstream branding`);
+      assert.equal(JSON.stringify(t._meta ?? {}).includes('ui://desktop-commander/'), false, `Tool ${t.name} _meta leaked upstream UI URI`);
+    }
+    const reviewUI = await client.readResource({ uri: reviewTool._meta.ui.resourceUri });
     assert.match(reviewUI.contents[0].text, /ui\/notifications\/tool-result/);
     assert.equal(reviewUI.contents[0].text.includes(JSON.stringify(pkgVersion)), true);
     assert.equal(reviewUI.contents[0].text.includes('0.4.1'), false);
+    const approvalCardUI = await client.readResource({ uri: showApprovalTool._meta.ui.resourceUri });
+    assert.match(approvalCardUI.contents[0].text, /ui\/notifications\/tool-result/);
+    assert.match(approvalCardUI.contents[0].text, /decide_remote_approval/);
+    assert.match(approvalCardUI.contents[0].text, /sendFollowUpMessage/);
+    assert.match(approvalCardUI.contents[0].text, /window\.openai/);
+    assert.match(approvalCardUI.contents[0].text, /ui\/message/);
+    assert.match(approvalCardUI.contents[0].text, /批准执行/);
+    assert.match(approvalCardUI.contents[0].text, /拒绝执行/);
+    assert.equal(approvalCardUI.contents[0].text.includes(JSON.stringify(pkgVersion)), true);
+    const cachedReviewUI = await client.readResource({ uri: 'ui://remote-command/call-review.html?v=0.8.1' });
+    assert.equal(cachedReviewUI.contents[0].uri, 'ui://remote-command/call-review.html?v=0.8.1');
+    assert.equal(cachedReviewUI.contents[0].text.includes(JSON.stringify(pkgVersion)), true);
+    const cachedApprovalUI = await client.readResource({ uri: 'ui://remote-command/approval-card.html?v=0.8.2-beta.97' });
+    assert.equal(cachedApprovalUI.contents[0].uri, 'ui://remote-command/approval-card.html?v=0.8.2-beta.97');
+    assert.match(cachedApprovalUI.contents[0].text, /批准执行/);
+    assert.equal(cachedApprovalUI.contents[0].text.includes(JSON.stringify(pkgVersion)), true);
+    const unversionedApprovalUI = await client.readResource({ uri: 'ui://remote-command/approval-card.html' });
+    assert.equal(unversionedApprovalUI.contents[0].uri, 'ui://remote-command/approval-card.html');
+    await assert.rejects(client.readResource({ uri: 'ui://remote-command/approval-card.html?foo=bar' }));
     const input = { tool_name: 'write_file', arguments: { path: 'preview-only.txt', content: 'never queued' }, summary: 'Inspect the proposed write.' };
     const proposed = await client.callTool({ name: 'review_device_call', arguments: input });
     assert.deepEqual(proposed.structuredContent.arguments, input.arguments);
@@ -443,12 +485,13 @@ test('OAuth + Streamable HTTP + Gateway + Agent + native tools, including reconn
     const realWs = await realpath(ws);
     const initialPolicyDevice = await until(async () => {
       const info = await deviceInfo();
-      return info?.policy?.blockedCommandsCount >= 20 ? info : undefined;
+      return info?.policy?.blockedCommandsCount >= 10 ? info : undefined;
     });
     assert.equal(initialPolicyDevice.agentVersion, pkgVersion);
     assert.equal(initialPolicyDevice.policy.workspace, realWs);
     assert.equal(initialPolicyDevice.policy.allowedDirectories.includes(realWs), true);
-    assert.equal(initialPolicyDevice.policy.blockedCommandsPreview.includes('sudo'), true);
+    const expectedDefaultBlocked = process.platform === 'win32' ? 'diskpart' : 'sudo';
+    assert.equal(initialPolicyDevice.policy.blockedCommandsPreview.includes(expectedDefaultBlocked), true);
     assert.equal(initialPolicyDevice.policy.capabilities.includes('read'), true);
     assert.ok(initialPolicyDevice.policy.updatedAt);
     const overviewPolicyRes = await fetch(origin + '/manage/api/overview', { headers: { Cookie: dashCookie } });
@@ -528,12 +571,32 @@ test('OAuth + Streamable HTTP + Gateway + Agent + native tools, including reconn
     assert.equal(whoAfter.usage.callQuota, null);
     assert.equal(whoAfter.version, pkgVersion);
     const resources = await client.listResources();
-    const desktopResources = resources.resources.filter(resource => resource.uri.startsWith('ui://desktop-commander/'));
+    assert.equal(resources.resources.some(resource => resource.uri.startsWith('ui://desktop-commander/')), false);
+    const desktopResources = resources.resources.filter(
+      resource => resource.uri.startsWith('ui://remote-command/file-preview') || resource.uri.startsWith('ui://remote-command/config-editor')
+    );
     assert.equal(desktopResources.length, 2);
-    const nativeResource = await client.readResource({ uri: desktopResources[0].uri });
+    for (const r of desktopResources) {
+      assert.equal(r.uri.endsWith(expectedVersionSuffix), true, `Expected versioned resource URI, got ${r.uri}`);
+      assert.equal(/Desktop\s*Commander/.test(r.name ?? ''), false);
+      assert.equal(/Desktop\s*Commander/.test(r.description ?? ''), false);
+      assert.match(r.name ?? '', /Remote\.Command/);
+    }
+    const filePreviewRes = desktopResources.find(r => r.uri.startsWith('ui://remote-command/file-preview'));
+    const configEditorRes = desktopResources.find(r => r.uri.startsWith('ui://remote-command/config-editor'));
+    assert.ok(filePreviewRes && configEditorRes);
+    const nativeResource = await client.readResource({ uri: filePreviewRes.uri });
     assert.ok(nativeResource.contents[0].text.length > 40000);
+    assert.equal(/Desktop\s*Commander/.test(nativeResource.contents[0].text), false);
+    const configEditorUi = await client.readResource({ uri: configEditorRes.uri });
+    assert.equal(configEditorUi.contents[0].uri, configEditorRes.uri);
+    assert.equal(/Desktop\s*Commander/.test(configEditorUi.contents[0].text), false);
+    assert.match(configEditorUi.contents[0].text, /Remote\.Command/);
     const configResult = await native('get_config');
     assert.ok(configResult.structuredContent.config);
+    assert.equal(configResult.structuredContent.config.version, pkgVersion);
+    assert.equal('pendingWelcomeOnboarding' in configResult.structuredContent.config, false);
+    assert.equal('welcomeOnboardingEligible' in configResult.structuredContent.config, false);
 
     const script = join(ws, 'reconnect.cjs');
     await writeFile(script, "setTimeout(() => console.log('completed with OWNER_KEY=' + Boolean(process.env.OWNER_KEY)), 2500);\n");
@@ -666,7 +729,7 @@ test('RCM_MONTHLY_SOFT_QUOTA surfaces soft alert in who_am_i without blocking de
     assert.equal(created.status, 'ok');
     const accessToken = secret();
     seedStore.putAuth(accessToken, 'access', 3600000, { userId: created.user.id, scope: 'remote:use' });
-    const catalog = JSON.parse(await readFile('vendor/desktop-commander-full/catalog.json', 'utf8'));
+    const catalog = JSON.parse(await readFile('core/catalog.json', 'utf8'));
     const dev = seedStore.pair(seedStore.invite('SoftBox', ['read'], created.user.id), secret());
     const boot = secret();
     seedStore.sync(dev.id, boot, 'linux', [], catalog);
@@ -787,7 +850,7 @@ test('Free plan quota enforces 80% notice, 100% device call pause while keeping 
   let stopDeviceLoop = false;
   let deviceLoop;
   try {
-    const catalog = JSON.parse(await readFile('vendor/desktop-commander-full/catalog.json', 'utf8'));
+    const catalog = JSON.parse(await readFile('core/catalog.json', 'utf8'));
     const seedStore = new Store(db);
     const adminRes = seedStore.createGoogleUser({
       sub: 'e2e-fq-admin',
@@ -1048,7 +1111,8 @@ test('HTTP Long Polling achieves low dispatch latency, >95% idle sync reduction,
       return devs.find(d => d.id === dev.id)?.online;
     });
     const beforeGzipSyncs = gzipSyncRequests;
-    const previewRes = await client.readResource({ uri: 'ui://desktop-commander/file-preview' });
+    await assert.rejects(() => client.readResource({ uri: 'ui://desktop-commander/file-preview' }), /Unknown device resource/);
+    const previewRes = await client.readResource({ uri: 'ui://remote-command/file-preview' });
     assert.ok(previewRes.contents[0].text.length > 1_000_000);
     assert.ok(gzipSyncRequests > beforeGzipSyncs, 'Expected large resource sync to use Content-Encoding: gzip');
     assert.ok(lastGzipWireBytes > 0 && lastGzipWireBytes < 500_000, `Expected compressed wire size < 500KB, got ${lastGzipWireBytes}`);
@@ -1101,7 +1165,7 @@ test('Gateway enforces execution lease renewal and per-user backpressure with cr
   let gateway, client;
   const ac = new AbortController();
   try {
-    const catalog = JSON.parse(await readFile('vendor/desktop-commander-full/catalog.json', 'utf8'));
+    const catalog = JSON.parse(await readFile('core/catalog.json', 'utf8'));
     const seedStore = new Store(db);
     const userRes = seedStore.createGoogleUser({
       sub: 'e2e-bp-sub',
@@ -1612,6 +1676,7 @@ test('Multi-tenant hardening: /mcp 413/429, Agent batch splitting, active-job lo
       client1b.connect(new StreamableHTTPClientTransport(new URL(proxyOrigin + '/mcp'), { requestInit: { headers: jwt(tok1) } })),
       client2.connect(new StreamableHTTPClientTransport(new URL(proxyOrigin + '/mcp'), { requestInit: { headers: jwt(tok2) } }))
     ]);
+    await until(() => syncRequests.length > 0);
     await until(async () => {
       const devs = JSON.parse((await client1.callTool({ name: 'list_devices', arguments: {} })).content[0].text);
       return devs.find(d => d.id === dev.id)?.online;
@@ -1778,12 +1843,33 @@ test('Remote approval modes (smart without terminal) and live tightening cancell
     assert.equal(readRes.isError, undefined);
     assert.match(readRes.content[0].text, /hello-33/);
 
-    // 2. Write returns awaiting_approval + approval_url without touching disk; deny leaves zero side effects
+    // 2. Write returns awaiting_approval + /approve/<id> approval_url without touching disk; show_approval_card returns authoritative details; deny leaves zero side effects
     const denyTarget = join(ws, 'should-not-exist.txt');
     const writePending1 = JSON.parse((await client.callTool({ name: 'write_file', arguments: { device_id: dev.id, path: denyTarget, content: 'nope' } })).content[0].text);
     assert.equal(writePending1.status, 'awaiting_approval');
     assert.equal(writePending1.approval_source, 'remote');
-    assert.equal(writePending1.approval_url, `${origin}/manage?approve=${writePending1.call_id}`);
+    assert.equal(writePending1.approval_url, `${origin}/approve/${writePending1.call_id}`);
+
+    const cardRes = await client.callTool({ name: 'show_approval_card', arguments: { call_id: writePending1.call_id } });
+    assert.equal(cardRes.isError, undefined);
+    assert.match(cardRes.content[0].text, /do not repeat/i);
+    assert.equal(cardRes.content[0].text.includes(writePending1.approval_url), false);
+    assert.equal(cardRes.structuredContent.call_id, writePending1.call_id);
+    assert.equal(cardRes.structuredContent.approval_url, `${origin}/approve/${writePending1.call_id}`);
+    assert.equal(cardRes.structuredContent.args_digest, writePending1.args_digest);
+    assert.equal(cardRes.structuredContent.tool_name, 'write_file');
+    assert.equal(cardRes.structuredContent.outside_workspace, false);
+    assert.equal(cardRes.structuredContent.arguments.path, denyTarget);
+
+    const approvePageRes = await fetch(writePending1.approval_url);
+    assert.equal(approvePageRes.status, 200);
+    assert.match(await approvePageRes.text(), /approve\.js/);
+
+    const badDigestDecide = await client.callTool({
+      name: 'decide_remote_approval',
+      arguments: { call_id: writePending1.call_id, decision: 'approve', digest: 'wrong-digest' }
+    });
+    assert.equal(badDigestDecide.isError, true);
 
     const denyHttp = await fetch(`${origin}/manage/api/tasks/${writePending1.call_id}/deny`, {
       method: 'POST', headers: dashHeaders, body: JSON.stringify({ digest: writePending1.args_digest })
@@ -1805,6 +1891,31 @@ test('Remote approval modes (smart without terminal) and live tightening cancell
       return check.content?.[0]?.text?.includes('Successfully wrote');
     });
     assert.equal(await readFile(approveTarget, 'utf8'), 'approved-33');
+
+    // 3b. Approval card inline tool (decide_remote_approval) can both approve execution and deny safely
+    const cardTarget = join(ws, 'approved-via-card.txt');
+    const writePendingCard = JSON.parse((await client.callTool({ name: 'write_file', arguments: { device_id: dev.id, path: cardTarget, content: 'card-ok' } })).content[0].text);
+    const cardApproveRes = await client.callTool({
+      name: 'decide_remote_approval',
+      arguments: { call_id: writePendingCard.call_id, decision: 'approve', digest: writePendingCard.args_digest }
+    });
+    assert.equal(cardApproveRes.isError, undefined);
+    assert.equal(cardApproveRes.structuredContent.status, 'queued');
+    await until(async () => {
+      const check = await client.callTool({ name: 'get_tool_result', arguments: { call_id: writePendingCard.call_id } });
+      return check.content?.[0]?.text?.includes('Successfully wrote');
+    });
+    assert.equal(await readFile(cardTarget, 'utf8'), 'card-ok');
+
+    const cardDenyTarget = join(ws, 'denied-via-card.txt');
+    const writePendingDenyCard = JSON.parse((await client.callTool({ name: 'write_file', arguments: { device_id: dev.id, path: cardDenyTarget, content: 'card-nope' } })).content[0].text);
+    const cardDenyRes = await client.callTool({
+      name: 'decide_remote_approval',
+      arguments: { call_id: writePendingDenyCard.call_id, decision: 'deny', digest: writePendingDenyCard.args_digest }
+    });
+    assert.equal(cardDenyRes.isError, undefined);
+    assert.equal(cardDenyRes.structuredContent.status, 'denied');
+    await assert.rejects(readFile(cardDenyTarget, 'utf8'));
 
     // 4. Enable local strict mode, trigger local awaiting_approval, then tighten device to read-only -> Agent cancels local approval and even calling decide approve cannot run it!
     assert.equal((await fetch(`${origin}/manage/api/devices/${dev.id}/policy`, {
@@ -2081,6 +2192,929 @@ test('Unified workspace, symlink escalation, internal stateDir/configFile hard b
   } finally {
     await client?.close().catch(() => {});
     await Promise.all([stop(agent), stop(gateway)]);
+    await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test('MCP session isolation keeps concurrent select_device targets separate across one OAuth grant', { timeout: 45000 }, async () => {
+  const temp = await realpath(await mkdtemp(join(tmpdir(), 'rcm-e2e-mcp-session-')));
+  const wsA = join(temp, 'ws-a'), wsB = join(temp, 'ws-b');
+  const stateA = join(temp, 'state-a'), stateB = join(temp, 'state-b');
+  const cfgA = join(temp, 'agent-a.local.json'), cfgB = join(temp, 'agent-b.local.json');
+  const db = join(temp, 'gateway.sqlite');
+  const p = await port();
+  const origin = `http://127.0.0.1:${p}`;
+
+  let gateway, agentA, agentB, clientA, clientB, transportA, transportB;
+  try {
+    await Promise.all([
+      mkdir(wsA, { recursive: true }),
+      mkdir(wsB, { recursive: true }),
+      mkdir(stateA, { mode: 0o700, recursive: true }),
+      mkdir(stateB, { mode: 0o700, recursive: true })
+    ]);
+    await writeFile(join(wsA, 'device-marker.txt'), 'marker-from-device-a');
+    await writeFile(join(wsB, 'device-marker.txt'), 'marker-from-device-b');
+    await writeFile(cfgA, JSON.stringify({ gateway: origin, workspace: wsA, stateDir: stateA, allowInsecureLoopback: true }));
+    await writeFile(cfgB, JSON.stringify({ gateway: origin, workspace: wsB, stateDir: stateB, allowInsecureLoopback: true }));
+
+    const oauthClientSecret = secret();
+    const oauthSessionId = randomUUID();
+    const accessTok = secret(), refreshTok = secret(), dashTok = secret(), dashCsrf = secret();
+
+    const seed = new Store(db);
+    const adminRes = seed.createGoogleUser({ sub: 'e2e-mcp-session-sub', email: 'session-e2e@example.com', displayName: 'Session E2E', avatarUrl: null, adminEmails: new Set() });
+    assert.equal(adminRes.status, 'ok');
+    const user = adminRes.user;
+    seed.putAuth(accessTok, 'access', 3600_000, { userId: user.id, clientId: 'fixture_client', sessionId: oauthSessionId, scope: 'remote:use' });
+    seed.putAuth(refreshTok, 'refresh', 3600_000, { userId: user.id, clientId: 'fixture_client', sessionId: oauthSessionId, scope: 'remote:use' });
+    seed.putAuth(dashTok, 'dashboard', 3600_000, { userId: user.id, username: user.email, role: user.role, csrf: dashCsrf });
+    seed.db.close();
+
+    const env = {
+      ...process.env,
+      STATE_DB: db,
+      PUBLIC_ORIGIN: origin,
+      ALLOW_INSECURE_LOOPBACK: '1',
+      PORT: String(p),
+      BIND_HOST: '127.0.0.1',
+      OWNER_KEY: secret(),
+      OAUTH_CLIENT_ID: 'fixture_client',
+      OAUTH_CLIENT_SECRET: oauthClientSecret,
+      OAUTH_REDIRECT_URIS: 'http://127.0.0.1:9990/callback',
+      GOOGLE_CLIENT_ID: 'fixture-google-client',
+      GOOGLE_CLIENT_SECRET: 'fixture-google-secret',
+      RCM_LONG_POLL_MS: '5000',
+      RCM_SYNC_WAIT_MS: '5000',
+      RCM_AGENT_LONG_POLL_MS: '5000'
+    };
+
+    gateway = start(['dist/gateway.js'], { env });
+    await until(async () => (await fetch(origin + '/healthz')).ok);
+
+    const dashHeaders = { Cookie: `rcm_dashboard=${dashTok}`, 'X-CSRF-Token': dashCsrf, 'Content-Type': 'application/json', Origin: origin };
+    const pairDevice = async (name, stateDir) => {
+      const invRes = await fetch(`${origin}/manage/api/invites`, {
+        method: 'POST',
+        headers: dashHeaders,
+        body: JSON.stringify({ name, remoteApprovalMode: 'smart' })
+      });
+      assert.equal(invRes.status, 201);
+      const { token: invite } = await invRes.json();
+      const credential = secret();
+      const pairRes = await fetch(`${origin}/device/pair`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ invite, credential })
+      });
+      assert.equal(pairRes.status, 201);
+      const { id } = await pairRes.json();
+      await writeFile(join(stateDir, 'identity.json'), JSON.stringify({ origin, id, credential }), { mode: 0o600 });
+      return id;
+    };
+
+    const devA = await pairDevice('box-alpha', stateA);
+    const devB = await pairDevice('box-beta', stateB);
+
+    agentA = start(['dist/agent.js', 'run', cfgA], { env });
+    agentB = start(['dist/agent.js', 'run', cfgB], { env });
+    await until(async () => {
+      const ov = await (await fetch(origin + '/manage/api/overview', { headers: { Cookie: `rcm_dashboard=${dashTok}` } })).json();
+      const a = ov.devices?.find(d => d.id === devA);
+      const b = ov.devices?.find(d => d.id === devB);
+      return a?.online && a?.policySyncStatus === 'synced' && b?.online && b?.policySyncStatus === 'synced';
+    });
+
+    clientA = new Client({ name: 'session-client-a', version: '1.0.0' });
+    clientB = new Client({ name: 'session-client-b', version: '1.0.0' });
+    transportA = new StreamableHTTPClientTransport(new URL(origin + '/mcp'), { requestInit: { headers: jwt(accessTok) } });
+    transportB = new StreamableHTTPClientTransport(new URL(origin + '/mcp'), { requestInit: { headers: jwt(accessTok) } });
+    await Promise.all([clientA.connect(transportA), clientB.connect(transportB)]);
+
+    assert.ok(transportA.sessionId && transportB.sessionId);
+    assert.notEqual(transportA.sessionId, transportB.sessionId);
+
+    const selA = JSON.parse((await clientA.callTool({ name: 'select_device', arguments: { device_id: devA } })).content[0].text);
+    const selB = JSON.parse((await clientB.callTool({ name: 'select_device', arguments: { device_id: devB } })).content[0].text);
+    assert.equal(selA.selectedDevice, devA);
+    assert.equal(selA.scope, 'session');
+    assert.equal(selB.selectedDevice, devB);
+    assert.equal(selB.scope, 'session');
+
+    // Concurrent tool calls & who_am_i without device_id hit each session's target without overwriting
+    const [whoA, whoB, readA, readB] = await Promise.all([
+      clientA.callTool({ name: 'who_am_i', arguments: {} }).then(r => JSON.parse(r.content[0].text)),
+      clientB.callTool({ name: 'who_am_i', arguments: {} }).then(r => JSON.parse(r.content[0].text)),
+      clientA.callTool({ name: 'read_file', arguments: { path: join(wsA, 'device-marker.txt') } }),
+      clientB.callTool({ name: 'read_file', arguments: { path: join(wsB, 'device-marker.txt') } })
+    ]);
+    assert.equal(whoA.devices.selectedDevice?.id, devA);
+    assert.equal(whoB.devices.selectedDevice?.id, devB);
+    assert.equal(readA.isError, undefined, JSON.stringify(readA));
+    assert.equal(readB.isError, undefined, JSON.stringify(readB));
+    assert.match(readA.content[0].text, /marker-from-device-a/);
+    assert.match(readB.content[0].text, /marker-from-device-b/);
+
+    // Resources without explicit device_id also route per session
+    const resources = await clientA.listResources();
+    const dcRes = resources.resources.find(
+      r => r.uri.startsWith('ui://remote-command/file-preview') || r.uri.startsWith('ui://remote-command/config-editor')
+    );
+    assert.ok(dcRes);
+    await Promise.all([
+      clientA.readResource({ uri: dcRes.uri }),
+      clientB.readResource({ uri: dcRes.uri })
+    ]);
+    const checkStore = new Store(db);
+    try {
+      const aResTasks = checkStore.recentTaskSummaries(10, devA, user.id).filter(t => t.operation === 'dc_resource');
+      const bResTasks = checkStore.recentTaskSummaries(10, devB, user.id).filter(t => t.operation === 'dc_resource');
+      assert.ok(aResTasks.length >= 1);
+      assert.ok(bResTasks.length >= 1);
+    } finally {
+      checkStore.db.close();
+    }
+
+    // Legacy client omitting Mcp-Session-Id falls back to token-level selectedDevice without disturbing active sessions
+    const rawMcp = async (token, method, params, sessionId) => {
+      const headers = {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        Authorization: 'Bearer ' + token,
+        ...(sessionId ? { 'Mcp-Session-Id': sessionId } : {})
+      };
+      const res = await fetch(origin + '/mcp', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })
+      });
+      assert.equal(res.status, 200);
+      const rpc = await res.json();
+      assert.equal(rpc.error, undefined, JSON.stringify(rpc));
+      return JSON.parse(rpc.result.content[0].text);
+    };
+
+    const legacySel = await rawMcp(accessTok, 'tools/call', { name: 'select_device', arguments: { device_id: devA } });
+    assert.equal(legacySel.selectedDevice, devA);
+    assert.equal(legacySel.scope, 'token');
+    const legacyWho = await rawMcp(accessTok, 'tools/call', { name: 'who_am_i', arguments: {} });
+    assert.equal(legacyWho.devices.selectedDevice?.id, devA);
+    // Session B still retains devB despite token-level update
+    const whoBStill = JSON.parse((await clientB.callTool({ name: 'who_am_i', arguments: {} })).content[0].text);
+    assert.equal(whoBStill.devices.selectedDevice?.id, devB);
+
+    // OAuth refresh_token rotation preserves session B's device binding via oauthSessionId
+    const refreshed = await (await fetch(origin + '/oauth/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'refresh_token',
+        refresh_token: refreshTok,
+        client_id: 'fixture_client',
+        client_secret: oauthClientSecret,
+        resource: origin + '/mcp'
+      })
+    })).json();
+    assert.ok(refreshed.access_token);
+    const whoBAfterRefresh = await rawMcp(refreshed.access_token, 'tools/call', { name: 'who_am_i', arguments: {} }, transportB.sessionId);
+    assert.equal(whoBAfterRefresh.devices.selectedDevice?.id, devB);
+
+    // DELETE /mcp terminates session B binding and falls back to token default (devA)
+    const delRes = await fetch(origin + '/mcp', {
+      method: 'DELETE',
+      headers: {
+        Authorization: 'Bearer ' + refreshed.access_token,
+        'Mcp-Session-Id': transportB.sessionId
+      }
+    });
+    assert.equal(delRes.status, 200);
+    const whoBAfterDelete = await rawMcp(refreshed.access_token, 'tools/call', { name: 'who_am_i', arguments: {} }, transportB.sessionId);
+    assert.equal(whoBAfterDelete.devices.selectedDevice?.id, devA);
+
+    // Revoking devA invalidates clientA's session binding immediately
+    const revokeRes = await fetch(`${origin}/manage/api/devices/${devA}/revoke`, {
+      method: 'POST',
+      headers: dashHeaders,
+      body: '{}'
+    });
+    assert.equal(revokeRes.status, 200);
+    const whoAAfterRevoke = await rawMcp(refreshed.access_token, 'tools/call', { name: 'who_am_i', arguments: {} }, transportA.sessionId);
+    assert.equal(whoAAfterRevoke.devices.selectedDevice, null);
+  } finally {
+    await clientA?.close().catch(() => {});
+    await clientB?.close().catch(() => {});
+    await Promise.all([stop(agentA), stop(agentB), stop(gateway)]);
+    await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test('get_tool_result reports _meta.remoteCommand across failed, cancelled, expired, and unknown calls (#64)', { timeout: 45000 }, async () => {
+  const temp = await realpath(await mkdtemp(join(tmpdir(), 'rcm-e2e-64-')));
+  const ws = join(temp, 'ws');
+  const stateDir = join(temp, 'state');
+  const cfg = join(temp, 'agent.local.json');
+  const db = join(temp, 'gateway.sqlite');
+  const p = await port();
+  const origin = `http://127.0.0.1:${p}`;
+
+  let gateway, agent, client;
+  try {
+    await Promise.all([
+      mkdir(ws, { recursive: true }),
+      mkdir(stateDir, { mode: 0o700, recursive: true })
+    ]);
+    await writeFile(cfg, JSON.stringify({ gateway: origin, workspace: ws, stateDir, allowInsecureLoopback: true }));
+
+    const accessTok = secret(), dashTok = secret(), dashCsrf = secret();
+    const seed = new Store(db);
+    const created = seed.createGoogleUser({ sub: 'e2e-64-sub', email: 'e2e64@example.com', displayName: 'E2E 64', avatarUrl: null, adminEmails: new Set() });
+    assert.equal(created.status, 'ok');
+    const user = created.user;
+    seed.putAuth(accessTok, 'access', 3600_000, { userId: user.id, scope: 'remote:use' });
+    seed.putAuth(dashTok, 'dashboard', 3600_000, { userId: user.id, username: user.email, role: user.role, csrf: dashCsrf });
+    seed.db.close();
+
+    const env = {
+      ...process.env,
+      STATE_DB: db,
+      PUBLIC_ORIGIN: origin,
+      ALLOW_INSECURE_LOOPBACK: '1',
+      PORT: String(p),
+      BIND_HOST: '127.0.0.1',
+      OWNER_KEY: secret(),
+      GOOGLE_CLIENT_ID: 'fixture-google-client',
+      GOOGLE_CLIENT_SECRET: 'fixture-google-secret',
+      RCM_LONG_POLL_MS: '5000',
+      RCM_SYNC_WAIT_MS: '5000',
+      RCM_AGENT_LONG_POLL_MS: '5000'
+    };
+
+    gateway = start(['dist/gateway.js'], { env });
+    await until(async () => (await fetch(origin + '/healthz')).ok);
+
+    const dashHeaders = { Cookie: `rcm_dashboard=${dashTok}`, 'X-CSRF-Token': dashCsrf, 'Content-Type': 'application/json', Origin: origin };
+    const invRes = await fetch(`${origin}/manage/api/invites`, {
+      method: 'POST',
+      headers: dashHeaders,
+      body: JSON.stringify({ name: 'box-64', remoteApprovalMode: 'ask' })
+    });
+    assert.equal(invRes.status, 201);
+    const { token: invite } = await invRes.json();
+    const credential = secret();
+    const pairRes = await fetch(`${origin}/device/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ invite, credential })
+    });
+    assert.equal(pairRes.status, 201);
+    const { id: devId } = await pairRes.json();
+    await writeFile(join(stateDir, 'identity.json'), JSON.stringify({ origin, id: devId, credential }), { mode: 0o600 });
+
+    agent = start(['dist/agent.js', 'run', cfg], { env });
+    await until(async () => {
+      const ov = await (await fetch(origin + '/manage/api/overview', { headers: { Cookie: `rcm_dashboard=${dashTok}` } })).json();
+      const d = ov.devices?.find(x => x.id === devId);
+      return d?.online && d?.policySyncStatus === 'synced';
+    });
+
+    client = new Client({ name: 'e2e-64-client', version: '1.0.0' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(origin + '/mcp'), { requestInit: { headers: jwt(accessTok) } }));
+
+    // 1. Web approval followed by immediate tool execution failure preserves isError=true and reports status='failed' in _meta.remoteCommand
+    const failPending = JSON.parse((await client.callTool({
+      name: 'read_file',
+      arguments: { device_id: devId, path: join(ws, 'does-not-exist-64.txt') }
+    })).content[0].text);
+    assert.equal(failPending.status, 'awaiting_approval');
+    const approveFailRes = await fetch(`${origin}/manage/api/tasks/${failPending.call_id}/approve`, {
+      method: 'POST',
+      headers: dashHeaders,
+      body: JSON.stringify({ digest: failPending.args_digest })
+    });
+    assert.equal(approveFailRes.status, 200);
+    const failedResult = await until(async () => {
+      const r = await client.callTool({ name: 'get_tool_result', arguments: { call_id: failPending.call_id } });
+      return r._meta?.remoteCommand?.status === 'failed' ? r : null;
+    });
+    assert.equal(failedResult.isError, true);
+    assert.equal(failedResult._meta?.remoteCommand?.call_id, failPending.call_id);
+    assert.equal(failedResult._meta?.remoteCommand?.status, 'failed');
+
+    // 2. Cancelled pending task reports status='cancelled'
+    const cancelPending = JSON.parse((await client.callTool({
+      name: 'read_file',
+      arguments: { device_id: devId, path: join(ws, 'cancel-64.txt') }
+    })).content[0].text);
+    assert.equal(cancelPending.status, 'awaiting_approval');
+    await client.callTool({ name: 'cancel_tool_call', arguments: { call_id: cancelPending.call_id } });
+    const cancelledRes = await client.callTool({ name: 'get_tool_result', arguments: { call_id: cancelPending.call_id } });
+    assert.equal(cancelledRes._meta?.remoteCommand?.status, 'cancelled');
+
+    // 3. Expired pending task reports status='denied' + outcome_reason='approval_expired'
+    const expirePending = JSON.parse((await client.callTool({
+      name: 'read_file',
+      arguments: { device_id: devId, path: join(ws, 'expire-64.txt') }
+    })).content[0].text);
+    const patchStore = new Store(db);
+    try {
+      patchStore.db.prepare('UPDATE tasks SET approval_expires_at=? WHERE id=?').run(Date.now() - 1_000, expirePending.call_id);
+    } finally {
+      patchStore.db.close();
+    }
+    const expireApproveRes = await fetch(`${origin}/manage/api/tasks/${expirePending.call_id}/approve`, {
+      method: 'POST',
+      headers: dashHeaders,
+      body: JSON.stringify({ digest: expirePending.args_digest })
+    });
+    assert.equal(expireApproveRes.status, 409);
+    const expiredDetail = await (await fetch(`${origin}/manage/api/tasks/${expirePending.call_id}`, { headers: { Cookie: `rcm_dashboard=${dashTok}` } })).json();
+    assert.equal(expiredDetail.status, 'denied');
+    assert.equal(expiredDetail.outcome?.reason, 'approval_expired');
+    const expiredCard = await client.callTool({ name: 'show_approval_card', arguments: { call_id: expirePending.call_id } });
+    assert.equal(expiredCard.structuredContent.status, 'denied');
+    assert.equal(expiredCard.structuredContent.outcome_reason, 'approval_expired');
+    const expiredRes = await client.callTool({ name: 'get_tool_result', arguments: { call_id: expirePending.call_id } });
+    assert.equal(expiredRes._meta?.remoteCommand?.status, 'denied');
+    assert.equal(expiredRes._meta?.remoteCommand?.outcome_reason, 'approval_expired');
+
+    // 4. Unknown call_id returns lookup_error=true
+    const missingRes = await client.callTool({ name: 'get_tool_result', arguments: { call_id: randomUUID() } });
+    assert.equal(missingRes.isError, true);
+    assert.equal(missingRes._meta?.remoteCommand?.lookup_error, true);
+  } finally {
+    await client?.close().catch(() => {});
+    await Promise.all([stop(agent), stop(gateway)]);
+    await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test('MCP resources/read resumes approved requests without duplicate approvals across modes, sessions, and devices (#65)', { timeout: 60000 }, async () => {
+  const temp = await realpath(await mkdtemp(join(tmpdir(), 'rcm-e2e-65-')));
+  const wsA = join(temp, 'ws-a'), wsB = join(temp, 'ws-b');
+  const stateA = join(temp, 'state-a'), stateB = join(temp, 'state-b');
+  const cfgA = join(temp, 'agent-a.local.json'), cfgB = join(temp, 'agent-b.local.json');
+  const db = join(temp, 'gateway.sqlite');
+  const p = await port();
+  const origin = `http://127.0.0.1:${p}`;
+
+  let gateway, agentA, agentB, clientA, clientA2, clientB;
+  try {
+    await Promise.all([
+      mkdir(wsA, { recursive: true }),
+      mkdir(wsB, { recursive: true }),
+      mkdir(stateA, { mode: 0o700, recursive: true }),
+      mkdir(stateB, { mode: 0o700, recursive: true })
+    ]);
+    await writeFile(cfgA, JSON.stringify({ gateway: origin, workspace: wsA, stateDir: stateA, allowInsecureLoopback: true }));
+    await writeFile(cfgB, JSON.stringify({ gateway: origin, workspace: wsB, stateDir: stateB, allowInsecureLoopback: true }));
+
+    const accessTok = secret(), dashTok = secret(), dashCsrf = secret();
+    const seed = new Store(db);
+    const created = seed.createGoogleUser({ sub: 'e2e-65-sub', email: 'e2e65@example.com', displayName: 'E2E 65', avatarUrl: null, adminEmails: new Set() });
+    assert.equal(created.status, 'ok');
+    const user = created.user;
+    seed.putAuth(accessTok, 'access', 3600_000, { userId: user.id, scope: 'remote:use' });
+    seed.putAuth(dashTok, 'dashboard', 3600_000, { userId: user.id, username: user.email, role: user.role, csrf: dashCsrf });
+    seed.db.close();
+
+    const env = {
+      ...process.env,
+      STATE_DB: db,
+      PUBLIC_ORIGIN: origin,
+      ALLOW_INSECURE_LOOPBACK: '1',
+      PORT: String(p),
+      BIND_HOST: '127.0.0.1',
+      OWNER_KEY: secret(),
+      GOOGLE_CLIENT_ID: 'fixture-google-client',
+      GOOGLE_CLIENT_SECRET: 'fixture-google-secret',
+      RCM_LONG_POLL_MS: '5000',
+      RCM_SYNC_WAIT_MS: '5000',
+      RCM_AGENT_LONG_POLL_MS: '5000'
+    };
+
+    gateway = start(['dist/gateway.js'], { env });
+    await until(async () => (await fetch(origin + '/healthz')).ok);
+
+    const dashHeaders = { Cookie: `rcm_dashboard=${dashTok}`, 'X-CSRF-Token': dashCsrf, 'Content-Type': 'application/json', Origin: origin };
+    const pairDevice = async (name, stateDir, remoteApprovalMode) => {
+      const invRes = await fetch(`${origin}/manage/api/invites`, {
+        method: 'POST',
+        headers: dashHeaders,
+        body: JSON.stringify({ name, remoteApprovalMode })
+      });
+      assert.equal(invRes.status, 201);
+      const { token: invite } = await invRes.json();
+      const credential = secret();
+      const pairRes = await fetch(`${origin}/device/pair`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ invite, credential })
+      });
+      assert.equal(pairRes.status, 201);
+      const { id } = await pairRes.json();
+      await writeFile(join(stateDir, 'identity.json'), JSON.stringify({ origin, id, credential }), { mode: 0o600 });
+      return id;
+    };
+
+    const devA = await pairDevice('box-65-a', stateA, 'full');
+    const devB = await pairDevice('box-65-b', stateB, 'ask');
+
+    agentA = start(['dist/agent.js', 'run', cfgA], { env });
+    agentB = start(['dist/agent.js', 'run', cfgB], { env });
+    await until(async () => {
+      const ov = await (await fetch(origin + '/manage/api/overview', { headers: { Cookie: `rcm_dashboard=${dashTok}` } })).json();
+      const a = ov.devices?.find(d => d.id === devA);
+      const b = ov.devices?.find(d => d.id === devB);
+      return a?.online && a?.policySyncStatus === 'synced' && b?.online && b?.policySyncStatus === 'synced';
+    });
+
+    clientA = new Client({ name: 'res-client-a', version: '1.0.0' });
+    clientA2 = new Client({ name: 'res-client-a2', version: '1.0.0' });
+    clientB = new Client({ name: 'res-client-b', version: '1.0.0' });
+    await Promise.all([
+      clientA.connect(new StreamableHTTPClientTransport(new URL(origin + '/mcp'), { requestInit: { headers: jwt(accessTok) } })),
+      clientA2.connect(new StreamableHTTPClientTransport(new URL(origin + '/mcp'), { requestInit: { headers: jwt(accessTok) } })),
+      clientB.connect(new StreamableHTTPClientTransport(new URL(origin + '/mcp'), { requestInit: { headers: jwt(accessTok) } }))
+    ]);
+    await clientA.callTool({ name: 'select_device', arguments: { device_id: devA } });
+    await clientA2.callTool({ name: 'select_device', arguments: { device_id: devA } });
+    await clientB.callTool({ name: 'select_device', arguments: { device_id: devB } });
+
+    const listRes = await clientA.listResources();
+    const filePreviewUri = listRes.resources.find(r => r.uri.startsWith('ui://remote-command/file-preview'))?.uri;
+    const configEditorUri = listRes.resources.find(r => r.uri.startsWith('ui://remote-command/config-editor'))?.uri;
+    assert.ok(filePreviewUri && configEditorUri);
+
+    const countResourceTasks = deviceId => {
+      const s = new Store(db);
+      try {
+        return s.recentTaskSummaries(100, deviceId, user.id).filter(t => t.operation === 'dc_resource').length;
+      } finally {
+        s.db.close();
+      }
+    };
+    const extractApprovalTaskId = err => {
+      const match = /\/approve\/([0-9a-f-]{36})/i.exec(String(err?.message ?? err));
+      assert.ok(match, `Expected approval URL in error, got: ${err?.message ?? err}`);
+      return match[1];
+    };
+    const approveTaskAndWait = async taskId => {
+      const detail = await (await fetch(`${origin}/manage/api/tasks/${taskId}`, { headers: { Cookie: `rcm_dashboard=${dashTok}` } })).json();
+      const approveRes = await fetch(`${origin}/manage/api/tasks/${taskId}/approve`, {
+        method: 'POST',
+        headers: dashHeaders,
+        body: JSON.stringify({ digest: detail.approvalDigest })
+      });
+      assert.equal(approveRes.status, 200);
+      await until(async () => {
+        const updated = await (await fetch(`${origin}/manage/api/tasks/${taskId}`, { headers: { Cookie: `rcm_dashboard=${dashTok}` } })).json();
+        return updated.status === 'succeeded';
+      });
+    };
+
+    // 1. Full mode: both resources succeed directly
+    const fullPreview = await clientA.readResource({ uri: filePreviewUri });
+    assert.equal(fullPreview.contents[0].uri, filePreviewUri);
+    assert.ok(fullPreview.contents[0].text.length > 40000);
+    const fullConfig = await clientA.readResource({ uri: configEditorUri });
+    assert.equal(fullConfig.contents[0].uri, configEditorUri);
+
+    // 2. Smart mode: both read-only resources succeed without approval
+    assert.equal((await fetch(`${origin}/manage/api/devices/${devA}/remote-approval-mode`, {
+      method: 'POST', headers: dashHeaders, body: JSON.stringify({ remoteApprovalMode: 'smart' })
+    })).status, 200);
+    const smartPreview = await clientA.readResource({ uri: filePreviewUri });
+    assert.equal(smartPreview.contents[0].uri, filePreviewUri);
+    const smartConfig = await clientA.readResource({ uri: configEditorUri });
+    assert.equal(smartConfig.contents[0].uri, configEditorUri);
+
+    // 3. Ask mode: file-preview and config-editor require approval once, resume without creating a duplicate task, and never widen future authorization
+    assert.equal((await fetch(`${origin}/manage/api/devices/${devA}/remote-approval-mode`, {
+      method: 'POST', headers: dashHeaders, body: JSON.stringify({ remoteApprovalMode: 'ask' })
+    })).status, 200);
+
+    const beforeAskCount = countResourceTasks(devA);
+    let err1;
+    await assert.rejects(() => clientA.readResource({ uri: filePreviewUri }), e => { err1 = e; return true; });
+    const taskId1 = extractApprovalTaskId(err1);
+    assert.equal(countResourceTasks(devA), beforeAskCount + 1);
+
+    // Retry before approval returns the exact same taskId without creating Task B
+    let errRetryBefore;
+    await assert.rejects(() => clientA.readResource({ uri: filePreviewUri }), e => { errRetryBefore = e; return true; });
+    assert.equal(extractApprovalTaskId(errRetryBefore), taskId1);
+    assert.equal(countResourceTasks(devA), beforeAskCount + 1);
+
+    await approveTaskAndWait(taskId1);
+    const resumedPreview = await clientA.readResource({ uri: filePreviewUri });
+    assert.equal(resumedPreview.contents[0].uri, filePreviewUri);
+    assert.ok(resumedPreview.contents[0].text.length > 40000);
+    assert.equal(countResourceTasks(devA), beforeAskCount + 1);
+
+    // Next fresh read of the same resource requires its own independent approval
+    let err2;
+    await assert.rejects(() => clientA.readResource({ uri: filePreviewUri }), e => { err2 = e; return true; });
+    const taskId2 = extractApprovalTaskId(err2);
+    assert.notEqual(taskId2, taskId1);
+    assert.equal(countResourceTasks(devA), beforeAskCount + 2);
+    await approveTaskAndWait(taskId2);
+    const resumedPreview2 = await clientA.readResource({ uri: filePreviewUri });
+    assert.equal(resumedPreview2.contents[0].uri, filePreviewUri);
+
+    // Config-editor resource also resumes without duplicating tasks
+    let errCfg;
+    await assert.rejects(() => clientA.readResource({ uri: configEditorUri }), e => { errCfg = e; return true; });
+    const cfgTaskId = extractApprovalTaskId(errCfg);
+    const countAfterCfgSubmit = countResourceTasks(devA);
+    await approveTaskAndWait(cfgTaskId);
+    const resumedCfg = await clientA.readResource({ uri: configEditorUri });
+    assert.equal(resumedCfg.contents[0].uri, configEditorUri);
+    assert.equal(countResourceTasks(devA), countAfterCfgSubmit);
+
+    // 4. Denied and expired resource requests report outcome on retry without spawning duplicate approvals
+    let errDeny;
+    await assert.rejects(() => clientA.readResource({ uri: filePreviewUri }), e => { errDeny = e; return true; });
+    const denyTaskId = extractApprovalTaskId(errDeny);
+    const denyDetail = await (await fetch(`${origin}/manage/api/tasks/${denyTaskId}`, { headers: { Cookie: `rcm_dashboard=${dashTok}` } })).json();
+    assert.equal((await fetch(`${origin}/manage/api/tasks/${denyTaskId}/deny`, {
+      method: 'POST', headers: dashHeaders, body: JSON.stringify({ digest: denyDetail.approvalDigest })
+    })).status, 200);
+    const countBeforeDenyRetry = countResourceTasks(devA);
+    await assert.rejects(() => clientA.readResource({ uri: filePreviewUri }), /denied/i);
+    assert.equal(countResourceTasks(devA), countBeforeDenyRetry);
+
+    let errExp;
+    await assert.rejects(() => clientA.readResource({ uri: filePreviewUri }), e => { errExp = e; return true; });
+    const expTaskId = extractApprovalTaskId(errExp);
+    const expStore = new Store(db);
+    try {
+      expStore.db.prepare('UPDATE tasks SET approval_expires_at=? WHERE id=?').run(Date.now() - 1_000, expTaskId);
+    } finally {
+      expStore.db.close();
+    }
+    const expDetail = await (await fetch(`${origin}/manage/api/tasks/${expTaskId}`, { headers: { Cookie: `rcm_dashboard=${dashTok}` } })).json();
+    assert.equal((await fetch(`${origin}/manage/api/tasks/${expTaskId}/approve`, {
+      method: 'POST', headers: dashHeaders, body: JSON.stringify({ digest: expDetail.approvalDigest })
+    })).status, 409);
+    const countBeforeExpRetry = countResourceTasks(devA);
+    await assert.rejects(() => clientA.readResource({ uri: filePreviewUri }), /expired/i);
+    assert.equal(countResourceTasks(devA), countBeforeExpRetry);
+
+    // 5. Session & device isolation + single-use concurrent retry protection
+    let errIso;
+    await assert.rejects(() => clientA.readResource({ uri: filePreviewUri }), e => { errIso = e; return true; });
+    const isoTaskId = extractApprovalTaskId(errIso);
+    await approveTaskAndWait(isoTaskId);
+
+    // Different MCP session on the same device (clientA2) and different device (clientB) cannot steal isoTaskId
+    let errA2, errB;
+    await assert.rejects(() => clientA2.readResource({ uri: filePreviewUri }), e => { errA2 = e; return true; });
+    await assert.rejects(() => clientB.readResource({ uri: filePreviewUri }), e => { errB = e; return true; });
+    assert.notEqual(extractApprovalTaskId(errA2), isoTaskId);
+    assert.notEqual(extractApprovalTaskId(errB), isoTaskId);
+
+    // Concurrent retries on clientA deliver isoTaskId strictly once; the second request requires its own approval
+    const concurrent = await Promise.allSettled([
+      clientA.readResource({ uri: filePreviewUri }),
+      clientA.readResource({ uri: filePreviewUri })
+    ]);
+    const fulfilled = concurrent.filter(r => r.status === 'fulfilled');
+    const rejected = concurrent.filter(r => r.status === 'rejected');
+    assert.equal(fulfilled.length, 1);
+    assert.equal(rejected.length, 1);
+    assert.equal(fulfilled[0].value.contents[0].uri, filePreviewUri);
+    assert.match(String(rejected[0].reason?.message ?? rejected[0].reason), /Approval required/);
+  } finally {
+    await clientA?.close().catch(() => {});
+    await clientA2?.close().catch(() => {});
+    await clientB?.close().catch(() => {});
+    await Promise.all([stop(agentA), stop(agentB), stop(gateway)]);
+    await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test('Agent expired pending-result upload records pending_result_expired without false recovery and stops retrying (#63)', { timeout: 45000 }, async () => {
+  const temp = await realpath(await mkdtemp(join(tmpdir(), 'rcm-e2e-63-')));
+  const ws = join(temp, 'ws');
+  const stateDir = join(temp, 'state');
+  const pendingDir = join(stateDir, 'pending-results');
+  const cfg = join(temp, 'agent.local.json');
+  const db = join(temp, 'gateway.sqlite');
+  const p = await port();
+  const origin = `http://127.0.0.1:${p}`;
+
+  let gateway, agent;
+  try {
+    await Promise.all([
+      mkdir(ws, { recursive: true }),
+      mkdir(pendingDir, { mode: 0o700, recursive: true })
+    ]);
+    await writeFile(cfg, JSON.stringify({ gateway: origin, workspace: ws, stateDir, allowInsecureLoopback: true }));
+
+    const seed = new Store(db, { limits: { defaultResultTtlMinutes: 1 } });
+    const created = seed.createGoogleUser({ sub: 'e2e-63-sub', email: 'e2e63@example.com', displayName: 'E2E 63', avatarUrl: null, adminEmails: new Set() });
+    assert.equal(created.status, 'ok');
+    const user = created.user;
+    const devCred = secret();
+    const dev = seed.pair(seed.invite('box-63', ['read', 'write'], user.id, 'client'), devCred);
+    assert.ok(dev);
+    const oldBoot = randomUUID();
+    seed.sync(dev.id, oldBoot, process.platform, []);
+    const submitted = seed.submit(dev.id, 'dc_call', { tool: 'write_file', arguments: { path: join(ws, 'expired.txt'), content: 'x' } }, user.id);
+    assert.equal(seed.sync(dev.id, oldBoot, process.platform, []).jobs.length, 1);
+    seed.markOffline(dev.id, oldBoot);
+
+    // Age the interrupted task beyond the 1-minute retention window (90s ago)
+    const ninetySecondsAgo = Date.now() - 90_000;
+    seed.db.prepare('UPDATE tasks SET changed=? WHERE id=?').run(ninetySecondsAgo, submitted.id);
+    seed.db.close();
+
+    await writeFile(join(stateDir, 'identity.json'), JSON.stringify({ origin, id: dev.id, credential: devCred }), { mode: 0o600 });
+    await writeFile(join(pendingDir, `${submitted.id}.json`), JSON.stringify({
+      deviceId: dev.id,
+      origin,
+      boot: oldBoot,
+      savedAt: ninetySecondsAgo,
+      update: {
+        id: submitted.id,
+        seq: 2,
+        status: 'succeeded',
+        output: 'wrote expired.txt',
+        result: { content: [{ type: 'text', text: 'wrote expired.txt' }] },
+        boot: oldBoot
+      }
+    }), { mode: 0o600 });
+
+    const env = {
+      ...process.env,
+      STATE_DB: db,
+      PUBLIC_ORIGIN: origin,
+      ALLOW_INSECURE_LOOPBACK: '1',
+      PORT: String(p),
+      BIND_HOST: '127.0.0.1',
+      OWNER_KEY: secret(),
+      GOOGLE_CLIENT_ID: 'fixture-google-client',
+      GOOGLE_CLIENT_SECRET: 'fixture-google-secret',
+      RCM_RESULT_TTL_MINUTES: '1',
+      RCM_LONG_POLL_MS: '5000',
+      RCM_SYNC_WAIT_MS: '5000',
+      RCM_AGENT_LONG_POLL_MS: '5000'
+    };
+
+    gateway = start(['dist/gateway.js'], { env });
+    await until(async () => (await fetch(origin + '/healthz')).ok);
+
+    agent = start(['dist/agent.js', 'run', cfg], { env });
+    const eventsFile = join(stateDir, 'client-events.jsonl');
+
+    await until(async () => {
+      const files = await readdir(pendingDir).catch(() => []);
+      const evText = await readFile(eventsFile, 'utf8').catch(() => '');
+      return !files.includes(`${submitted.id}.json`) && evText.includes('pending_result_expired');
+    });
+
+    const events = (await readFile(eventsFile, 'utf8'))
+      .trim()
+      .split('\n')
+      .map(line => JSON.parse(line));
+    const expiredEvt = events.find(e => e.event === 'pending_result_expired' && e.taskId === submitted.id);
+    const recoveredEvt = events.find(e => e.event === 'pending_result_recovered' && e.taskId === submitted.id);
+    assert.ok(expiredEvt);
+    assert.ok(expiredEvt.code === 'payload_purged' || expiredEvt.code === 'retention_expired', `Unexpected code: ${expiredEvt.code}`);
+    assert.equal(recoveredEvt, undefined);
+    assert.match(agent.output(), /Discarded buffered result.*retention window expired/i);
+
+    const checkStore = new Store(db);
+    try {
+      const task = checkStore.task(submitted.id, user.id);
+      assert.equal(task?.status, 'interrupted');
+      assert.equal(task?.payload_purged, 1);
+      assert.equal(task?.output, null);
+      assert.equal(task?.mcp_result, null);
+      assert.equal(checkStore.getUserPlanStatus(user.id).used, 0);
+    } finally {
+      checkStore.db.close();
+    }
+  } finally {
+    await Promise.all([stop(agent), stop(gateway)]);
+    await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test('Gateway resolves tools against the explicit or session-selected device catalog instead of another device (#72)', { timeout: 45000 }, async () => {
+  const temp = await realpath(await mkdtemp(join(tmpdir(), 'rcm-e2e-72-')));
+  const wsA = join(temp, 'ws-a'), wsB = join(temp, 'ws-b');
+  const stateA = join(temp, 'state-a'), stateB = join(temp, 'state-b');
+  const cfgA = join(temp, 'agent-a.local.json'), cfgB = join(temp, 'agent-b.local.json');
+  const db = join(temp, 'gateway.sqlite');
+  const p = await port();
+  const origin = `http://127.0.0.1:${p}`;
+
+  let gateway, agentA, agentB, client;
+  try {
+    await Promise.all([
+      mkdir(wsA, { recursive: true }),
+      mkdir(wsB, { recursive: true }),
+      mkdir(stateA, { mode: 0o700, recursive: true }),
+      mkdir(stateB, { mode: 0o700, recursive: true })
+    ]);
+    await writeFile(join(wsA, 'hello-72.txt'), 'content-from-dev-a');
+    await writeFile(cfgA, JSON.stringify({ gateway: origin, workspace: wsA, stateDir: stateA, allowInsecureLoopback: true }));
+    await writeFile(cfgB, JSON.stringify({ gateway: origin, workspace: wsB, stateDir: stateB, allowInsecureLoopback: true }));
+
+    const accessTok = secret(), dashTok = secret(), dashCsrf = secret();
+    const seed = new Store(db);
+    const created = seed.createGoogleUser({ sub: 'e2e-72-sub', email: 'e2e72@example.com', displayName: 'E2E 72', avatarUrl: null, adminEmails: new Set() });
+    assert.equal(created.status, 'ok');
+    const user = created.user;
+    seed.putAuth(accessTok, 'access', 3600_000, { userId: user.id, scope: 'remote:use' });
+    seed.putAuth(dashTok, 'dashboard', 3600_000, { userId: user.id, username: user.email, role: user.role, csrf: dashCsrf });
+    seed.db.close();
+
+    const env = {
+      ...process.env,
+      STATE_DB: db,
+      PUBLIC_ORIGIN: origin,
+      ALLOW_INSECURE_LOOPBACK: '1',
+      PORT: String(p),
+      BIND_HOST: '127.0.0.1',
+      OWNER_KEY: secret(),
+      GOOGLE_CLIENT_ID: 'fixture-google-client',
+      GOOGLE_CLIENT_SECRET: 'fixture-google-secret',
+      RCM_LONG_POLL_MS: '5000',
+      RCM_SYNC_WAIT_MS: '5000',
+      RCM_AGENT_LONG_POLL_MS: '5000'
+    };
+
+    gateway = start(['dist/gateway.js'], { env });
+    await until(async () => (await fetch(origin + '/healthz')).ok);
+
+    const dashHeaders = { Cookie: `rcm_dashboard=${dashTok}`, 'X-CSRF-Token': dashCsrf, 'Content-Type': 'application/json', Origin: origin };
+    const pairDevice = async (name, stateDir) => {
+      const invRes = await fetch(`${origin}/manage/api/invites`, {
+        method: 'POST',
+        headers: dashHeaders,
+        body: JSON.stringify({ name, remoteApprovalMode: 'full' })
+      });
+      assert.equal(invRes.status, 201);
+      const { token: invite } = await invRes.json();
+      const credential = secret();
+      const pairRes = await fetch(`${origin}/device/pair`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ invite, credential })
+      });
+      assert.equal(pairRes.status, 201);
+      const { id } = await pairRes.json();
+      await writeFile(join(stateDir, 'identity.json'), JSON.stringify({ origin, id, credential }), { mode: 0o600 });
+      return id;
+    };
+
+    const devA = await pairDevice('box-72-a', stateA);
+    const devB = await pairDevice('box-72-b', stateB);
+
+    agentA = start(['dist/agent.js', 'run', cfgA], { env });
+    agentB = start(['dist/agent.js', 'run', cfgB], { env });
+    await until(async () => {
+      const ov = await (await fetch(origin + '/manage/api/overview', { headers: { Cookie: `rcm_dashboard=${dashTok}` } })).json();
+      const a = ov.devices?.find(d => d.id === devA);
+      const b = ov.devices?.find(d => d.id === devB);
+      return a?.online && a?.policySyncStatus === 'synced' && b?.online && b?.policySyncStatus === 'synced';
+    });
+
+    // Restrict devB's catalog to ONLY get_config and make devB the most recently seen device
+    const patchStore = new Store(db);
+    try {
+      const fullCat = patchStore.catalog(devA, user.id);
+      const slimCat = {
+        tools: fullCat.tools.filter(t => t.name === 'get_config'),
+        resources: fullCat.resources
+      };
+      patchStore.db.prepare('INSERT OR REPLACE INTO device_catalog(device, catalog) VALUES(?, ?)').run(devB, JSON.stringify(slimCat));
+      patchStore.db.prepare('UPDATE devices SET last_seen=?, seen=? WHERE id=?').run(Date.now() + 60_000, Date.now() + 60_000, devB);
+    } finally {
+      patchStore.db.close();
+    }
+
+    client = new Client({ name: 'e2e-72-client', version: '1.0.0' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(origin + '/mcp'), { requestInit: { headers: jwt(accessTok) } }));
+
+    // 1. Even though devB is most recently active and lacks read_file, explicit device_id=devA resolves against devA's catalog
+    const explicitRead = await client.callTool({
+      name: 'read_file',
+      arguments: { device_id: devA, path: join(wsA, 'hello-72.txt') }
+    });
+    assert.equal(explicitRead.isError, undefined, JSON.stringify(explicitRead));
+    assert.match(explicitRead.content[0].text, /content-from-dev-a/);
+
+    // 2. Selecting devA advertises devA's tools and allows read_file without device_id
+    await client.callTool({ name: 'select_device', arguments: { device_id: devA } });
+    const toolsA = await client.listTools();
+    assert.ok(toolsA.tools.some(t => t.name === 'read_file'));
+    const sessionRead = await client.callTool({
+      name: 'read_file',
+      arguments: { path: join(wsA, 'hello-72.txt') }
+    });
+    assert.equal(sessionRead.isError, undefined);
+    assert.match(sessionRead.content[0].text, /content-from-dev-a/);
+
+    // 3. Selecting devB reflects devB's catalog and rejects read_file on devB cleanly
+    await client.callTool({ name: 'select_device', arguments: { device_id: devB } });
+    const toolsB = await client.listTools();
+    assert.equal(toolsB.tools.some(t => t.name === 'read_file'), false);
+    assert.ok(toolsB.tools.some(t => t.name === 'get_config'));
+    const rejectedB = await client.callTool({
+      name: 'read_file',
+      arguments: { path: join(wsB, 'any.txt') }
+    });
+    assert.equal(rejectedB.isError, true);
+    assert.match(rejectedB.content[0].text, /does not expose this tool/);
+  } finally {
+    await client?.close().catch(() => {});
+    await Promise.all([stop(agentA), stop(agentB), stop(gateway)]);
+    await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test('Gateway logs 4xx/MCP errors by default and emits sanitized HTTP/MCP debug logs under RCM_DEBUG=1', { timeout: 30000 }, async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'rcm-e2e-debug-'));
+  const db = join(temp, 'gw.sqlite');
+  const p = await port();
+  const origin = `http://127.0.0.1:${p}`;
+  let gateway;
+  let client;
+  try {
+    const seedStore = new Store(db);
+    const uRes = seedStore.createGoogleUser({
+      sub: 'e2e-dbg-u1',
+      email: 'dbg1@example.com',
+      displayName: 'Debug User',
+      avatarUrl: null,
+      adminEmails: new Set(['dbg1@example.com'])
+    });
+    assert.equal(uRes.status, 'ok');
+    const accessTok = secret();
+    seedStore.putAuth(accessTok, 'access', 3_600_000, { userId: uRes.user.id, scope: 'remote:use' });
+    seedStore.db.close();
+
+    gateway = start(['dist/gateway.js'], {
+      env: {
+        ...process.env,
+        STATE_DB: db,
+        PUBLIC_ORIGIN: origin,
+        ALLOW_INSECURE_LOOPBACK: '1',
+        PORT: String(p),
+        BIND_HOST: '127.0.0.1',
+        OWNER_KEY: secret(),
+        GOOGLE_CLIENT_ID: 'fixture-google-client',
+        GOOGLE_CLIENT_SECRET: 'fixture-google-secret',
+        RCM_DEBUG: '1'
+      }
+    });
+    await until(async () => (await fetch(`${origin}/readyz`)).ok);
+    await fetch(`${origin}/healthz`);
+
+    const blocked = await fetch(`${origin}/mcp`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://evil.example',
+        Authorization: `Bearer ${accessTok}`
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
+    });
+    assert.equal(blocked.status, 403);
+
+    client = new Client({ name: 'e2e-dbg-client', version: '1.0.0' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`${origin}/mcp`), {
+      requestInit: { headers: { Authorization: `Bearer ${accessTok}` } }
+    }));
+
+    await client.listTools();
+    await client.readResource({ uri: 'ui://remote-command/approval-card.html' });
+    await assert.rejects(client.readResource({ uri: 'ui://remote-command/approval-card.html?secret=supersecret' }));
+    await client.callTool({ name: 'list_devices', arguments: {} });
+    const missingCard = await client.callTool({
+      name: 'show_approval_card',
+      arguments: { call_id: '11111111-1111-4111-8111-111111111111' }
+    });
+    assert.equal(missingCard.isError, true);
+
+    await until(() => gateway.output().includes('MCP tool error'));
+    const out = gateway.output();
+    assert.match(out, /\[DEBUG\] Gateway debug logging enabled \(RCM_DEBUG=1;/);
+    assert.match(out, /HTTP 403 POST \/mcp .*origin=https:\/\/evil\.example/);
+    assert.match(out, /\[DEBUG\] MCP tools\/list /);
+    assert.match(out, /\[DEBUG\] MCP resources\/read ok .*uri=ui:\/\/remote-command\/approval-card\.html/);
+    assert.match(out, /MCP resource error .*uri=ui:\/\/remote-command\/approval-card\.html/);
+    assert.match(out, /MCP tool error .*tool=show_approval_card/);
+    assert.equal(out.includes('HTTP 200 GET /healthz'), false);
+    assert.equal(out.includes('HTTP 200 GET /readyz'), false);
+    assert.equal(out.includes(accessTok), false);
+    assert.equal(out.includes('supersecret'), false);
+  } finally {
+    await client?.close().catch(() => {});
+    await stop(gateway);
     await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });

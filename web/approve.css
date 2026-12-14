@@ -1,0 +1,130 @@
+.approve-page {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.approve-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 24px;
+  max-width: 760px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.approve-topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.approve-shell {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px 16px 40px;
+}
+
+.approve-card {
+  width: 100%;
+  max-width: 600px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 24px;
+  box-shadow: var(--shadow-lg);
+}
+
+.approve-card .dialog-heading {
+  margin-bottom: 8px;
+}
+
+.approve-card h1 {
+  margin: 0;
+  font-size: 20px;
+  letter-spacing: -0.02em;
+}
+
+.approve-card h2 {
+  margin: 14px 0 6px;
+  font-size: 13.5px;
+  color: var(--text-secondary);
+}
+
+.approve-card .output {
+  max-height: 240px;
+}
+
+.approve-details {
+  margin-top: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 8px 12px;
+  background: var(--bg);
+}
+
+.approve-details summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.approve-details[open] summary {
+  margin-bottom: 8px;
+}
+
+.approve-countdown {
+  font-variant-numeric: tabular-nums;
+}
+
+.approve-countdown.expiring {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.approve-footer-note {
+  margin: 14px 0 0;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  text-align: center;
+}
+
+.approve-login-card {
+  max-width: 440px;
+  margin: 0 auto;
+}
+
+.approve-theme-toggle {
+  padding: 6px 12px;
+  font-size: 12.5px;
+}
+
+@media (max-width: 640px) {
+  .approve-topbar {
+    padding: 12px 16px;
+  }
+
+  .approve-card {
+    padding: 18px 16px;
+    border-radius: 16px;
+  }
+
+  .approve-card .pairing-preview {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .approve-card .dialog-actions {
+    flex-direction: column-reverse;
+  }
+
+  .approve-card .dialog-actions button {
+    width: 100%;
+  }
+}

@@ -19,7 +19,7 @@ RUN install -d -m 0700 -o node -g node /state /home/node/.remote-command \
 COPY --chown=node:node --from=build /app/package.json ./
 COPY --chown=node:node --from=build /app/node_modules ./node_modules
 COPY --chown=node:node --from=build /app/dist ./dist
-COPY --chown=node:node vendor ./vendor
+COPY --chown=node:node core ./core
 COPY --chown=node:node --chmod=0755 deploy/agent/entrypoint.sh /app/entrypoint.sh
 USER node
 ENTRYPOINT ["/app/entrypoint.sh"]

@@ -5,8 +5,8 @@
 !tsconfig.json
 !src/
 !src/**
-!vendor/
-!vendor/**
+!core/
+!core/**
 !web/
 !web/**
 !deploy/
@@ -18,5 +18,7 @@
 !README.md
 !scripts/
 !scripts/package-client.mjs
+!plugins/
+!plugins/**
 **/._*
 **/.DS_Store

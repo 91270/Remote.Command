@@ -1,0 +1,839 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Remote.Command · 操作审批</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f5f5f7;
+    --surface: #ffffff;
+    --subtle: #f2f2f7;
+    --border: rgba(0, 0, 0, 0.09);
+    --text: #1d1d1f;
+    --text-sec: #6e6e73;
+    --accent: #0071e3;
+    --accent-soft: rgba(0, 113, 227, 0.12);
+    --amber: #b25000;
+    --amber-soft: rgba(255, 159, 10, 0.16);
+    --red: #d70015;
+    --red-soft: rgba(255, 59, 48, 0.14);
+    --green: #248a3d;
+    --green-soft: rgba(52, 199, 89, 0.15);
+    font: 13px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0b0b0d;
+      --surface: #161619;
+      --subtle: #1e1e22;
+      --border: rgba(255, 255, 255, 0.12);
+      --text: #f5f5f7;
+      --text-sec: #98989d;
+      --accent: #0a84ff;
+      --accent-soft: rgba(10, 132, 255, 0.18);
+      --amber: #ffd60a;
+      --amber-soft: rgba(255, 214, 10, 0.16);
+      --red: #ff453a;
+      --red-soft: rgba(255, 69, 58, 0.16);
+      --green: #30d158;
+      --green-soft: rgba(48, 209, 88, 0.16);
+    }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { max-width: 100%; overflow-x: hidden; }
+  body { margin: 0; background: transparent; color: var(--text); -webkit-font-smoothing: antialiased; }
+  section {
+    width: 100%;
+    min-width: 0;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 11px 14px;
+  }
+  .header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .header-main {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1 1 auto;
+    flex-wrap: nowrap;
+  }
+  .header-main strong {
+    font-size: 13.5px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .badges { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; min-width: 0; }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding: 1.5px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    background: var(--subtle);
+    color: var(--text-sec);
+  }
+  .pill.accent { background: var(--accent-soft); color: var(--accent); }
+  .pill.warn { background: var(--amber-soft); color: var(--amber); }
+  .pill.danger { background: var(--red-soft); color: var(--red); }
+  .pill.ok { background: var(--green-soft); color: var(--green); }
+  .countdown { font-variant-numeric: tabular-nums; }
+  .countdown.expiring { background: var(--red-soft); color: var(--red); }
+  .banner {
+    margin: 8px 0 0;
+    padding: 6px 10px;
+    border-radius: 8px;
+    font-size: 12px;
+    background: var(--subtle);
+    color: var(--text-sec);
+  }
+  .banner.warn { background: var(--amber-soft); color: var(--amber); }
+  .banner.ok { background: var(--green-soft); color: var(--green); }
+  .banner.danger { background: var(--red-soft); color: var(--red); }
+  .banner.info { background: var(--accent-soft); color: var(--accent); }
+  .code-block { margin-top: 8px; }
+  pre {
+    margin: 0;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 7px 10px;
+    font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    font-size: 12px;
+    line-height: 1.4;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-height: 112px;
+    overflow: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .details-lite { margin-top: 6px; }
+  .details-lite summary {
+    cursor: pointer;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--text-sec);
+    width: fit-content;
+    padding: 2px 0;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .details-lite[open] summary { margin-bottom: 6px; }
+  .details-body { display: flex; flex-direction: column; gap: 6px; }
+  .meta, .digest { font-size: 11.5px; color: var(--text-sec); overflow-wrap: anywhere; }
+  .checkbox-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    margin-top: 8px;
+    font-size: 12px;
+    color: var(--text);
+    cursor: pointer;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .checkbox-row input { width: 15px; height: 15px; flex-shrink: 0; margin-top: 1px; }
+  .status-text { margin: 6px 0 0; font-size: 12px; color: var(--text-sec); }
+  .actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 9px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+  }
+  .decision-group { display: flex; gap: 6px; flex-wrap: wrap; margin-left: auto; }
+  button {
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    padding: 5px 12px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--surface);
+    color: var(--text);
+    cursor: pointer;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+  button:disabled { opacity: 0.55; cursor: not-allowed; }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  button.danger { background: var(--red-soft); color: var(--red); border-color: transparent; }
+  button.secondary { background: var(--subtle); padding: 4px 10px; }
+  @media (max-width: 440px) {
+    section { padding: 10px 12px; }
+    .header { flex-direction: column; align-items: stretch; gap: 5px; }
+    .header-main { justify-content: space-between; width: 100%; }
+    .badges { width: 100%; gap: 4px; }
+    #countdown { margin-left: auto; }
+    pre { max-height: 96px; font-size: 11.5px; }
+    .actions { flex-direction: column; align-items: stretch; gap: 6px; margin-top: 8px; padding-top: 8px; }
+    .decision-group { order: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; width: 100%; margin-left: 0; }
+    .decision-group button { min-height: 36px; padding: 7px 10px; font-size: 13px; text-align: center; justify-content: center; }
+    #open-link-btn { order: 2; align-self: center; background: transparent; border-color: transparent; color: var(--text-sec); padding: 3px 8px; min-height: 28px; font-size: 12px; }
+  }
+</style>
+<section>
+  <div class="header">
+    <div class="header-main">
+      <strong id="device-name">等待加载详情…</strong>
+      <span id="status-pill" class="pill">等待中</span>
+    </div>
+    <div class="badges">
+      <span id="tool-pill" class="pill" hidden></span>
+      <span id="cap-pill" class="pill" hidden></span>
+      <span id="countdown" class="pill countdown" hidden></span>
+    </div>
+  </div>
+
+  <p id="outside-banner" class="banner warn" hidden></p>
+
+  <div id="preview-area">
+    <div id="command-wrap" class="code-block" hidden>
+      <pre id="command-pre"></pre>
+    </div>
+    <div id="args-wrap" class="code-block" hidden>
+      <pre id="args-pre"></pre>
+    </div>
+  </div>
+
+  <details id="details-wrap" class="details-lite">
+    <summary>详情与参数</summary>
+    <div class="details-body">
+      <div id="workspace" class="meta" hidden></div>
+      <pre id="args-detail-pre"></pre>
+      <div class="digest">参数摘要：<code id="digest-detail"></code></div>
+    </div>
+  </details>
+
+  <label id="remember-wrap" class="checkbox-row" hidden>
+    <input id="remember-check" type="checkbox">
+    <span id="remember-label"></span>
+  </label>
+
+  <p id="feedback" class="banner" hidden role="status"></p>
+  <p id="message" class="status-text" hidden role="status"></p>
+
+  <div id="actions-bar" class="actions">
+    <button id="open-link-btn" type="button" class="secondary" hidden>浏览器打开</button>
+    <div class="decision-group">
+      <button id="deny-btn" type="button" class="danger" hidden disabled>拒绝执行</button>
+      <button id="approve-btn" type="button" class="primary" hidden disabled>批准执行</button>
+    </div>
+  </div>
+</section>
+<script>
+  const byId = id => document.getElementById(id);
+  const sectionEl = document.querySelector('section');
+  const statusPill = byId('status-pill');
+  const toolPill = byId('tool-pill');
+  const capPill = byId('cap-pill');
+  const deviceNameEl = byId('device-name');
+  const workspaceEl = byId('workspace');
+  const countdownEl = byId('countdown');
+  const outsideBanner = byId('outside-banner');
+  const previewArea = byId('preview-area');
+  const commandWrap = byId('command-wrap');
+  const commandPre = byId('command-pre');
+  const detailsWrap = byId('details-wrap');
+  const argsDetailPre = byId('args-detail-pre');
+  const digestDetailEl = byId('digest-detail');
+  const argsWrap = byId('args-wrap');
+  const argsPre = byId('args-pre');
+  const rememberWrap = byId('remember-wrap');
+  const rememberCheck = byId('remember-check');
+  const rememberLabel = byId('remember-label');
+  const feedbackEl = byId('feedback');
+  const messageEl = byId('message');
+  const actionsBar = byId('actions-bar');
+  const openLinkBtn = byId('open-link-btn');
+  const denyBtn = byId('deny-btn');
+  const approveBtn = byId('approve-btn');
+
+  const capLabels = { read: '只读', write: '写入', exec: '执行命令' };
+  const statusLabels = {
+    awaiting_approval: ['等待审批', 'pill warn'],
+    queued: ['已批准·排队中', 'pill accent'],
+    dispatched: ['已批准·执行中', 'pill accent'],
+    running: ['已批准·执行中', 'pill accent'],
+    succeeded: ['已完成', 'pill ok'],
+    failed: ['执行失败', 'pill danger'],
+    denied: ['已拒绝执行', 'pill danger'],
+    cancelled: ['已取消', 'pill'],
+    timed_out: ['已过期', 'pill danger'],
+    interrupted: ['已中断', 'pill danger']
+  };
+
+  let hostOrigin = '*', initialized = false, canCall = false;
+  let current = null, decided = false, continuationSent = false;
+  let nextRpcId = 2;
+  const pendingRpc = new Map();
+  let countdownTimer = null, pollTimer = null, pollCount = 0;
+  let lastOpenAiHeight = 0, lastMcpHeight = 0;
+
+  const send = data => window.parent.postMessage({ jsonrpc: '2.0', ...data }, hostOrigin);
+  const notify = (method, params) => send({ method, params });
+
+  function measureCardHeight() {
+    const rectHeight = sectionEl && typeof sectionEl.getBoundingClientRect === 'function'
+      ? sectionEl.getBoundingClientRect().height
+      : 0;
+    const candidate = rectHeight || sectionEl?.offsetHeight || document.documentElement?.scrollHeight || 0;
+    return Math.max(0, Math.ceil(candidate));
+  }
+
+  function reportSize() {
+    const height = measureCardHeight();
+    if (!height) return;
+    if (typeof window.openai?.notifyIntrinsicHeight === 'function' && height !== lastOpenAiHeight) {
+      lastOpenAiHeight = height;
+      try { window.openai.notifyIntrinsicHeight(height); } catch { /* ignore host errors */ }
+    }
+    if (initialized && window.parent !== window && height !== lastMcpHeight) {
+      lastMcpHeight = height;
+      notify('ui/notifications/size-changed', { height });
+    }
+  }
+
+  function setMessage(text) {
+    const value = text || '';
+    messageEl.textContent = value;
+    messageEl.hidden = !value;
+    reportSize();
+  }
+
+  function setTerminalCollapsed(collapsed) {
+    previewArea.hidden = collapsed;
+    if (collapsed) {
+      rememberWrap.hidden = true;
+      denyBtn.hidden = true;
+      approveBtn.hidden = true;
+      openLinkBtn.hidden = true;
+      actionsBar.hidden = true;
+    } else {
+      actionsBar.hidden = openLinkBtn.hidden && denyBtn.hidden && approveBtn.hidden;
+    }
+  }
+
+  function hasToolBridge() {
+    return Boolean(
+      canCall ||
+      typeof window.openai?.callTool === 'function' ||
+      typeof window.mcp?.callTool === 'function'
+    );
+  }
+
+  function isHelperUnavailableError(error) {
+    if (!error || typeof error !== 'object') return false;
+    const code = typeof error.code === 'string' ? error.code.toLowerCase() : '';
+    if (code === 'not_implemented' || code === 'not_supported' || code === 'unavailable') return true;
+    const msg = String(error.message || error).toLowerCase();
+    return msg.includes('not implemented') || msg.includes('not supported') || msg.includes('unavailable') || msg.includes('not available');
+  }
+
+  function requestHost(method, params) {
+    const id = nextRpcId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pendingRpc.delete(id);
+        reject(new Error('Host request timed out'));
+      }, 15_000);
+      pendingRpc.set(id, {
+        resolve: value => { clearTimeout(timer); resolve(value); },
+        reject: err => { clearTimeout(timer); reject(err); }
+      });
+      send({ id, method, params });
+    });
+  }
+
+  async function callHostTool(name, args) {
+    const candidates = [window.openai, window.mcp].filter(helper => typeof helper?.callTool === 'function');
+    for (const helper of candidates) {
+      try {
+        return await helper.callTool(name, args);
+      } catch (error) {
+        if (isHelperUnavailableError(error)) continue;
+        throw error;
+      }
+    }
+    if (window.parent !== window) {
+      return requestHost('tools/call', { name, arguments: args });
+    }
+    throw new Error('No tool bridge available in this host.');
+  }
+
+  function stopTimers() {
+    if (countdownTimer) {
+      clearInterval(countdownTimer);
+      countdownTimer = null;
+    }
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  }
+
+  function setStatus(status) {
+    const [label, cls] = statusLabels[status] || [status || '未知状态', 'pill'];
+    statusPill.textContent = label;
+    statusPill.className = cls;
+  }
+
+  function setButtonsDisabled(disabled) {
+    denyBtn.disabled = disabled;
+    approveBtn.disabled = disabled;
+  }
+
+  function normalizeDisplayStatus(status, outcomeReason) {
+    if (status === 'denied' && outcomeReason === 'approval_expired') return 'timed_out';
+    return status;
+  }
+
+  function clearCountdown() {
+    countdownEl.hidden = true;
+    countdownEl.textContent = '';
+    countdownEl.classList.remove('expiring');
+  }
+
+  function updateCountdown() {
+    if (!current || current.status !== 'awaiting_approval' || !current.expires_at) {
+      clearCountdown();
+      return;
+    }
+    const diffMs = Date.parse(current.expires_at) - Date.now();
+    if (!Number.isFinite(diffMs)) {
+      clearCountdown();
+      return;
+    }
+    countdownEl.hidden = false;
+    if (diffMs <= 0) {
+      decided = true;
+      countdownEl.textContent = '已过期';
+      countdownEl.classList.add('expiring');
+      current = { ...current, status: 'timed_out' };
+      setStatus('timed_out');
+      setButtonsDisabled(true);
+      setTerminalCollapsed(true);
+      const [fbText, fbClass] = feedbackForStatus('timed_out', 'initial');
+      feedbackEl.textContent = fbText;
+      feedbackEl.className = fbClass;
+      feedbackEl.hidden = false;
+      setMessage('');
+      stopTimers();
+      return;
+    }
+    const totalSec = Math.ceil(diffMs / 1000);
+    const mins = Math.floor(totalSec / 60);
+    const secs = totalSec % 60;
+    countdownEl.textContent = mins > 0
+      ? `剩余 ${mins}:${String(secs).padStart(2, '0')}`
+      : `剩余 ${secs} 秒`;
+    countdownEl.classList.toggle('expiring', diffMs <= 60_000);
+  }
+
+  async function sendContinuation(decisionText) {
+    if (continuationSent) return;
+    continuationSent = true;
+    try {
+      if (typeof window.openai?.sendFollowUpMessage === 'function') {
+        await window.openai.sendFollowUpMessage({ prompt: decisionText });
+        setMessage('已通知对话继续处理。');
+        return;
+      }
+    } catch (error) {
+      if (!isHelperUnavailableError(error) && window.parent === window) {
+        setMessage('已完成操作，如对话未自动继续请回复「继续」。');
+        return;
+      }
+    }
+    try {
+      if (window.parent !== window) {
+        await requestHost('ui/message', {
+          role: 'user',
+          content: [{ type: 'text', text: decisionText }]
+        });
+        setMessage('已通知对话继续处理。');
+        return;
+      }
+    } catch { /* fallback below */ }
+    setMessage('已完成操作，如对话未自动继续请回复「继续」。');
+  }
+
+  function feedbackForStatus(status, source) {
+    if (status === 'queued' || status === 'dispatched' || status === 'running') {
+      if (source === 'external') return ['已检测到网页批准，设备正在执行，正在继续对话。', 'banner ok'];
+      if (source === 'inline') return ['已批准执行，正在等待设备运行并返回结果。', 'banner ok'];
+      return [`当前状态：${statusLabels[status]?.[0] || status}`, 'banner info'];
+    }
+    if (status === 'succeeded') {
+      return [source === 'external' ? '已在网页批准并执行完成，正在继续对话。' : '该操作已完成执行。', 'banner ok'];
+    }
+    if (status === 'failed') {
+      return [source === 'external' ? '操作已执行但返回失败，正在通知对话获取详细结果。' : '该操作执行失败，请查看返回结果。', 'banner warn'];
+    }
+    if (status === 'denied') {
+      if (source === 'external') return ['已在网页拒绝执行该操作。', 'banner warn'];
+      if (source === 'inline') return ['已拒绝执行，该操作未在设备上运行。', 'banner warn'];
+      return ['该操作已拒绝执行。', 'banner warn'];
+    }
+    if (status === 'cancelled') {
+      return ['该操作已取消，未继续执行。', 'banner info'];
+    }
+    if (status === 'timed_out') {
+      return ['该审批请求已过期，未在设备上执行。', 'banner warn'];
+    }
+    if (status === 'interrupted') {
+      return [source === 'external' ? '操作执行已中断，状态不确定，正在通知对话核对设备状态。' : '该操作已中断，状态不确定，请核对设备状态。', 'banner warn'];
+    }
+    return [`当前状态：${statusLabels[status]?.[0] || status}`, 'banner info'];
+  }
+
+  function continuationPromptForStatus(status, callId) {
+    if (status === 'denied') {
+      return `已拒绝调用 ${callId}，请勿重试该操作并说明下一步建议。`;
+    }
+    if (status === 'cancelled') {
+      return `已取消调用 ${callId}，请勿重试该操作并说明下一步建议。`;
+    }
+    if (status === 'timed_out') {
+      return `调用 ${callId} 的审批已过期，未执行该操作，请说明是否需要重新发起。`;
+    }
+    if (status === 'failed') {
+      return `调用 ${callId} 已执行失败，请调用 get_tool_result 查看失败原因并继续。`;
+    }
+    if (status === 'interrupted') {
+      return `调用 ${callId} 执行已中断，请调用 get_tool_result 确认状态，不要自动重试有副作用的操作。`;
+    }
+    return `已批准调用 ${callId}，请调用 get_tool_result 获取执行结果并继续。`;
+  }
+
+  function classifyPollResponse(res) {
+    const meta = res?._meta?.remoteCommand || res?.meta?.remoteCommand;
+    if (meta && typeof meta === 'object') {
+      if (meta.lookup_error === true) return { kind: 'transient_error' };
+      if (typeof meta.status === 'string') {
+        return { kind: 'status', status: normalizeDisplayStatus(meta.status, meta.outcome_reason ?? null) };
+      }
+    }
+    const payload = extractToolPayload(res);
+    if (payload && typeof payload.status === 'string') {
+      return {
+        kind: 'status',
+        status: normalizeDisplayStatus(payload.status, payload.outcome?.reason ?? payload.outcome_reason ?? null)
+      };
+    }
+    if (res?.isError) {
+      if (payload && typeof payload.error === 'string' && Object.keys(payload).length === 1) {
+        return { kind: 'transient_error' };
+      }
+      return { kind: 'status', status: 'failed' };
+    }
+    return { kind: 'status', status: 'succeeded' };
+  }
+
+  function extractToolPayload(params) {
+    if (!params || typeof params !== 'object') return null;
+    if (params.structuredContent && typeof params.structuredContent === 'object') {
+      return params.structuredContent;
+    }
+    const text = params.content?.[0]?.text;
+    if (typeof text === 'string') {
+      try { return JSON.parse(text); } catch { /* ignore non-JSON text */ }
+    }
+    if (typeof params.result === 'string') {
+      try { return JSON.parse(params.result); } catch { /* ignore non-JSON result */ }
+    }
+    if (typeof params.call_id === 'string') {
+      return params;
+    }
+    return null;
+  }
+
+  function showCard(value) {
+    if (!value || typeof value !== 'object' || !value.call_id) return;
+    const displayStatus = normalizeDisplayStatus(value.status, value.outcome_reason ?? value.outcome?.reason ?? null);
+    const normalizedValue = displayStatus === value.status ? value : { ...value, status: displayStatus };
+    current = normalizedValue;
+    setStatus(displayStatus);
+
+    deviceNameEl.textContent = value.device_name || value.device_id || '未知设备';
+    if (value.workspace) {
+      workspaceEl.textContent = '默认工作目录：' + value.workspace;
+      workspaceEl.hidden = false;
+    } else {
+      workspaceEl.hidden = true;
+    }
+
+    if (value.tool_name) {
+      toolPill.textContent = value.tool_name;
+      toolPill.hidden = false;
+    } else {
+      toolPill.hidden = true;
+    }
+
+    if (value.capability && capLabels[value.capability]) {
+      capPill.textContent = capLabels[value.capability];
+      capPill.className = 'pill ' + (value.capability === 'read' ? 'ok' : 'warn');
+      capPill.hidden = false;
+    } else {
+      capPill.hidden = true;
+    }
+
+    if (value.outside_workspace) {
+      const paths = Array.isArray(value.approval_paths) ? value.approval_paths.filter(Boolean) : [];
+      outsideBanner.textContent = paths.length
+        ? `此操作涉及默认工作区以外的路径（${paths.join('、')}），系统不会记住工作区外放行规则。`
+        : '此操作将访问默认工作区以外的路径，系统不会记住工作区外放行规则。';
+      outsideBanner.hidden = false;
+    } else {
+      outsideBanner.hidden = true;
+    }
+
+    const serializedArgs = JSON.stringify(value.arguments || {}, null, 2);
+    const digestText = value.args_digest || '—';
+    argsDetailPre.textContent = serializedArgs;
+    digestDetailEl.textContent = digestText;
+    if (typeof value.command === 'string' && value.command.trim()) {
+      commandWrap.hidden = false;
+      argsWrap.hidden = true;
+      commandPre.textContent = value.command.trim();
+    } else {
+      commandWrap.hidden = true;
+      argsWrap.hidden = false;
+      argsPre.textContent = serializedArgs;
+    }
+
+    if (typeof value.approval_url === 'string' && value.approval_url) {
+      openLinkBtn.hidden = false;
+    } else {
+      openLinkBtn.hidden = true;
+    }
+
+    const bridgeReady = hasToolBridge();
+    const canAct = !decided && displayStatus === 'awaiting_approval' && normalizedValue.approval_source === 'remote' && bridgeReady;
+    denyBtn.hidden = !canAct && displayStatus !== 'awaiting_approval';
+    approveBtn.hidden = !canAct && displayStatus !== 'awaiting_approval';
+    setButtonsDisabled(!canAct);
+
+    if (canAct && !normalizedValue.outside_workspace && normalizedValue.remember_candidate?.label) {
+      rememberWrap.hidden = false;
+      rememberCheck.checked = false;
+      rememberLabel.textContent = `在「智能审批」模式下记住本设备的「${normalizedValue.remember_candidate.label}」`;
+    } else {
+      rememberWrap.hidden = true;
+      rememberCheck.checked = false;
+      rememberLabel.textContent = '';
+    }
+
+    if (displayStatus !== 'awaiting_approval') {
+      decided = true;
+      stopTimers();
+      clearCountdown();
+      setTerminalCollapsed(true);
+      const [fbText, fbClass] = feedbackForStatus(displayStatus, 'initial');
+      feedbackEl.textContent = fbText;
+      feedbackEl.className = fbClass;
+      feedbackEl.hidden = false;
+      setMessage('');
+    } else {
+      setTerminalCollapsed(false);
+      feedbackEl.hidden = true;
+      if (!bridgeReady && normalizedValue.approval_url) {
+        setMessage('当前环境不支持卡片内直接操作，请点击「浏览器打开」完成审批。');
+      } else {
+        setMessage('');
+      }
+      updateCountdown();
+      if (!countdownTimer) countdownTimer = setInterval(updateCountdown, 1000);
+      if (bridgeReady && !pollTimer) startExternalPoll(normalizedValue.call_id);
+      reportSize();
+    }
+  }
+
+  function startExternalPoll(callId) {
+    pollCount = 0;
+    let pollInFlight = false;
+    pollTimer = setInterval(async () => {
+      if (decided || !current || current.call_id !== callId) {
+        stopTimers();
+        return;
+      }
+      if (pollInFlight) return;
+      if (++pollCount > 100) {
+        stopTimers();
+        return;
+      }
+      pollInFlight = true;
+      try {
+        const res = await callHostTool('get_tool_result', { call_id: callId });
+        if (decided) return;
+        const classified = classifyPollResponse(res);
+        if (classified.kind === 'transient_error' || classified.status === 'awaiting_approval') return;
+        const nextStatus = classified.status;
+        decided = true;
+        stopTimers();
+        clearCountdown();
+        current = { ...current, status: nextStatus };
+        setStatus(nextStatus);
+        setButtonsDisabled(true);
+        setTerminalCollapsed(true);
+        const [fbText, fbClass] = feedbackForStatus(nextStatus, 'external');
+        feedbackEl.textContent = fbText;
+        feedbackEl.className = fbClass;
+        feedbackEl.hidden = false;
+        reportSize();
+        await sendContinuation(continuationPromptForStatus(nextStatus, callId));
+      } catch {
+        // Ignore transient poll errors while waiting
+      } finally {
+        pollInFlight = false;
+      }
+    }, 3000);
+  }
+
+  async function submitDecision(decision) {
+    if (decided || !hasToolBridge() || !current?.call_id || !current?.args_digest) return;
+    setButtonsDisabled(true);
+    setMessage(decision === 'approve' ? '正在提交批准并唤醒设备执行…' : '正在提交拒绝决定…');
+
+    const remember = decision === 'approve' && Boolean(rememberCheck.checked);
+    try {
+      const res = await callHostTool('decide_remote_approval', {
+        call_id: current.call_id,
+        decision,
+        digest: current.args_digest,
+        ...(decision === 'approve' ? { remember } : {})
+      });
+      if (res?.isError) {
+        const errObj = extractToolPayload(res);
+        throw new Error(errObj?.error || res?.content?.[0]?.text || '审批提交失败');
+      }
+      const updated = extractToolPayload(res) || {};
+      decided = true;
+      stopTimers();
+      clearCountdown();
+      const nextStatus = normalizeDisplayStatus(
+        updated.status || (decision === 'approve' ? 'queued' : 'denied'),
+        updated.outcome?.reason ?? updated.outcome_reason ?? null
+      );
+      current = { ...current, status: nextStatus };
+      setStatus(nextStatus);
+      setTerminalCollapsed(true);
+      const [fbText, fbClass] = feedbackForStatus(nextStatus, 'inline');
+      feedbackEl.textContent = fbText;
+      feedbackEl.className = fbClass;
+      feedbackEl.hidden = false;
+      reportSize();
+      await sendContinuation(continuationPromptForStatus(nextStatus, current.call_id));
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : '审批提交失败');
+      if (!decided && current?.status === 'awaiting_approval') {
+        setButtonsDisabled(false);
+      }
+    }
+  }
+
+  function syncOpenAiGlobals() {
+    const payload = extractToolPayload(window.openai?.toolOutput);
+    if (payload && (!current || current.call_id !== payload.call_id)) {
+      showCard(payload);
+    } else if (current && !decided) {
+      showCard(current);
+    }
+  }
+
+  openLinkBtn.addEventListener('click', async () => {
+    const url = current?.approval_url;
+    if (!url) return;
+    if (typeof window.openai?.openExternal === 'function') {
+      try {
+        await window.openai.openExternal({ href: url });
+        return;
+      } catch { /* try next method */ }
+    }
+    if (initialized) {
+      try {
+        await requestHost('ui/open-link', { url });
+        return;
+      } catch { /* fall back to window.open */ }
+    }
+    window.open(url, '_blank', 'noopener,noreferrer');
+  });
+
+  denyBtn.addEventListener('click', () => void submitDecision('deny'));
+  approveBtn.addEventListener('click', () => void submitDecision('approve'));
+  detailsWrap?.addEventListener('toggle', reportSize);
+  window.addEventListener('openai:set_globals', syncOpenAiGlobals);
+
+  window.addEventListener('message', event => {
+    if (event.source !== window.parent || event.data?.jsonrpc !== '2.0') return;
+    if (hostOrigin !== '*' && event.origin !== hostOrigin) return;
+    const data = event.data;
+
+    if (!initialized) {
+      if (data.id !== 1 || !data.result) return;
+      hostOrigin = event.origin && event.origin !== 'null' ? event.origin : '*';
+      canCall = !!data.result.hostCapabilities?.serverTools;
+      initialized = true;
+      notify('ui/notifications/initialized');
+      if (current && !decided) showCard(current);
+      reportSize();
+      return;
+    }
+
+    if (typeof data.id === 'number' && pendingRpc.has(data.id)) {
+      const waiter = pendingRpc.get(data.id);
+      pendingRpc.delete(data.id);
+      if (data.error) waiter.reject(new Error(data.error.message || 'Host request failed'));
+      else waiter.resolve(data.result);
+      return;
+    }
+
+    if (data.method === 'ui/notifications/tool-result') {
+      showCard(extractToolPayload(data.params));
+    } else if ((data.method === 'ui/resource-teardown' || data.method === 'ping') && 'id' in data) {
+      if (data.method === 'ui/resource-teardown') stopTimers();
+      send({ id: data.id, result: {} });
+    }
+  });
+
+  syncOpenAiGlobals();
+
+  if (typeof ResizeObserver === 'function' && sectionEl) {
+    new ResizeObserver(reportSize).observe(sectionEl);
+  }
+
+  if (window.parent !== window) {
+    send({
+      id: 1,
+      method: 'ui/initialize',
+      params: {
+        appInfo: { name: 'Remote.Command', version: '__RCM_VERSION__' },
+        appCapabilities: {},
+        protocolVersion: '2026-01-26'
+      }
+    });
+  }
+</script>
+</html>

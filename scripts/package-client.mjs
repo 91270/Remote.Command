@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { chmod, copyFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -9,7 +9,7 @@ const releaseDir = process.argv[2] ? resolve(process.argv[2]) : join(root, 'rele
 const source = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
 const lock = JSON.parse(await readFile(join(root, 'package-lock.json'), 'utf8'));
 const stage = await mkdtemp(join(tmpdir(), 'rcm-package-'));
-const runtime = ['agent', 'agent-config', 'agent-policy', 'agent-service', 'agent-ui', 'agent-upgrade', 'client-commands', 'client-events',
+const runtime = ['agent', 'agent-config', 'agent-i18n', 'agent-policy', 'agent-service', 'agent-ui', 'agent-upgrade', 'client-commands', 'client-events',
   'dc-core', 'logger', 'protocol', 'remote-cli', 'workspace'];
 const json = value => JSON.stringify(value, null, 2) + '\n';
 
@@ -23,7 +23,8 @@ try {
     engines: source.engines,
     bin: source.bin,
     dependencies: source.dependencies,
-    files: ['dist/', 'vendor/', 'agent.example.json', 'npm-shrinkwrap.json']
+    ...(source.overrides ? { overrides: source.overrides } : {}),
+    files: ['dist/', 'core/', 'agent.example.json', 'npm-shrinkwrap.json']
   };
   delete lock.packages[''].devDependencies;
   for (const [path, item] of Object.entries(lock.packages)) {
@@ -35,7 +36,13 @@ try {
     await copyFile(join(root, path), join(stage, path));
   }
   await chmod(join(stage, 'dist', 'remote-cli.js'), 0o755);
-  await cp(join(root, 'vendor'), join(stage, 'vendor'), { recursive: true });
+  await cp(join(root, 'core'), join(stage, 'core'), {
+    recursive: true,
+    filter: source => {
+      const name = basename(source);
+      return !name.startsWith('._') && name !== '.DS_Store';
+    }
+  });
   await copyFile(join(root, 'agent.example.json'), join(stage, 'agent.example.json'));
   await copyFile(join(root, 'README.md'), join(stage, 'README.md'));
   await writeFile(join(stage, 'package.json'), json(manifest));

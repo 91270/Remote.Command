@@ -163,6 +163,7 @@
 </section>
 <script>
   const byId = id => document.getElementById(id);
+  const sectionEl = document.querySelector('section');
   const run = byId('run'), cancel = byId('cancel'), message = byId('message');
   const capBadge = byId('cap-badge'), sourceBadge = byId('source-badge');
   const guidanceList = byId('guidance');
@@ -170,6 +171,7 @@
   const argsWrap = byId('arguments-wrap'), argsPre = byId('arguments');
   const resultWrap = byId('result-wrap'), resultPre = byId('result');
   let hostOrigin = '*', initialized = false, canCall = false, decided = false, preview;
+  let lastOpenAiHeight = 0, lastMcpHeight = 0;
 
   const capLabels = { read: '读取', write: '写入', exec: '执行命令' };
   const sourceLabels = {
@@ -182,6 +184,27 @@
 
   const send = data => window.parent.postMessage({ jsonrpc: '2.0', ...data }, hostOrigin);
   const notify = (method, params) => send({ method, params });
+
+  function measureCardHeight() {
+    const rectHeight = sectionEl && typeof sectionEl.getBoundingClientRect === 'function'
+      ? sectionEl.getBoundingClientRect().height
+      : 0;
+    const candidate = rectHeight || sectionEl?.offsetHeight || document.documentElement?.scrollHeight || 0;
+    return Math.max(0, Math.ceil(candidate));
+  }
+
+  function reportSize() {
+    const height = measureCardHeight();
+    if (!height) return;
+    if (typeof window.openai?.notifyIntrinsicHeight === 'function' && height !== lastOpenAiHeight) {
+      lastOpenAiHeight = height;
+      try { window.openai.notifyIntrinsicHeight(height); } catch { /* ignore host errors */ }
+    }
+    if (initialized && window.parent !== window && height !== lastMcpHeight) {
+      lastMcpHeight = height;
+      notify('ui/notifications/size-changed', { height });
+    }
+  }
 
   async function copyFromPre(preEl, okMessage) {
     const text = preEl.textContent || '';
@@ -258,6 +281,7 @@
     } else {
       message.textContent = canCall ? '在当前设备权限下运行，需要确认的操作将按规则触发审批。' : '当前 AI 客户端可以查看这次调用详情。';
     }
+    reportSize();
   }
 
   function finish() {
@@ -292,6 +316,7 @@
       canCall = !!data.result.hostCapabilities?.serverTools;
       initialized = true;
       notify('ui/notifications/initialized');
+      reportSize();
     } else if (data.method === 'ui/notifications/tool-result') {
       showPreview(data.params?.structuredContent);
     } else if ((data.method === 'ui/resource-teardown' || data.method === 'ping') && 'id' in data) {
@@ -311,16 +336,18 @@
       } else {
         message.textContent = 'AI 客户端已返回结果。';
       }
+      reportSize();
     }
   });
+
+  if (typeof ResizeObserver === 'function' && sectionEl) {
+    new ResizeObserver(reportSize).observe(sectionEl);
+  }
 
   if (window.parent !== window) {
     send({ id: 1, method: 'ui/initialize', params: {
       appInfo: { name: 'Remote.Command', version: '__RCM_VERSION__' }, appCapabilities: {}, protocolVersion: '2026-01-26'
     } });
-    new ResizeObserver(() => {
-      if (initialized) notify('ui/notifications/size-changed', { height: document.documentElement.scrollHeight });
-    }).observe(document.querySelector('section'));
   }
 </script>
 </html>

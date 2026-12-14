@@ -7,38 +7,13 @@ import { createInterface } from 'node:readline/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { runAgentCli } from './agent.js';
+import { createAgentTranslator, extractCliLangFlag, formatReadyLabel, resolveAgentLocale, setActiveAgentLocale } from './agent-i18n.js';
 import { isStableServiceCliPath, readServiceStatus, runService } from './agent-service.js';
 import { loadConfig, resolveAgentConfig } from './agent-config.js';
-import { runUpgrade } from './agent-upgrade.js';
+import { runUpgrade, upgradeExitCode, type UpgradeDeps, type UpgradeResult } from './agent-upgrade.js';
 import { endpoint, errorText, projectVersion } from './protocol.js';
 import { deviceReport, identity, identityFile } from './client-commands.js';
 import { inside } from './workspace.js';
-
-const help = `Usage: remote-command remote [options]
-       remote-command status [--config PATH]
-       remote-command upgrade [--config PATH] [--gateway URL] [--check] [--force]
-       remote-command agent approvals|decide CONFIG [TASK approve|deny]
-       remote-command service render|install|start|stop|status|remove CONFIG
-
-  --logout              Revoke this device and remove saved credentials.
-  --report              Save a local diagnostics ZIP and exit.
-  --install-service     Pair if needed, register a persistent user background service, and start it.
-  --no-persist-session  Pair for this run without saving credentials.
-  --disable-no-sleep    Disable macOS keep-awake mode.
-  -v, --verbose         Show expanded tool arguments and output previews.
-  --log-file            Write operational metadata logs under <stateDir>/logs (no task payloads by default).
-  --log-task-previews   Opt in to saving redacted tool previews in persistent logs.
-  --no-log-task-previews Disable saving task previews in persistent logs.
-  --debug               Print executor recovery details.
-  --no-browser          Print the pairing URL without opening a browser.
-  --gateway URL         Preset the self-hosted Gateway HTTPS URL on first run.
-  --workspace PATH      Preset the allowed workspace directory on first run.
-  -y, --yes             Accept defaults for unspecified first-run prompts.
-  --config PATH         Select the Agent JSON configuration file.
-  -V, --version         Print the installed Agent CLI version.
-  -h, --help            Show this help.
-
-First run uses a safe default workspace (~/RemoteCommand-Workspace if needed) and opens browser pairing directly when --gateway or RCM_GATEWAY is set. Device permissions are configured on the Web Dashboard during pairing.`;
 
 const options = {
   help: { type: 'boolean', short: 'h' },
@@ -57,6 +32,7 @@ const options = {
   workspace: { type: 'string' },
   yes: { type: 'boolean', short: 'y' },
   config: { type: 'string' },
+  lang: { type: 'string' },
   version: { type: 'boolean', short: 'V' }
 } as const;
 
@@ -68,7 +44,7 @@ async function exists(filename: string) {
   }
 }
 
-type PresetConfig = { gateway?: string; workspace?: string; yes?: boolean };
+type PresetConfig = { gateway?: string; workspace?: string; yes?: boolean; lang?: string };
 
 async function pickDefaultWorkspace(cwd: string, configFile: string, stateDir: string): Promise<string> {
   const home = await realpath(homedir());
@@ -92,10 +68,11 @@ async function pickDefaultWorkspace(cwd: string, configFile: string, stateDir: s
 }
 
 export async function configureAgent(file: string, defaultConfig: boolean, preset: PresetConfig = {}) {
+  const t = createAgentTranslator(resolveAgentLocale({ cliLang: preset.lang }));
   const gatewayInput = preset.gateway?.trim() || process.env.RCM_GATEWAY?.trim() || undefined;
   const needsPrompt = !gatewayInput;
   if (needsPrompt && !process.stdin.isTTY) {
-    throw new Error('First run needs a Gateway URL. Pass --gateway <url> (or set RCM_GATEWAY) or supply an existing Agent JSON file with --config.');
+    throw new Error(t('cli.errFirstRunGateway'));
   }
 
   const rl = needsPrompt ? createInterface({ input: process.stdin, output: process.stdout }) : undefined;
@@ -103,7 +80,7 @@ export async function configureAgent(file: string, defaultConfig: boolean, prese
   rl?.on('SIGINT', () => abort.abort());
   const answer = async (prompt: string) => (await rl!.question(prompt, { signal: abort.signal })).trim();
   try {
-    const gateway = endpoint(gatewayInput ?? await answer('Self-hosted Gateway HTTPS URL: ')).origin;
+    const gateway = endpoint(gatewayInput ?? await answer(t('cli.promptGatewayUrl'))).origin;
     const parent = dirname(file);
     await mkdir(parent, { recursive: true, mode: 0o700 });
     const directory = await realpath(parent);
@@ -115,7 +92,7 @@ export async function configureAgent(file: string, defaultConfig: boolean, prese
     const config = { gateway, workspace, stateDir };
     await resolveAgentConfig(config, canonicalFile);
     await writeFile(canonicalFile, JSON.stringify(config, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
-    console.log(`Saved configuration: ${canonicalFile} (workspace: ${workspace})`);
+    console.log(t('cli.savedConfig', { file: canonicalFile, workspace }));
   } finally { rl?.close(); }
 }
 
@@ -133,24 +110,27 @@ export type RemoteCliDeps = {
 
 export async function runRemoteCommand(args: string[], deps: RemoteCliDeps = {}) {
   const { values } = parseArgs({ args, options });
-  if (values.help) { console.log(help); return; }
+  const cliLocale = resolveAgentLocale({ cliLang: values.lang });
+  setActiveAgentLocale(cliLocale);
+  let t = createAgentTranslator(cliLocale);
+  if (values.help) { console.log(t('cli.help')); return; }
   if (values.version) { console.log(projectVersion); return; }
 
   const installService = Boolean(values['install-service']);
   if (values['log-task-previews'] && values['no-log-task-previews']) {
-    throw new Error('Cannot combine --log-task-previews and --no-log-task-previews.');
+    throw new Error(t('cli.errPreviewFlagConflict'));
   }
   const maintenance = values.logout ? 'logout' : values.report ? 'report' : 'connect';
   if (installService && values['no-persist-session']) {
-    throw new Error('--install-service cannot be combined with --no-persist-session.');
+    throw new Error(t('cli.errInstallNoPersist'));
   }
   if (installService && maintenance !== 'connect') {
-    throw new Error('--install-service cannot be combined with --logout or --report.');
+    throw new Error(t('cli.errInstallMaintenance'));
   }
   if (installService) {
     const cliPath = deps.cliPath ?? await realpath(fileURLToPath(import.meta.url));
     if (!isStableServiceCliPath(cliPath)) {
-      throw new Error('Install the package to a stable local path before registering a service.');
+      throw new Error(t('cli.errStableCliInstall'));
     }
   }
 
@@ -159,18 +139,23 @@ export async function runRemoteCommand(args: string[], deps: RemoteCliDeps = {})
   const file = explicit ? resolve(explicit) : defaultFile;
   const checkExists = deps.exists ?? exists;
   if (!await checkExists(file)) {
-    if (explicit && maintenance !== 'connect') throw new Error('Agent configuration not found: ' + file);
-    if (maintenance === 'logout') { console.log('This Agent has no saved identity.'); return; }
+    if (explicit && maintenance !== 'connect') throw new Error(t('cli.errConfigNotFound', { file }));
+    if (maintenance === 'logout') { console.log(t('cli.noSavedIdentity')); return; }
     if (maintenance === 'report') { await (deps.report ?? deviceReport)(); return; }
     await (deps.configure ?? configureAgent)(file, file === defaultFile, {
       gateway: values.gateway,
       workspace: values.workspace,
-      yes: values.yes
+      yes: values.yes,
+      lang: values.lang
     });
   }
 
+  const langArgs = values.lang ? ['--lang', values.lang] : [];
   if (installService) {
     const cfg = await (deps.loadConfig ?? loadConfig)(file);
+    const effectiveLocale = resolveAgentLocale({ cliLang: values.lang, configLang: cfg.language });
+    setActiveAgentLocale(effectiveLocale);
+    t = createAgentTranslator(effectiveLocale);
     const readText = deps.readFile ?? ((path: string, encoding: 'utf8') => readFile(path, encoding));
     const rawIdentity = await readText(identityFile(cfg), 'utf8').catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT') return '';
@@ -179,19 +164,19 @@ export async function runRemoteCommand(args: string[], deps: RemoteCliDeps = {})
     if (rawIdentity) {
       const paired = identity.parse(JSON.parse(rawIdentity));
       if (paired.origin !== cfg.origin) {
-        throw new Error('Existing device pairing is bound to another Gateway. Log out with --logout before pairing again.');
+        throw new Error(t('cli.errPairingDifferentGateway'));
       }
-      console.log(`Using existing device pairing: ${paired.id}`);
+      console.log(t('cli.usingExistingPairing', { id: paired.id }));
     } else {
-      const loginArgs = ['login', file, ...(values['no-browser'] ? ['--no-browser'] : [])];
+      const loginArgs = ['login', file, ...(values['no-browser'] ? ['--no-browser'] : []), ...langArgs];
       await (deps.runAgent ?? runAgentCli)(loginArgs);
     }
-    await (deps.runService ?? runService)(['install', file]);
+    await (deps.runService ?? runService)(['install', file, ...langArgs]);
     return;
   }
 
   const flags = ['no-persist-session', 'disable-no-sleep', 'verbose', 'log-file', 'log-task-previews', 'no-log-task-previews', 'debug', 'no-browser'] as const;
-  await (deps.runAgent ?? runAgentCli)([maintenance, file, ...flags.filter(flag => values[flag]).map(flag => '--' + flag)]);
+  await (deps.runAgent ?? runAgentCli)([maintenance, file, ...flags.filter(flag => values[flag]).map(flag => '--' + flag), ...langArgs]);
 }
 
 export async function runStatusCommand(
@@ -200,16 +185,20 @@ export async function runStatusCommand(
 ) {
   const statusOptions = {
     config: { type: 'string' },
+    lang: { type: 'string' },
     help: { type: 'boolean', short: 'h' }
   } as const;
   const { values } = parseArgs({ args, options: statusOptions });
+  const env = deps.env ?? process.env;
   const log = deps.log ?? (line => console.log(line));
+  let locale = resolveAgentLocale({ cliLang: values.lang, env });
+  setActiveAgentLocale(locale);
+  let t = createAgentTranslator(locale);
   if (values.help) {
-    log('Usage: remote-command status [--config PATH]');
+    log(t('cli.statusHelp'));
     return;
   }
   const home = deps.homeDir ?? homedir();
-  const env = deps.env ?? process.env;
   const platform = deps.platform ?? process.platform;
   const baseDir = join(home, '.remote-command');
   const explicit = values.config ?? env.RCM_AGENT_CONFIG;
@@ -218,51 +207,88 @@ export async function runStatusCommand(
   const fixedLauncher = join(baseDir, 'bin', platform === 'win32' ? 'remote-command.cmd' : 'remote-command');
   const launcherReady = await exists(fixedLauncher);
 
-  log(`Remote.Command Agent v${projectVersion}`);
-  log(`CLI:      ${cliPath}`);
-  log(`Launcher: ${fixedLauncher} (${launcherReady ? 'ready' : 'not created'})`);
+  const hasCfg = await exists(cfgFile);
+  let cfg: Awaited<ReturnType<typeof loadConfig>> | undefined;
+  if (hasCfg) {
+    cfg = await loadConfig(cfgFile);
+    locale = resolveAgentLocale({ cliLang: values.lang, env, configLang: cfg.language });
+    setActiveAgentLocale(locale);
+    t = createAgentTranslator(locale);
+  }
 
-  if (!await exists(cfgFile)) {
-    log(`Config:   ${cfgFile} (not configured yet)`);
+  const formatField = (labelKey: Parameters<typeof t>[0], fallbackWidth: number) => {
+    const label = t(labelKey);
+    if (locale === 'zh-CN') return formatReadyLabel(label, locale) + ' ';
+    return `${label}:`.padEnd(fallbackWidth, ' ');
+  };
+
+  log(`Remote.Command Agent v${projectVersion}`);
+  log(`${formatField('cli.statusLabelCli', 10)}${cliPath}`);
+  log(`${formatField('cli.statusLabelLauncher', 10)}${fixedLauncher} (${launcherReady ? t('cli.statusReady') : t('cli.statusNotCreated')})`);
+
+  if (!cfg) {
+    log(`${formatField('cli.statusLabelConfig', 10)}${cfgFile} ${t('cli.statusNotConfigured')}`);
     return;
   }
-  const cfg = await loadConfig(cfgFile);
-  log(`Config:   ${cfgFile}`);
-  log(`Gateway:  ${cfg.origin}`);
-  log(`Workspace:${' ' + cfg.workspace}`);
+  log(`${formatField('cli.statusLabelConfig', 10)}${cfgFile}`);
+  log(`${formatField('cli.statusLabelGateway', 10)}${cfg.origin}`);
+  log(`${formatField('cli.statusLabelWorkspace', 10)}${cfg.workspace}`);
 
   const rawIdentity = await readFile(identityFile(cfg), 'utf8').catch(() => '');
   if (rawIdentity) {
     try {
       const parsed = identity.parse(JSON.parse(rawIdentity));
-      log(`Device:   ${parsed.id}`);
+      log(`${formatField('cli.statusLabelDevice', 10)}${parsed.id}`);
     } catch {
-      log('Device:   invalid identity file');
+      log(`${formatField('cli.statusLabelDevice', 10)}${t('cli.statusInvalidIdentity')}`);
     }
   } else {
-    log('Device:   not paired');
+    log(`${formatField('cli.statusLabelDevice', 10)}${t('cli.statusNotPaired')}`);
   }
 
   const svc = await (deps.readServiceStatus ?? readServiceStatus)(cfgFile, { platform, homeDir: home, env });
-  const svcState = !svc.installed ? 'not installed' : svc.running ? `running (${svc.detail ?? 'active'})` : `stopped (${svc.detail ?? 'inactive'})`;
-  log(`Service:  ${svc.backend} [${svc.label}] -> ${svcState}`);
+  const svcState = !svc.installed
+    ? t('cli.statusSvcNotInstalled')
+    : svc.running
+      ? t('cli.statusSvcRunning', { detail: svc.detail ?? t('cli.statusActive') })
+      : t('cli.statusSvcStopped', { detail: svc.detail ?? t('cli.statusInactive') });
+  log(`${formatField('cli.statusLabelService', 10)}${svc.backend} [${svc.label}] -> ${svcState}`);
+}
+
+/** Run `remote-command upgrade` and map verified/failed rollback outcomes to distinct exit codes. */
+export async function runUpgradeCommand(
+  args: string[],
+  deps?: UpgradeDeps
+): Promise<{ result: UpgradeResult; exitCode: number }> {
+  const result = await runUpgrade(args, deps);
+  const exitCode = upgradeExitCode(result);
+  if (exitCode !== 0) {
+    process.exitCode = exitCode;
+  }
+  return { result, exitCode };
 }
 
 async function main() {
-  const [subcommand, ...args] = process.argv.slice(2);
+  const { cliLang, rest } = extractCliLangFlag(process.argv.slice(2));
+  const locale = resolveAgentLocale({ cliLang });
+  setActiveAgentLocale(locale);
+  const t = createAgentTranslator(locale);
+  const [subcommand, ...rawArgs] = rest;
+  const langArgs = cliLang ? ['--lang', cliLang] : [];
   if (!subcommand || subcommand === '--help' || subcommand === '-h') {
-    console.log(help);
+    console.log(t('cli.help'));
     return;
   }
   if (subcommand === '--version' || subcommand === '-V') {
     console.log(projectVersion);
     return;
   }
+  const args = [...rawArgs, ...langArgs];
   if (subcommand === 'status') { await runStatusCommand(args); return; }
   if (subcommand === 'agent') { await runAgentCli(args); return; }
   if (subcommand === 'service') { await runService(args); return; }
-  if (subcommand === 'upgrade') { await runUpgrade(args); return; }
-  if (subcommand !== 'remote') throw new Error('Unknown command. Run remote-command remote --help.');
+  if (subcommand === 'upgrade') { await runUpgradeCommand(args); return; }
+  if (subcommand !== 'remote') throw new Error(t('cli.errUnknownCommand'));
   await runRemoteCommand(args);
 }
 

@@ -8,7 +8,7 @@ import { once } from 'node:events';
 import { RotatingLogger } from '../dist/logger.js';
 import { RateLimiter } from '../dist/rate-limit.js';
 import { Store } from '../dist/store.js';
-import { OAuth } from '../dist/oauth.js';
+import { buildAllowedOrigins, DEFAULT_OAUTH_REDIRECT_HOSTS, OAuth } from '../dist/oauth.js';
 import { Installer } from '../dist/installer.js';
 import { hash, secret } from '../dist/protocol.js';
 
@@ -16,6 +16,8 @@ test('RotatingLogger splits log files by size using YYYYMMDD-HHmm.log format', a
   const temp = await mkdtemp(join(tmpdir(), 'rcm-logger-'));
   try {
     const logger = new RotatingLogger({ dir: temp, maxBytes: 1024, maxFiles: 2 });
+    logger.debug('debug-probe');
+    logger.warn('warn-probe');
     for (let i = 0; i < 40; i++) {
       logger.info(`line-${i}-${'x'.repeat(80)}`);
     }
@@ -24,6 +26,18 @@ test('RotatingLogger splits log files by size using YYYYMMDD-HHmm.log format', a
     for (const file of files) {
       assert.match(file, /^\d{8}-\d{4}\.log$/);
     }
+    const combined = (await Promise.all(files.map(file => readFile(join(temp, file), 'utf8')))).join('\n');
+    if (files.length === 1) {
+      assert.match(combined, /\[DEBUG\] debug-probe/);
+      assert.match(combined, /\[WARN\] warn-probe/);
+    }
+    const levelLogger = new RotatingLogger({ dir: join(temp, 'levels'), maxBytes: 4096, maxFiles: 1 });
+    levelLogger.debug('debug-entry');
+    levelLogger.warn('warn-entry');
+    const levelFiles = await readdir(join(temp, 'levels'));
+    const levelContent = await readFile(join(temp, 'levels', levelFiles[0]), 'utf8');
+    assert.match(levelContent, /\[DEBUG\] debug-entry/);
+    assert.match(levelContent, /\[WARN\] warn-entry/);
   } finally {
     await rm(temp, { recursive: true, force: true });
   }
@@ -282,6 +296,38 @@ test('Installer serves /install.sh, /install.ps1, /install/remote-windows.cmd an
     assert.ok(tgzRes.status === 200 || tgzRes.status === 302);
     assert.equal(tgzRes.headers.get('x-remote-command-version'), versionJson.version);
     await tgzRes.body?.cancel();
+
+    const standaloneZipRes = await fetch(localBase + '/install/plugin-package.zip');
+    assert.equal(standaloneZipRes.status, 200);
+    assert.equal(standaloneZipRes.headers.get('content-type'), 'application/zip');
+    assert.equal(standaloneZipRes.headers.get('content-disposition'), `attachment; filename="remote-command-package-${versionJson.version}.zip"`);
+    assert.equal(standaloneZipRes.headers.get('x-remote-command-version'), versionJson.version);
+    assert.equal(standaloneZipRes.headers.get('cache-control'), 'no-store');
+    assert.equal(standaloneZipRes.headers.get('x-content-type-options'), 'nosniff');
+    const standaloneZipBytes = Buffer.from(await standaloneZipRes.arrayBuffer());
+    assert.equal(standaloneZipBytes.readUInt32LE(0), 0x04034b50);
+    assert.equal(standaloneZipBytes.includes(Buffer.from('https://mcp.example.com/mcp', 'utf8')), true);
+
+    const limitedInstaller = new Installer(origin, {
+      rateLimiter: new RateLimiter({ rules: { install_tgz: { max: 1, windowMs: 60_000 } } })
+    });
+    const rlServer = createServer(async (req, res) => {
+      const url = new URL(req.url, origin);
+      if (await limitedInstaller.route(req, res, url)) return;
+      res.writeHead(404).end();
+    });
+    rlServer.listen(0, '127.0.0.1');
+    await once(rlServer, 'listening');
+    const rlBase = 'http://127.0.0.1:' + rlServer.address().port;
+    try {
+      const firstZip = await fetch(rlBase + '/install/plugin-package.zip');
+      assert.equal(firstZip.status, 200);
+      await firstZip.body?.cancel();
+      const secondZip = await fetch(rlBase + '/install/plugin-package.zip');
+      assert.equal(secondZip.status, 429);
+    } finally {
+      await new Promise(resolve => rlServer.close(resolve));
+    }
   } finally {
     await new Promise(resolve => server.close(resolve));
   }
@@ -470,6 +516,177 @@ test('Installer supports external INSTALL_TGZ_URL 302 offload and install_tgz pe
     assert.ok(Number(second.headers.get('retry-after')) >= 1);
   } finally {
     await new Promise(resolve => server.close(resolve));
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('Claude and Gemini default redirect hosts, allowed origins, spoofing rejection, and allowlist narrowing (#19)', async () => {
+  const origin = 'https://mcp.example.com';
+  const defaultOrigins = buildAllowedOrigins(origin);
+  assert.equal(defaultOrigins.has(origin), true);
+  assert.equal(defaultOrigins.has('https://chatgpt.com'), true);
+  assert.equal(defaultOrigins.has('https://platform.openai.com'), true);
+  assert.equal(defaultOrigins.has('https://claude.ai'), true);
+  assert.equal(defaultOrigins.has('https://claude.com'), true);
+  assert.equal(defaultOrigins.has('https://gemini.google.com'), true);
+  assert.equal(defaultOrigins.has('https://evil.example'), false);
+
+  const extendedOrigins = buildAllowedOrigins(origin, 'https://custom-a.example, https://custom-b.example');
+  assert.equal(extendedOrigins.has('https://custom-a.example'), true);
+  assert.equal(extendedOrigins.has('https://custom-b.example'), true);
+
+  for (const expectedHost of [
+    'chatgpt.com',
+    'platform.openai.com',
+    'claude.ai',
+    'claude.com',
+    'oauth-redirect.googleusercontent.com',
+    'gemini.google.com',
+    'vertexaisearch.cloud.google.com'
+  ]) {
+    assert.equal(DEFAULT_OAUTH_REDIRECT_HOSTS.includes(expectedHost), true);
+  }
+
+  const temp = await mkdtemp(join(tmpdir(), 'rcm-oauth-multi-'));
+  const store = new Store(join(temp, 'state.sqlite'));
+  const adminRes = store.createGoogleUser({
+    sub: 'sub-admin-19',
+    email: 'owner19@example.com',
+    displayName: 'Owner 19',
+    avatarUrl: null,
+    adminEmails: new Set(['owner19@example.com'])
+  });
+  assert.equal(adminRes.status, 'ok');
+  const dashToken = secret();
+  store.putAuth(dashToken, 'dashboard', 3_600_000, { userId: adminRes.user.id });
+
+  const defaultOAuth = new OAuth(store, {
+    origin,
+    ownerKey: secret()
+  });
+  const narrowedOAuth = new OAuth(store, {
+    origin,
+    ownerKey: secret(),
+    allowedRedirectHosts: new Set(['chatgpt.com'])
+  });
+
+  let activeOAuth = defaultOAuth;
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url, origin);
+    if (!await activeOAuth.route(req, res, url)) res.writeHead(404).end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const base = 'http://127.0.0.1:' + server.address().port;
+
+  try {
+    const validTargets = [
+      { name: 'Claude AI', uri: 'https://claude.ai/api/mcp/auth_callback' },
+      { name: 'Claude Com', uri: 'https://claude.com/api/mcp/auth_callback' },
+      { name: 'Gemini Consumer', uri: 'https://oauth-redirect.googleusercontent.com/r/remote-command' },
+      { name: 'Gemini Web', uri: 'https://gemini.google.com/oauth/callback' },
+      { name: 'Gemini Enterprise', uri: 'https://vertexaisearch.cloud.google.com/oauth-redirect' }
+    ];
+
+    for (const target of validTargets) {
+      const regRes = await fetch(base + '/oauth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          client_name: target.name,
+          redirect_uris: [target.uri]
+        })
+      });
+      assert.equal(regRes.status, 201, `expected DCR 201 for ${target.uri}`);
+      const reg = await regRes.json();
+
+      const verifier = secret() + secret();
+      const challenge = hash(verifier);
+      const authQuery = new URLSearchParams({
+        client_id: reg.client_id,
+        redirect_uri: target.uri,
+        response_type: 'code',
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
+        state: 'state-' + target.name.toLowerCase().replace(/\s+/g, '-'),
+        resource: origin + '/mcp',
+        scope: 'remote:use'
+      });
+      const authPage = await fetch(base + '/oauth/authorize?' + authQuery.toString(), {
+        headers: { Cookie: `__Host-rcm_dashboard=${dashToken}` }
+      });
+      assert.equal(authPage.status, 200);
+      const expectedOrigin = new URL(target.uri).origin;
+      assert.match(authPage.headers.get('content-security-policy'), new RegExp(`form-action 'self' ${expectedOrigin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+
+      const html = await authPage.text();
+      const formData = new URLSearchParams();
+      for (const [, k, v] of html.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]+)">/g)) {
+        formData.set(k, v);
+      }
+      assert.equal(formData.get('session_auth'), '1');
+
+      const authPost = await fetch(base + '/oauth/authorize', {
+        method: 'POST',
+        redirect: 'manual',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Cookie: `__Host-rcm_dashboard=${dashToken}`
+        },
+        body: formData
+      });
+      assert.equal(authPost.status, 303);
+      const callbackUrl = new URL(authPost.headers.get('location'));
+      assert.equal(callbackUrl.origin + callbackUrl.pathname, target.uri);
+      const code = callbackUrl.searchParams.get('code');
+      assert.ok(code);
+      assert.equal(callbackUrl.searchParams.get('iss'), origin);
+
+      const tokenRes = await fetch(base + '/oauth/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'authorization_code',
+          code,
+          redirect_uri: target.uri,
+          client_id: reg.client_id,
+          client_secret: reg.client_secret,
+          code_verifier: verifier,
+          resource: origin + '/mcp'
+        })
+      });
+      assert.equal(tokenRes.status, 200);
+      const tokens = await tokenRes.json();
+      assert.ok(tokens.access_token);
+      assert.ok(tokens.refresh_token);
+    }
+
+    for (const spoofedUri of [
+      'https://claude.ai.evil.example/api/mcp/auth_callback',
+      'https://evil-gemini.google.com/cb',
+      'https://notvertexaisearch.cloud.google.com/oauth-redirect'
+    ]) {
+      const blocked = await fetch(base + '/oauth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ redirect_uris: [spoofedUri] })
+      });
+      assert.equal(blocked.status, 400, `expected 400 for spoofed ${spoofedUri}`);
+      const payload = await blocked.json();
+      assert.equal(payload.error, 'invalid_redirect_uri');
+    }
+
+    activeOAuth = narrowedOAuth;
+    const narrowedBlocked = await fetch(base + '/oauth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ redirect_uris: ['https://claude.ai/api/mcp/auth_callback'] })
+    });
+    assert.equal(narrowedBlocked.status, 400);
+    assert.equal((await narrowedBlocked.json()).error, 'invalid_redirect_uri');
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    store.db.close();
     await rm(temp, { recursive: true, force: true });
   }
 });

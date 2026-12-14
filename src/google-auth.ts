@@ -41,12 +41,20 @@ export type GoogleAuthConfig = {
   rateLimiter?: RateLimiter;
 };
 
+const approveReturnToPattern = /^\/approve\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export function sanitizeReturnTo(raw: string | null | undefined): string {
   if (!raw) return '/manage';
   if (!raw.startsWith('/') || raw.startsWith('//') || raw.includes('\\') || /[\u0000-\u001f\u007f]/.test(raw)) {
     return '/manage';
   }
-  if (raw === '/manage' || raw.startsWith('/manage?') || raw.startsWith('/manage/') || raw.startsWith('/oauth/authorize?')) {
+  if (
+    raw === '/manage' ||
+    raw.startsWith('/manage?') ||
+    raw.startsWith('/manage/') ||
+    raw.startsWith('/oauth/authorize?') ||
+    approveReturnToPattern.test(raw)
+  ) {
     return raw;
   }
   return '/manage';

@@ -20,7 +20,14 @@ const phaseOneTests = allFiles
 
 function runNodeTests(files, timeoutMs, flags = []) {
   if (!files.length) return 0;
-  const result = spawnSync(process.execPath, ['--test', `--test-timeout=${timeoutMs}`, ...flags, ...files], { stdio: 'inherit' });
+  const result = spawnSync(
+    process.execPath,
+    ['--test', `--test-timeout=${timeoutMs}`, ...flags, ...files],
+    {
+      stdio: 'inherit',
+      env: { ...process.env, RCM_LANG: process.env.RCM_LANG ?? 'en' }
+    }
+  );
   if (result.error) throw result.error;
   if (result.signal) return 1;
   return result.status ?? 1;
