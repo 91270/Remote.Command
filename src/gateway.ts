@@ -92,6 +92,7 @@ const configuredMaxUserActive = boundedInt(env.RCM_MAX_USER_ACTIVE, maxUserActiv
 const configuredMaxUserWaiting = boundedInt(env.RCM_MAX_USER_WAITING, maxUserWaiting, 1, 2048, 'RCM_MAX_USER_WAITING');
 const taskLeaseMs = boundedInt(env.RCM_TASK_LEASE_MS, defaultTaskLeaseMs, 1000, maxTaskLifetimeMs, 'RCM_TASK_LEASE_MS');
 const mcpSessionTtlMinutes = boundedInt(env.RCM_MCP_SESSION_TTL_MINUTES, 24 * 60, 1, 43_200, 'RCM_MCP_SESSION_TTL_MINUTES');
+const debugLogging = /^(1|true|yes|debug)$/i.test((env.RCM_DEBUG ?? '').trim());
 const mcpSessions = new McpSessionDeviceStore({ ttlMs: mcpSessionTtlMinutes * 60_000 });
 const pendingResourceReads = new PendingResourceReadTracker({ ttlMs: Math.max(resultTtlMinutes, 10) * 60_000 });
 const stateFile = env.STATE_DB ?? 'state/gateway.sqlite';
@@ -369,6 +370,36 @@ function matchesVersionedUiResource(requestedUri: string, baseUri: string): bool
   const keys = [...query.keys()];
   return keys.length === 1 && keys[0] === 'v' && Boolean(query.get('v')?.trim());
 }
+function sanitizeResourceUriForLog(raw: string): string {
+  const clean = raw.split('?', 1)[0]!;
+  if (clean.startsWith(CORE_UI_PREFIX)) {
+    const qIndex = raw.indexOf('?');
+    if (qIndex < 0) return clean;
+    const v = new URLSearchParams(raw.slice(qIndex + 1)).get('v')?.trim();
+    return v ? `${clean}?v=${encodeURIComponent(v.slice(0, 48))}` : clean;
+  }
+  const schemeEnd = clean.indexOf(':');
+  return schemeEnd > 0 ? `${clean.slice(0, schemeEnd + 1)}//<redacted>` : '<redacted>';
+}
+function clipLogReason(err: unknown): string {
+  return errorText(err).replace(/\s+/g, ' ').trim().slice(0, 160);
+}
+function shortSessionId(id?: string): string {
+  return id ? id.slice(0, 8) : 'none';
+}
+function logSyncActivity(
+  deviceId: string,
+  updatesCount: number,
+  reply: { jobs: unknown[]; cancel: unknown[]; ack: unknown[] }
+) {
+  if (!debugLogging) return;
+  if (updatesCount > 0 || reply.jobs.length > 0 || reply.cancel.length > 0 || reply.ack.length > 0) {
+    logger.debug(
+      `Device sync device=${deviceId.slice(0, 8)} updates=${updatesCount} jobs=${reply.jobs.length} cancel=${reply.cancel.length} ack=${reply.ack.length}`,
+      true
+    );
+  }
+}
 function resolveDeviceResourceUri(requestedUri: string, availableResources: Array<{ uri: string }>): string | undefined {
   const clean = requestedUri.split('?', 1)[0]!;
   return availableResources.find(resource => resource.uri === requestedUri || resource.uri === clean)?.uri;
@@ -510,19 +541,32 @@ function mcp(auth: McpAuthContext, mcpSessionId?: string) {
       instruction: `REQUIRED NEXT STEP: Immediately call show_approval_card with {"call_id":"${task.id}"} BEFORE replying to the user so the interactive approval card renders in chat. After show_approval_card renders, keep your reply to one short sentence without repeating the command or adding a duplicate approval link (only share approval_url in text if show_approval_card is unavailable). After approval, call get_tool_result with call_id instead of repeating the tool call.`
     };
   }
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: availableTools() }));
-  server.setRequestHandler(ListResourcesRequestSchema, async () => ({
-    resources: [
+  server.setRequestHandler(ListToolsRequestSchema, async () => {
+    const tools = availableTools();
+    if (debugLogging) {
+      logger.debug(`MCP tools/list session=${shortSessionId(mcpSessionId)} device=${preferredCatalogDeviceId()?.slice(0, 8) ?? 'default'} count=${tools.length}`, true);
+    }
+    return { tools };
+  });
+  server.setRequestHandler(ListResourcesRequestSchema, async () => {
+    const resources = [
       ...catalogForSession().resources.map(resource => ({
         ...resource,
         uri: withResourceVersion(resource.uri)
       })),
       reviewResource,
       approvalCardResource
-    ]
-  }));
+    ];
+    if (debugLogging) {
+      logger.debug(`MCP resources/list session=${shortSessionId(mcpSessionId)} count=${resources.length}`, true);
+    }
+    return { resources };
+  });
   server.setRequestHandler(ListResourceTemplatesRequestSchema, async () => ({ resourceTemplates: [] }));
   server.setRequestHandler(ReadResourceRequestSchema, async ({ params }, { signal }) => {
+    const startedAt = Date.now();
+    const safeUri = sanitizeResourceUriForLog(params.uri);
+    const readResource = async () => {
     if (matchesVersionedUiResource(params.uri, reviewBaseUri)) return { contents: [{ uri: params.uri, mimeType: reviewMime, text: reviewHtml }] };
     if (matchesVersionedUiResource(params.uri, approvalCardBaseUri)) return { contents: [{ uri: params.uri, mimeType: reviewMime, text: approvalCardHtml }] };
     const device = selectedDevice();
@@ -657,8 +701,21 @@ function mcp(auth: McpAuthContext, mcpSessionId?: string) {
     store.markBackground(submitted.id);
     pendingResourceReads.releaseWaiter(scope, submitted.id);
     throwNonSucceededResourceError(task);
+    };
+    try {
+      const resourceResult = await readResource();
+      if (debugLogging) {
+        logger.debug(`MCP resources/read ok session=${shortSessionId(mcpSessionId)} uri=${safeUri} (${Date.now() - startedAt}ms)`, true);
+      }
+      return resourceResult;
+    } catch (err) {
+      logger.warn(`MCP resource error session=${shortSessionId(mcpSessionId)} uri=${safeUri} err=${clipLogReason(err)}`, true);
+      throw err;
+    }
   });
   server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => {
+    const startedAt = Date.now();
+    const callResult = await (async () => {
     try {
       const arg = params.arguments ?? {};
       if (params.name === 'shutdown') {
@@ -886,7 +943,16 @@ function mcp(auth: McpAuthContext, mcpSessionId?: string) {
         throw new Error('Choose a device using device_id or select_device after calling list_devices.');
       }
       throw new Error('Unknown tool.');
-    } catch (e) { return result({ error: errorText(e) }, true); }
+    } catch (e) {
+      logger.warn(`MCP tool error session=${shortSessionId(mcpSessionId)} tool=${params.name} err=${clipLogReason(e)}`, true);
+      return result({ error: errorText(e) }, true);
+    }
+    })();
+    if (debugLogging) {
+      const isErr = Boolean((callResult as { isError?: unknown } | undefined)?.isError);
+      logger.debug(`MCP tools/call session=${shortSessionId(mcpSessionId)} tool=${params.name} isError=${isErr} (${Date.now() - startedAt}ms)`, true);
+    }
+    return callResult;
   });
   return server;
 }
@@ -894,8 +960,30 @@ const key = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 let draining = false;
 const server = createServer({ requestTimeout: 65000, headersTimeout: 10000 }, async (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
+  const reqStartedAt = Date.now();
+  let reqPathname = '/';
+  try {
+    reqPathname = new URL(req.url ?? '/', origin).pathname;
+  } catch { /* fallback '/' */ }
+  res.once('finish', () => {
+    const status = res.statusCode;
+    if ((reqPathname === '/healthz' || reqPathname === '/readyz') && status < 400) return;
+    const durationMs = Date.now() - reqStartedAt;
+    const method = req.method ?? 'GET';
+    const originSuffix = status === 403 && typeof req.headers.origin === 'string' && req.headers.origin
+      ? ` origin=${req.headers.origin.slice(0, 120)}`
+      : '';
+    if (status >= 500) {
+      logger.error(`HTTP ${status} ${method} ${reqPathname} (${durationMs}ms)`, true);
+    } else if (status >= 400) {
+      logger.warn(`HTTP ${status} ${method} ${reqPathname} (${durationMs}ms)${originSuffix}`, true);
+    } else if (debugLogging) {
+      logger.debug(`HTTP ${status} ${method} ${reqPathname} (${durationMs}ms)`, true);
+    }
+  });
   try {
     const url = new URL(req.url ?? '/', origin);
+    reqPathname = url.pathname;
     if (url.origin !== origin || req.headers.origin && !origins.has(req.headers.origin))
       throw new HttpError(403, 'Origin not allowed.');
     if (req.method === 'GET' && url.pathname === '/healthz') return json(res, 200, { ok: true });
@@ -946,6 +1034,7 @@ const server = createServer({ requestTimeout: 65000, headersTimeout: 10000 }, as
         initialReply.cancel.length > 0 ||
         initialReply.ack.length > 0;
       if (effectiveWaitMs <= 0 || draining || hasImmediatePayload) {
+        logSyncActivity(dev.id, p.updates.length, initialReply);
         return json(res, 200, initialReply);
       }
 
@@ -973,7 +1062,11 @@ const server = createServer({ requestTimeout: 65000, headersTimeout: 10000 }, as
         }
         if (!store.deviceByToken(token)) return json(res, 401, { error: 'Device is not authorized.' });
         const fresh = store.sync(dev.id, p.boot, p.platform, [], undefined, true, undefined, p.agentVersion, p.appliedPolicyRevision);
-        return fresh ? json(res, 200, fresh) : json(res, 409, { error: 'Agent instance was replaced or revoked.' });
+        if (fresh) {
+          logSyncActivity(dev.id, 0, fresh);
+          return json(res, 200, fresh);
+        }
+        return json(res, 409, { error: 'Agent instance was replaced or revoked.' });
       } finally {
         res.off('close', onClose);
       }
@@ -1034,10 +1127,17 @@ const cleanup = setInterval(() => {
 cleanup.unref();
 server.listen(Number(env.PORT ?? 8787), bindHost, () => {
   logger.info(`Gateway listening at ${JSON.stringify(server.address())}`, true);
+  if (debugLogging) {
+    logger.debug(
+      `Gateway debug logging enabled (RCM_DEBUG=1; origin=${origin}, trustProxy=${env.TRUST_PROXY === '1'}, allowedOrigins=${origins.size}, resultTtlMinutes=${resultTtlMinutes})`,
+      true
+    );
+  }
 });
 function shutdown() {
   if (draining) return;
   draining = true;
+  logger.info('Gateway shutting down...', true);
   eventLoopMonitor.disable();
   syncHub.wakeAll('shutdown');
   clearInterval(cleanup);

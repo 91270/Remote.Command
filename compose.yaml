@@ -15,6 +15,8 @@ services:
       ADMIN_GOOGLE_EMAILS: ${ADMIN_GOOGLE_EMAILS:-}
       # 部署在宿主机 Nginx 等反向代理后时建议开启，用于限流识别真实客户端 IP / Enable behind a trusted reverse proxy
       TRUST_PROXY: ${TRUST_PROXY:-}
+      # 可选：设为 1 在容器日志中输出脱敏后的 HTTP / MCP 调试日志 / Optional: set to 1 for sanitized HTTP & MCP debug logs
+      RCM_DEBUG: ${RCM_DEBUG:-}
       # 可选：数据保留策略 / Optional retention policies
       RCM_TASK_RETENTION_DAYS: ${RCM_TASK_RETENTION_DAYS:-}
       RCM_AUDIT_RETENTION_DAYS: ${RCM_AUDIT_RETENTION_DAYS:-}

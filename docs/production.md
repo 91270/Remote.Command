@@ -308,6 +308,7 @@ docker compose up -d --wait gateway
 | 每账号运行和排队上限 | 8 / 128 | `RCM_MAX_USER_ACTIVE` / `RCM_MAX_USER_WAITING` |
 | 每账号 MCP 请求 | 600 次/分钟 | `RCM_MCP_RATE_LIMIT_PER_MIN` |
 | 每账号控制台请求 | 180 次/分钟 | `RCM_DASHBOARD_RATE_LIMIT_PER_MIN` |
+| 调试日志 | 关闭（默认仅输出启动、停机与错误） | `RCM_DEBUG` |
 
 时间变量以名称末尾的单位为准。将 `RCM_RESULT_TTL_MINUTES` 设为 `0` 仅关闭结果正文的自动定期清理（结果随 7 天调用摘要保留），调用参数仍会在任务进入终态时立即清空。会话设备选择是开发版功能，当前 Compose 模板未转发该变量。自定义图标用 `MCP_ICON_URL`，用 `INSTALL_TGZ_URL` 可将安装包下载重定向到外部存储。
 

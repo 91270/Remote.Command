@@ -16,6 +16,8 @@ test('RotatingLogger splits log files by size using YYYYMMDD-HHmm.log format', a
   const temp = await mkdtemp(join(tmpdir(), 'rcm-logger-'));
   try {
     const logger = new RotatingLogger({ dir: temp, maxBytes: 1024, maxFiles: 2 });
+    logger.debug('debug-probe');
+    logger.warn('warn-probe');
     for (let i = 0; i < 40; i++) {
       logger.info(`line-${i}-${'x'.repeat(80)}`);
     }
@@ -24,6 +26,18 @@ test('RotatingLogger splits log files by size using YYYYMMDD-HHmm.log format', a
     for (const file of files) {
       assert.match(file, /^\d{8}-\d{4}\.log$/);
     }
+    const combined = (await Promise.all(files.map(file => readFile(join(temp, file), 'utf8')))).join('\n');
+    if (files.length === 1) {
+      assert.match(combined, /\[DEBUG\] debug-probe/);
+      assert.match(combined, /\[WARN\] warn-probe/);
+    }
+    const levelLogger = new RotatingLogger({ dir: join(temp, 'levels'), maxBytes: 4096, maxFiles: 1 });
+    levelLogger.debug('debug-entry');
+    levelLogger.warn('warn-entry');
+    const levelFiles = await readdir(join(temp, 'levels'));
+    const levelContent = await readFile(join(temp, 'levels', levelFiles[0]), 'utf8');
+    assert.match(levelContent, /\[DEBUG\] debug-entry/);
+    assert.match(levelContent, /\[WARN\] warn-entry/);
   } finally {
     await rm(temp, { recursive: true, force: true });
   }

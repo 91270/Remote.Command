@@ -308,6 +308,7 @@ docker compose up -d --wait gateway
 | Running / queued per account | 8 / 128 | `RCM_MAX_USER_ACTIVE` / `RCM_MAX_USER_WAITING` |
 | MCP per account | 600/min | `RCM_MCP_RATE_LIMIT_PER_MIN` |
 | Console per account | 180/min | `RCM_DASHBOARD_RATE_LIMIT_PER_MIN` |
+| Debug logging | Off (startup, shutdown, and errors only) | `RCM_DEBUG` |
 
 Use the time unit in each variable name. Setting `RCM_RESULT_TTL_MINUTES` to `0` only disables automatic periodic purging of result bodies (kept until the 7-day call summary expires), while original arguments are always cleared immediately upon task completion, cancellation, or recovery. Session device selection is a development feature and the Compose template does not forward its variable. Use `MCP_ICON_URL` for a custom icon and `INSTALL_TGZ_URL` to redirect package downloads to external storage.
 

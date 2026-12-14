@@ -3035,4 +3035,87 @@ test('Gateway resolves tools against the explicit or session-selected device cat
     await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
+
+test('Gateway logs 4xx/MCP errors by default and emits sanitized HTTP/MCP debug logs under RCM_DEBUG=1', { timeout: 30000 }, async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'rcm-e2e-debug-'));
+  const db = join(temp, 'gw.sqlite');
+  const p = await port();
+  const origin = `http://127.0.0.1:${p}`;
+  let gateway;
+  let client;
+  try {
+    const seedStore = new Store(db);
+    const uRes = seedStore.createGoogleUser({
+      sub: 'e2e-dbg-u1',
+      email: 'dbg1@example.com',
+      displayName: 'Debug User',
+      avatarUrl: null,
+      adminEmails: new Set(['dbg1@example.com'])
+    });
+    assert.equal(uRes.status, 'ok');
+    const accessTok = secret();
+    seedStore.putAuth(accessTok, 'access', 3_600_000, { userId: uRes.user.id, scope: 'remote:use' });
+    seedStore.db.close();
+
+    gateway = start(['dist/gateway.js'], {
+      env: {
+        ...process.env,
+        STATE_DB: db,
+        PUBLIC_ORIGIN: origin,
+        ALLOW_INSECURE_LOOPBACK: '1',
+        PORT: String(p),
+        BIND_HOST: '127.0.0.1',
+        OWNER_KEY: secret(),
+        GOOGLE_CLIENT_ID: 'fixture-google-client',
+        GOOGLE_CLIENT_SECRET: 'fixture-google-secret',
+        RCM_DEBUG: '1'
+      }
+    });
+    await until(async () => (await fetch(`${origin}/readyz`)).ok);
+    await fetch(`${origin}/healthz`);
+
+    const blocked = await fetch(`${origin}/mcp`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://evil.example',
+        Authorization: `Bearer ${accessTok}`
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
+    });
+    assert.equal(blocked.status, 403);
+
+    client = new Client({ name: 'e2e-dbg-client', version: '1.0.0' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`${origin}/mcp`), {
+      requestInit: { headers: { Authorization: `Bearer ${accessTok}` } }
+    }));
+
+    await client.listTools();
+    await client.readResource({ uri: 'ui://remote-command/approval-card.html' });
+    await assert.rejects(client.readResource({ uri: 'ui://remote-command/approval-card.html?secret=supersecret' }));
+    await client.callTool({ name: 'list_devices', arguments: {} });
+    const missingCard = await client.callTool({
+      name: 'show_approval_card',
+      arguments: { call_id: '11111111-1111-4111-8111-111111111111' }
+    });
+    assert.equal(missingCard.isError, true);
+
+    await until(() => gateway.output().includes('MCP tool error'));
+    const out = gateway.output();
+    assert.match(out, /\[DEBUG\] Gateway debug logging enabled \(RCM_DEBUG=1;/);
+    assert.match(out, /HTTP 403 POST \/mcp .*origin=https:\/\/evil\.example/);
+    assert.match(out, /\[DEBUG\] MCP tools\/list /);
+    assert.match(out, /\[DEBUG\] MCP resources\/read ok .*uri=ui:\/\/remote-command\/approval-card\.html/);
+    assert.match(out, /MCP resource error .*uri=ui:\/\/remote-command\/approval-card\.html/);
+    assert.match(out, /MCP tool error .*tool=show_approval_card/);
+    assert.equal(out.includes('HTTP 200 GET /healthz'), false);
+    assert.equal(out.includes('HTTP 200 GET /readyz'), false);
+    assert.equal(out.includes(accessTok), false);
+    assert.equal(out.includes('supersecret'), false);
+  } finally {
+    await client?.close().catch(() => {});
+    await stop(gateway);
+    await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
 });
