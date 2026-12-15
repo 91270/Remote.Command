@@ -5,7 +5,7 @@ export const FREE_QUOTA = 10000;
 export const terminalStates = new Set(['succeeded', 'failed', 'denied', 'cancelled', 'timed_out', 'interrupted']);
 
 export const labels = {
-  queued: '排队中', dispatched: '已派发', awaiting_approval: '待确认', running: '运行中',
+  queued: '排队中', dispatched: '已派发', awaiting_approval: '待审批', running: '运行中',
   succeeded: '已完成', failed: '失败', denied: '已拒绝', cancelled: '已取消', timed_out: '已超时', interrupted: '已中断'
 };
 
@@ -15,17 +15,17 @@ export const remoteApprovalModeOptions = [
   {
     value: 'full',
     label: '完全访问',
-    description: '工作区内外均直接执行，无需审批'
+    description: '工作区内外均无需控制台审批'
   },
   {
     value: 'smart',
     label: '帮我审批',
-    description: '工作区内自动判断风险，访问工作区外目录前需审批'
+    description: '工作区和信任目录内按风险判断，其他目录每次都需批准'
   },
   {
     value: 'ask',
     label: '请求批准',
-    description: '所有操作在执行前均需人工确认'
+    description: '每次操作都需你批准'
   }
 ];
 
@@ -38,16 +38,16 @@ export const remoteApprovalModeLabels = {
 export const platformNames = { darwin: 'macOS', win32: 'Windows', linux: 'Linux', android: 'Android' };
 
 export const panels = {
-  devices: ['我的设备', '将 AI 客户端连接到本地设备，按目录与审批方式管控访问范围。'],
-  usage: ['用量统计', '查看本月与近 30 天的调用趋势、工具分布与额度使用情况。'],
-  plan: ['套餐额度', '查看当前套餐与每月调用额度，也可使用兑换码升级。'],
-  activity: ['操作记录', '查看工具调用记录、审批情况与安全日志。'],
-  settings: ['账号设置', '管理账号信息、界面主题与已授权的 AI 客户端。'],
-  'admin-overview': ['运行概览', '查看服务运行状态，以及用户、设备、调用量与邀请码概况。'],
-  'admin-users': ['用户管理', '管理用户账号状态、登录会话与每月调用额度。'],
-  'admin-codes': ['邀请兑换', '生成和管理注册邀请码、套餐兑换码，并查看使用记录。'],
-  'admin-fleet': ['设备监控', '查看全部设备在线状态、客户端版本与全站操作日志。'],
-  'admin-policy': ['系统设置', '设置注册方式、默认月度额度与调用结果保留时长。']
+  devices: ['我的设备', '管理已配对的设备及其审批方式。'],
+  usage: ['用量统计', '了解调用趋势和本月额度使用情况。'],
+  plan: ['套餐额度', '核对剩余额度，或使用兑换码升级。'],
+  activity: ['操作记录', '处理待审批请求，追踪调用结果。'],
+  settings: ['账号设置', '更改界面外观或取消客户端授权。'],
+  'admin-overview': ['运行概览', '关注服务状态和全站用量变化。'],
+  'admin-users': ['用户管理', '调整用户的访问权限和月度额度。'],
+  'admin-codes': ['邀请兑换', '发放注册邀请码和套餐兑换码。'],
+  'admin-fleet': ['设备监控', '排查设备连接问题和异常操作。'],
+  'admin-policy': ['系统设置', '设置注册方式、默认额度和结果保留时间。']
 };
 
 export const tierLabels = {
@@ -153,6 +153,9 @@ export const auditDetailKeyLabels = {
 };
 
 export const auditValueLabels = {
+  client: '无需额外确认',
+  'exec-only': '执行命令前确认',
+  strict: '写入和执行命令前确认',
   full: '完全访问',
   smart: '帮我审批',
   ask: '请求批准',

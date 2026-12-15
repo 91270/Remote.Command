@@ -2,13 +2,16 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="color-scheme" content="light dark">
-  <title>Remote.Command · 让 ChatGPT 安全直连你的电脑</title>
+  <title>Remote.Command · 用 ChatGPT 访问你的电脑</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="icon" href="/icon.png" type="image/png" sizes="256x256">
   <link rel="icon" href="/favicon.ico" sizes="any">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <script src="/manage/assets/theme-init.js"></script>
+  <link rel="stylesheet" href="/manage/assets/tokens.css">
+  <link rel="stylesheet" href="/manage/assets/components.css">
   <link rel="stylesheet" href="/assets/landing.css">
   <script src="/assets/landing.js" defer></script>
 </head>
@@ -16,17 +19,16 @@
   <header class="site-nav">
     <div class="nav-inner">
       <a class="brand" href="/">
-        <span class="brand-mark" aria-hidden="true">RC</span>
+        <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none"><path d="M4.5 4.5 8 8l-3.5 3.5M9 11.5h3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
         <span class="brand-name">Remote.Command</span>
       </a>
       <nav class="nav-links" aria-label="主导航">
-        <a href="#features">功能特性</a>
         <a href="#workflow">快速上手</a>
-        <a href="#pricing">套餐方案</a>
-        <a href="#security">安全隐私</a>
+        <a href="#security">访问权限</a>
+        <a href="#pricing">套餐额度</a>
       </nav>
       <div class="nav-actions">
-        <button id="theme-toggle" class="icon-pill" type="button" aria-label="切换浅色或深色主题" title="切换外观主题">
+        <button id="theme-toggle" class="icon-button" type="button" aria-label="切换浅色或深色主题" title="切换外观主题">
           <svg class="theme-icon icon-sun" viewBox="0 0 18 18" width="16" height="16" fill="none" aria-hidden="true">
             <circle cx="9" cy="9" r="3.2" stroke="currentColor" stroke-width="1.5"/>
             <path d="M9 1.75v1.5M9 14.75v1.5M1.75 9h1.5M14.75 9h1.5M3.88 3.88l1.06 1.06M13.06 13.06l1.06 1.06M14.12 3.88l-1.06 1.06M4.94 13.06l-1.06 1.06" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
@@ -35,169 +37,72 @@
             <path d="M14.8 10.9A6 6 0 0 1 7.1 3.2a6 6 0 1 0 7.7 7.7Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
           </svg>
         </button>
-        <a id="nav-cta" class="btn-primary btn-sm" href="/manage">进入控制台</a>
+        <a id="nav-cta" class="button-link secondary" href="/manage">进入控制台</a>
       </div>
     </div>
   </header>
 
   <main>
     <section class="hero">
-      <div class="hero-inner">
-        <span class="eyebrow">MCP Gateway · 无需公网端口 · 灵活审批管控</span>
-        <h1>让 ChatGPT 安全直连<br>你的每一台电脑。</h1>
-        <p class="hero-sub">无需公网 IP 或复杂隧道配置。在电脑上运行一行命令，即可让 ChatGPT 读写文件、检索代码与执行终端操作，并按工作区与审批方式把控访问边界。</p>
+      <div>
+        <h1>用 ChatGPT 访问你的电脑</h1>
+        <p>在手机或浏览器里查找文件、阅读代码、运行命令。电脑主动连接服务，无需公网 IP，也不用开放入站端口。</p>
         <div class="hero-cta">
-          <a id="hero-primary-cta" class="btn-primary btn-lg" href="/auth/google/start?return_to=%2Fmanage">使用 Google 账号开始</a>
-          <a class="btn-secondary btn-lg" href="#workflow">查看 3 步接入</a>
-        </div>
-
-        <div class="hero-showcase" aria-label="产品连接架构预览">
-          <div class="showcase-bar">
-            <span class="dot red"></span><span class="dot yellow"></span><span class="dot green"></span>
-            <span class="showcase-title">Remote.Command · 实时加密隧道</span>
-          </div>
-          <div class="showcase-body">
-            <div class="flow-node">
-              <span class="node-badge">网页 / 手机端</span>
-              <strong>ChatGPT</strong>
-              <small>HTTPS + OAuth 2.0 DCR</small>
-            </div>
-            <div class="flow-arrow" aria-hidden="true"></div>
-            <div class="flow-node accent">
-              <span class="node-badge">中继网关</span>
-              <strong>MCP Gateway</strong>
-              <small>账号隔离 · 日志审计 · 额度管理</small>
-            </div>
-            <div class="flow-arrow" aria-hidden="true"></div>
-            <div class="flow-node">
-              <span class="node-badge online">Desktop Agent</span>
-              <strong>Mac / Windows / Linux</strong>
-              <small>25+ 工具 · 按需审批</small>
-            </div>
-          </div>
+          <a id="hero-primary-cta" class="button-link primary" href="/auth/google/start?return_to=%2Fmanage"><svg viewBox="0 0 18 18" width="16" height="16" aria-hidden="true"><path fill="#fff" d="M17.64 9.2c0-.64-.06-1.25-.16-1.84H9v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.92c1.7-1.57 2.68-3.88 2.68-6.62z"/><path fill="#fff" fill-opacity=".88" d="M9 18c2.43 0 4.47-.8 5.96-2.18l-2.92-2.26c-.8.54-1.84.86-3.04.86-2.34 0-4.33-1.58-5.04-3.71H.96v2.33A9 9 0 0 0 9 18z"/><path fill="#fff" fill-opacity=".75" d="M3.96 10.71A5.41 5.41 0 0 1 3.68 9c0-.59.1-1.17.28-1.71V4.96H.96A9 9 0 0 0 0 9c0 1.45.35 2.83.96 4.04l3-2.33z"/><path fill="#fff" fill-opacity=".92" d="M9 3.58c1.32 0 2.51.45 3.44 1.35l2.58-2.59C13.46.89 11.43 0 9 0A9 9 0 0 0 .96 4.96l3 2.33C4.67 5.16 6.66 3.58 9 3.58z"/></svg>使用 Google 账号继续</a>
+          <a class="hero-secondary-link" href="#workflow">了解接入步骤 ↓</a>
         </div>
       </div>
+      <figure class="preview-card">
+        <div class="preview-head">
+          <figcaption>使用示例</figcaption>
+          <span class="preview-status"><i aria-hidden="true"></i>工作电脑 · 在线</span>
+        </div>
+        <blockquote>列出工作电脑上最近修改的项目文件，不要修改内容。</blockquote>
+        <div class="route" aria-label="ChatGPT 通过 Remote.Command 连接工作电脑">
+          <span class="route-node">ChatGPT</span>
+          <i></i>
+          <span class="route-node is-hub">Remote.Command</span>
+          <i></i>
+          <span class="route-node">工作电脑</span>
+        </div>
+        <ul class="files">
+          <li><code>src/dashboard.ts</code><span>今天 10:24</span></li>
+          <li><code>web/index.html</code><span>今天 09:52</span></li>
+          <li><code>README.md</code><span>昨天 18:30</span></li>
+        </ul>
+      </figure>
     </section>
 
-    <section id="features" class="section">
-      <div class="container">
-        <div class="section-head">
-          <h2>面向真实开发工作流。</h2>
-          <p>集成完整的文件、搜索与终端工具，在保持开箱即用的同时提供明确的审批边界。</p>
-        </div>
-        <div class="bento-grid">
-          <article class="bento-card span-2">
-            <span class="bento-tag">无需开放端口</span>
-            <h3>主动外连网关，适应多种网络环境</h3>
-            <p>目标电脑只需可正常访问公网 HTTPS 443 端口即可连接，适用公司内网、家用宽带与云服务器，网络恢复后自动重连。</p>
-          </article>
-          <article class="bento-card">
-            <span class="bento-tag green">目录与审批</span>
-            <h3>三种审批方式按需控制</h3>
-            <p>支持「完全访问」「帮我审批」与「请求批准」；默认以工作区为起点，工作区外访问与高风险操作可由你随时审批。</p>
-          </article>
-          <article class="bento-card">
-            <span class="bento-tag">完整工具集</span>
-            <h3>覆盖文件、终端与全文检索</h3>
-            <p>支持文本、图片、Excel、DOCX、PDF 读写、精准代码修改、ripgrep 检索与持久终端会话。</p>
-          </article>
-          <article class="bento-card span-2">
-            <span class="bento-tag">多设备协同</span>
-            <h3>一个账号统一管理多台电脑</h3>
-            <p>在 ChatGPT 对话中可随时切换在线设备，在控制台查看设备状态、调用记录、额度用量或随时停用设备。</p>
-          </article>
-        </div>
-      </div>
+    <section id="workflow">
+      <h2>连接第一台设备</h2>
+      <ol class="steps">
+        <li><h3>登录控制台</h3><p>使用 Google 账号登录。首次注册如需邀请码，请联系管理员。</p></li>
+        <li><h3>添加设备</h3><p>在「我的设备」中选择「添加设备」，在电脑上运行安装命令，核对配对码并选择审批方式。</p></li>
+        <li><h3>连接 ChatGPT</h3><p>复制 MCP 地址，在 ChatGPT 中添加连接并选择 OAuth。核对账号后确认授权。</p></li>
+      </ol>
     </section>
-
-    <section id="workflow" class="section section-alt">
-      <div class="container">
-        <div class="section-head">
-          <h2>三步完成接入。</h2>
-          <p>无需手动填写 Client ID 或 Secret，全程自动化完成。</p>
-        </div>
-        <div class="steps-grid">
-          <article class="step-card">
-            <span class="step-num">01</span>
-            <h3>使用 Google 登录</h3>
-            <p>通过 Google 账号一键登录控制台，每个用户拥有独立隔离的设备与审计空间。</p>
-          </article>
-          <article class="step-card">
-            <span class="step-num">02</span>
-            <h3>运行一行安装命令</h3>
-            <p>在 macOS、Windows 或 Linux 终端运行控制台提供的专属命令，自动配置运行环境并核对短码完成配对。</p>
-          </article>
-          <article class="step-card">
-            <span class="step-num">03</span>
-            <h3>在 ChatGPT 中连接</h3>
-            <p>在 ChatGPT 中填入控制台提供的连接地址，完成 OAuth 授权后，即可用网页或手机端直接操作电脑。</p>
-          </article>
-        </div>
+    <section id="security">
+      <div>
+        <h2>按设备设置审批方式</h2>
+        <p>可随时更改审批方式、停用设备或取消 AI 客户端授权。设备上的配置和凭据保护始终生效。</p>
       </div>
+      <dl class="mode-list">
+        <div><dt><span class="mode-dot is-full" aria-hidden="true"></span>完全访问 <small class="default-tag">默认</small></dt><dd>工作区内外均无需控制台审批。</dd></div>
+        <div><dt><span class="mode-dot is-smart" aria-hidden="true"></span>帮我审批</dt><dd>工作区和信任目录内按风险判断。其他目录每次都需批准，且无法记住规则。</dd></div>
+        <div><dt><span class="mode-dot is-ask" aria-hidden="true"></span>请求批准</dt><dd>每次读写文件或执行命令前都需你批准。</dd></div>
+      </dl>
     </section>
-
-    <section id="pricing" class="section">
-      <div class="container">
-        <div class="section-head">
-          <h2>清晰透明的套餐方案。</h2>
-          <p>按你的使用强度自由选择，随时可升级。</p>
-        </div>
-        <div class="pricing-grid">
-          <article class="price-card">
-            <div class="price-head">
-              <h3>Free</h3>
-              <p class="price-num"><span>$0</span> / 月</p>
-            </div>
-            <ul class="price-list">
-              <li>每月 <strong>10,000 次</strong>设备调用（每月 1 日重置）</li>
-              <li>支持 ChatGPT 网页与手机端直连，兼容标准 MCP 远程接入</li>
-              <li>多设备管理、工作区规则与按需审批</li>
-              <li>用量统计面板与 80% 额度提醒</li>
-            </ul>
-            <a class="btn-secondary btn-block" href="/manage">免费开始使用</a>
-          </article>
-          <article class="price-card featured">
-            <div class="price-head">
-              <div class="price-title-row">
-                <h3>Pro</h3>
-                <span class="badge-pro">推荐</span>
-              </div>
-              <p class="price-num"><span>不限次数</span></p>
-            </div>
-            <ul class="price-list">
-              <li><strong>不限次数</strong>月度工具调用，自动化任务不中断</li>
-              <li>支持全部功能与多台在线设备协同</li>
-              <li>支持兑换码快速开通与续期管理</li>
-              <li>优先支持更多 AI 客户端接入</li>
-            </ul>
-            <a class="btn-primary btn-block" href="/manage">进入控制台升级</a>
-          </article>
-        </div>
+    <section id="pricing">
+      <div>
+        <h2>套餐额度</h2>
+        <p>两种套餐均支持多台设备和不同的 AI 客户端，包括 ChatGPT、Claude 和 Gemini。</p>
       </div>
-    </section>
-
-    <section id="security" class="section section-alt">
-      <div class="container">
-        <div class="security-banner">
-          <div>
-            <h2>你的电脑，始终由你掌控。</h2>
-            <p>默认工作区与目录信任范围均在本机执行；任何时候都可以在控制台切换审批方式、停用设备或取消 AI 客户端授权。</p>
-          </div>
-          <a class="btn-primary btn-lg" href="/manage">进入控制台</a>
-        </div>
-      </div>
+      <dl class="pricing-list">
+        <div><dt>Free</dt><dd>默认每月 10,000 次调用，实际额度以控制台为准。每月 1 日 00:00 UTC 重置。</dd></div>
+        <div><dt>Pro</dt><dd>不限次数。可在「套餐额度」中使用兑换码开通或续期。</dd></div>
+      </dl>
     </section>
   </main>
-
-  <footer class="site-footer">
-    <div class="footer-inner">
-      <span>Remote.Command · Self-Hosted MCP Gateway</span>
-      <div class="footer-links">
-        <a href="#workflow">快速上手</a>
-        <a href="#security">安全隐私</a>
-        <a href="/manage">控制台</a>
-      </div>
-    </div>
-  </footer>
+  <footer><span>Remote.Command</span><a href="/manage">进入控制台 →</a></footer>
 </body>
 </html>

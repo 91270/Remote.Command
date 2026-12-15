@@ -53,6 +53,7 @@ export function renderQuotaAndUsage(monthlyCalls, softQuota = null, planQuota = 
   // Sidebar quota card
   byId('sidebar-quota-pct').textContent = useSoftForPrimary ? `${softPct}%` : (isPro ? 'Pro' : `${planPct}%`);
   const sFill = byId('sidebar-quota-fill');
+  if (sFill.parentElement) sFill.parentElement.hidden = isPro && !hasSoft;
   sFill.style.width = barWidth;
   sFill.className = barClass;
   byId('sidebar-quota-text').textContent = useSoftForPrimary
@@ -61,36 +62,33 @@ export function renderQuotaAndUsage(monthlyCalls, softQuota = null, planQuota = 
       ? `${monthlyCalls.toLocaleString()} 次 · 不限次数`
       : `${freeUsed.toLocaleString()} / ${freeLimit.toLocaleString()} 本月`;
   const softSummarySuffix = !isPro && hasSoft
-    ? ` · 软配额 ${softQuota.used.toLocaleString()}/${softQuota.limit.toLocaleString()}（${softPct}%）`
+    ? ` · 用量提醒 ${softQuota.used.toLocaleString()}/${softQuota.limit.toLocaleString()}（${softPct}%）`
     : '';
   byId('sidebar-quota-reset').textContent = useSoftForPrimary
-    ? `软配额提醒（不限制调用）· ${resetLabel} 重置`
+    ? `用量提醒（不限制调用）· ${resetLabel} 重置`
     : isPro
       ? (planQuota?.planExpiresAt ? `有效期至 ${formatTime(planQuota.planExpiresAt)}` : '本月不限调用次数')
       : `将于 ${resetLabel} 00:00 UTC 重置${softSummarySuffix}`;
+  byId('sidebar-quota-reset').hidden = isPro && !hasSoft && !planQuota?.planExpiresAt;
   byId('sidebar-upgrade-btn').hidden = isPro;
 
   // Global top banner
   const banner = byId('quota-banner');
   const softBannerNote = hasSoft && softQuota.warning
-    ? (softQuota.status === 'exceeded'
-      ? `（同时已达软配额 ${softPct}%：${softQuota.used.toLocaleString()} / ${softQuota.limit.toLocaleString()}，仅告警不阻断调用）`
-      : `（同时已达软配额 80% 提醒线：${softQuota.used.toLocaleString()} / ${softQuota.limit.toLocaleString()}，${softPct}%）`)
+    ? `本月已调用 ${softQuota.used.toLocaleString()} 次，达到提醒额度的 ${softPct}%。此提醒不限制调用。`
     : '';
   if (planExceeded) {
     banner.hidden = false;
     banner.className = 'quota-banner full';
-    byId('quota-banner-text').textContent = `本月 Free 套餐 ${freeLimit.toLocaleString()} 次设备调用额度已用完（${freeUsed.toLocaleString()} / ${freeLimit.toLocaleString()}）。已配对设备仍保持在线，将于 ${resetLabel} 00:00 UTC 重置，或使用兑换码升级 Pro 立即恢复。`;
+    byId('quota-banner-text').textContent = `本月 Free 套餐 ${freeLimit.toLocaleString()} 次设备调用额度已用完（${freeUsed.toLocaleString()} / ${freeLimit.toLocaleString()}）。设备配对关系不受影响，将于 ${resetLabel} 00:00 UTC 重置，或使用兑换码升级 Pro 立即恢复。`;
   } else if (planWarning) {
     banner.hidden = false;
     banner.className = 'quota-banner';
     byId('quota-banner-text').textContent = `本月 Free 套餐调用额度已使用 ${planPct}%（${freeUsed.toLocaleString()} / ${freeLimit.toLocaleString()}），将于 ${resetLabel} 00:00 UTC 重置。${softBannerNote}`;
   } else if (hasSoft && softQuota.warning) {
     banner.hidden = false;
-    banner.className = 'quota-banner' + (softQuota.status === 'exceeded' ? ' full' : '');
-    byId('quota-banner-text').textContent = softQuota.status === 'exceeded'
-      ? `本月工具调用已达软配额 ${softPct}%（${softQuota.used.toLocaleString()} / ${softQuota.limit.toLocaleString()}，仅告警不阻断调用），将于 ${resetLabel} 重置。`
-      : `本月工具调用已达软配额 80% 提醒线（${softQuota.used.toLocaleString()} / ${softQuota.limit.toLocaleString()}，${softPct}%，仅告警不阻断调用），将于 ${resetLabel} 重置。`;
+    banner.className = 'quota-banner';
+    byId('quota-banner-text').textContent = softBannerNote;
   } else {
     banner.hidden = true;
   }
@@ -113,12 +111,13 @@ export function renderQuotaAndUsage(monthlyCalls, softQuota = null, planQuota = 
     }
   }
   const uFill = byId('usage-quota-fill');
+  if (uFill.parentElement) uFill.parentElement.hidden = isPro && !hasSoft;
   uFill.style.width = barWidth;
   uFill.className = barClass;
   byId('usage-month-sub').textContent = useSoftForPrimary
     ? `已用 ${softPct}%（不限制调用）· ${resetLabel} 重置`
     : isPro
-      ? '当前为 Pro 套餐，不限制月度调用次数'
+      ? 'Pro · 不限次数'
       : `已使用 ${planPct}% · ${resetLabel} 重置（剩余 ${daysLeft} 天）${softSummarySuffix}`;
 
   if (!state.usageData) {
@@ -137,7 +136,7 @@ export function renderQuotaAndUsage(monthlyCalls, softQuota = null, planQuota = 
   if (freeUsageEl) {
     freeUsageEl.textContent = !isPro
       ? `本月已调用：${freeUsed.toLocaleString()} / ${freeLimit.toLocaleString()} 次（${planPct}%）`
-      : `基础版包含每月 ${freeLimit.toLocaleString()} 次调用`;
+      : '月度额度由管理员设置';
   }
   const proExpiryEl = byId('plan-pro-expiry');
   if (proExpiryEl) {
@@ -145,7 +144,7 @@ export function renderQuotaAndUsage(monthlyCalls, softQuota = null, planQuota = 
       proExpiryEl.hidden = false;
       proExpiryEl.textContent = planQuota?.planExpiresAt
         ? `当前有效期至 ${formatTime(planQuota.planExpiresAt)}`
-        : '永久 Pro，不限时长与调用次数';
+        : '已开通永久 Pro，无需续期。';
     } else {
       proExpiryEl.hidden = true;
       proExpiryEl.textContent = '';
@@ -153,6 +152,7 @@ export function renderQuotaAndUsage(monthlyCalls, softQuota = null, planQuota = 
   }
   const planBtn = byId('plan-upgrade-btn');
   if (planBtn) {
+    planBtn.hidden = isPro && !planQuota?.planExpiresAt;
     planBtn.textContent = isPro ? '使用兑换码延长有效期' : '使用兑换码启用 Pro';
   }
 }
@@ -193,36 +193,43 @@ export async function refreshPlan() {
   renderRedemptions(res.redemptions || []);
 }
 
+let chartObserver;
+
 export function renderUsageChart(points) {
   const wrap = byId('usage-chart');
   if (!wrap) return;
-  wrap.replaceChildren();
+  chartObserver?.disconnect();
 
-  let items = Array.isArray(points) ? points : [];
-  if (!items.length) {
-    const now = new Date();
-    items = [];
-    for (let i = 5; i >= 0; i--) {
-      const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1));
-      items.push({ label: `${d.getUTCMonth() + 1}月`, calls: 0, succeeded: 0, failed: 0 });
-    }
+  const items = Array.isArray(points) ? points : [];
+  if (!items.some(point => point.calls || point.value)) {
+    wrap.replaceChildren(node('div', 'empty-state', '这段时间内没有调用记录。'));
+    return;
   }
+
+  const focusedIndex = [...wrap.querySelectorAll('.bar-hit')].indexOf(document.activeElement);
+  wrap.replaceChildren();
+  const width = wrap.clientWidth;
+  chartObserver = new ResizeObserver(() => {
+    if (wrap.clientWidth && wrap.clientWidth !== width) renderUsageChart(items);
+  });
+  chartObserver.observe(wrap);
+  if (!width) return;
 
   const maxVal = Math.max(10, ...items.map(m => Number(m.calls ?? m.value ?? 0)));
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
   svg.setAttribute('class', 'usage-svg');
-  svg.setAttribute('viewBox', '0 0 680 210');
+  svg.setAttribute('viewBox', `0 0 ${width} 210`);
 
-  const padL = 44, padB = 28, padT = 16, padR = 16;
+  const padL = Math.max(32, String(maxVal).length * 8 + 10), padB = 28, padT = 16, padR = 20;
   const chartH = 210 - padT - padB;
-  const chartW = 680 - padL - padR;
+  const chartW = width - padL - padR;
 
   for (let i = 0; i <= 2; i++) {
     const y = padT + (chartH / 2) * i;
     const line = document.createElementNS(ns, 'line');
     line.setAttribute('x1', String(padL));
-    line.setAttribute('x2', String(680 - padR));
+    line.setAttribute('x2', String(width - padR));
     line.setAttribute('y1', String(y));
     line.setAttribute('y2', String(y));
     svg.appendChild(line);
@@ -236,8 +243,8 @@ export function renderUsageChart(points) {
   }
 
   const slotW = chartW / items.length;
-  const barW = Math.max(6, Math.min(46, slotW * 0.54));
-  const showEvery = items.length > 14 ? 5 : 1;
+  const barW = Math.min(36, Math.max(4, slotW * 0.56));
+  const showEvery = Math.ceil(48 / slotW);
 
   const tooltip = node('div', 'usage-chart-tooltip');
   tooltip.hidden = true;
@@ -263,20 +270,33 @@ export function renderUsageChart(points) {
     hit.setAttribute('y', String(padT));
     hit.setAttribute('width', String(slotW));
     hit.setAttribute('height', String(chartH));
-    hit.setAttribute('tabindex', '0');
+    hit.setAttribute('tabindex', idx === Math.max(0, Math.min(focusedIndex, items.length - 1)) ? '0' : '-1');
     hit.setAttribute('aria-label', tipText);
 
     const showTip = () => {
       rect.classList.add('is-active');
       tooltip.textContent = tipText;
       tooltip.hidden = false;
-      const centerPct = ((padL + idx * slotW + slotW / 2) / 680) * 100;
-      tooltip.style.left = `${Math.max(14, Math.min(86, centerPct))}%`;
+      const topbarBottom = document.querySelector('.mobile-topbar').getBoundingClientRect().bottom;
+      const bounds = wrap.getBoundingClientRect();
+      const top = Math.min(bounds.height - tooltip.offsetHeight, topbarBottom + 6 - bounds.top);
+      tooltip.style.top = Math.max(4, top) + 'px';
+      const inset = tooltip.offsetWidth / 2;
+      const x = padL + (idx + 0.5) * slotW;
+      tooltip.style.left = Math.max(inset, Math.min(wrap.clientWidth - inset, x)) + 'px';
     };
     const hideTip = () => {
       rect.classList.remove('is-active');
       tooltip.hidden = true;
     };
+    hit.addEventListener('click', showTip);
+    hit.addEventListener('keydown', event => {
+      if (event.key === 'Escape') hideTip();
+      if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+        event.preventDefault();
+        svg.querySelectorAll('.bar-hit')[idx + (event.key === 'ArrowRight' ? 1 : -1)]?.focus();
+      }
+    });
     hit.addEventListener('mouseenter', showTip);
     hit.addEventListener('focus', showTip);
     hit.addEventListener('mouseleave', hideTip);
@@ -288,7 +308,7 @@ export function renderUsageChart(points) {
     svg.appendChild(rect);
     svg.appendChild(hit);
 
-    if (idx % showEvery === 0 || idx === items.length - 1) {
+    if ((items.length - 1 - idx) % showEvery === 0) {
       const xText = document.createElementNS(ns, 'text');
       xText.setAttribute('x', String(x + barW / 2));
       xText.setAttribute('y', String(210 - 8));
@@ -299,6 +319,7 @@ export function renderUsageChart(points) {
   });
 
   wrap.append(svg, tooltip);
+  if (focusedIndex >= 0) svg.querySelector('[tabindex="0"]').focus({ preventScroll: true });
 }
 
 export function renderUsageRankList(containerId, items, emptyText, renderRow) {
@@ -321,22 +342,22 @@ export function renderUsagePanel(data) {
   renderQuotaAndUsage(s.monthCalls ?? 0, data.softQuota ?? null);
 
   byId('usage-30d-value').textContent = Number(s.last30dCalls ?? 0).toLocaleString();
-  byId('usage-daily-avg-sub').textContent = `本月日均 ${Number(s.dailyAverageMonth ?? 0).toLocaleString()} 次/天`;
+  byId('usage-daily-avg-sub').textContent = `本月日均 ${Number(s.dailyAverageMonth ?? 0).toLocaleString()} 次`;
   byId('usage-success-rate').textContent = formatPercent(s.successRate30d);
   byId('usage-success-sub').textContent = s.terminalCalls30d > 0
     ? `成功 ${s.succeededCalls30d.toLocaleString()} / 已结束 ${s.terminalCalls30d.toLocaleString()}`
     : '暂无已结束调用';
   byId('usage-avg-duration').textContent = formatDuration(s.avgDurationMs30d);
   byId('usage-duration-sub').textContent = s.activeTasks > 0
-    ? `当前有 ${s.activeTasks} 个任务运行中 · 仅记录调用元数据`
-    : '仅记录调用元数据';
+    ? `进行中 ${s.activeTasks} 个任务`
+    : '统计已结束的调用';
 
   const subtitle = byId('usage-trend-subtitle');
   if (state.usageRange === '6m') {
-    if (subtitle) subtitle.textContent = '近 6 个月按月统计，不包含参数明细与返回结果';
+    if (subtitle) subtitle.textContent = '近 6 个月按月统计';
     renderUsageChart(data.monthlyTrend || []);
   } else {
-    if (subtitle) subtitle.textContent = '近 30 天按日统计，不包含参数明细与返回结果';
+    if (subtitle) subtitle.textContent = '近 30 天按日统计';
     renderUsageChart(data.dailyTrend || []);
   }
 

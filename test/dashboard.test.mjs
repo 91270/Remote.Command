@@ -121,6 +121,13 @@ test('management dashboard Google session auth, CSRF, pairing, rename, tasks, au
     assert.equal(dashboardCss.includes('overflow-wrap: anywhere'), true);
     assert.equal(dashboardCss.includes('.audit-details'), true);
     assert.equal(dashboardCss.includes('repeat(3, minmax(0, 1fr))'), true);
+    for (const name of ['tokens.css', 'components.css']) {
+      const asset = await request('/assets/' + name);
+      assert.equal(asset.status, 200);
+      assert.match(asset.headers.get('content-type'), /text\/css/);
+      assert.ok(landingHtml.includes('/manage/assets/' + name) && html.includes('/manage/assets/' + name));
+      assert.match(await asset.text(), name === 'tokens.css' ? /--control: 44px/ : /:focus-visible/);
+    }
     assert.equal(dashboardCss.includes('.toast-floating'), true);
     for (const deadCss of ['.approval-select', '.policy-controls-grid', '.policy-cap-row', '.offline-troubleshoot', '.admin-quick-grid']) {
       assert.equal(dashboardCss.includes(deadCss), false, `dashboard.css retains dead selector ${deadCss}`);

@@ -11,7 +11,7 @@ import {
   syncCodeValue, fillCodeSlots, resetVerificationPreview, openVerification,
   lookupDeviceCode, submitDeviceDecision, setDevicesRefreshHandler,
   setDevicesTaskHandlers, loadOnboardingTracker, clearOnboardingMemory,
-  applyOverviewDevicesState
+  applyOverviewDevicesState, setClientGuide
 } from './dashboard/devices.js';
 import {
   refreshTasks, renderAudit, openTask, updateTask, closeTaskDetail, syncOpenTaskDetail,
@@ -19,19 +19,34 @@ import {
 } from './dashboard/tasks.js';
 import {
   setAdminRefreshHandler, handlePolicyInputChange, resetAdminPolicyDraft,
-  submitAdminPolicy, submitAdminPlan, resetAdminFormStates,
+  submitAdminPolicy, submitAdminPlan, updateAdminPlanFields, resetAdminFormStates,
   refreshAdminOverview, refreshAdminUsers, refreshAdminCodes,
   refreshAdminFleet, refreshAdminPolicy
 } from './dashboard/admin.js';
 
+const narrowScreen = matchMedia('(max-width: 860px)');
+
 function setMobileSidebarOpen(open) {
   const sidebar = byId('app-sidebar');
-  const backdrop = byId('sidebar-backdrop');
   const toggle = byId('mobile-menu-toggle');
-  if (sidebar) sidebar.classList.toggle('is-mobile-open', Boolean(open));
-  if (backdrop) backdrop.hidden = !open;
-  if (toggle) toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+  const wasOpen = sidebar.classList.contains('is-mobile-open');
+  sidebar.classList.toggle('is-mobile-open', open);
+  byId('sidebar-backdrop').hidden = !open;
+  toggle.setAttribute('aria-expanded', String(open));
+  byId('console-main').inert = open;
+  toggle.parentElement.inert = open;
+  if (open) requestAnimationFrame(() => {
+    if (sidebar.classList.contains('is-mobile-open')) sidebar.querySelector('[aria-current]')?.focus();
+  });
+  else if (wasOpen && narrowScreen.matches) toggle.focus();
 }
+
+function positionRefreshButton() {
+  setMobileSidebarOpen(false);
+  byId(narrowScreen.matches ? 'mobile-tools' : 'desktop-tools').append(byId('refresh-now'));
+}
+positionRefreshButton();
+narrowScreen.addEventListener('change', positionRefreshButton);
 
 function showLogin() {
   setMobileSidebarOpen(false);
@@ -42,7 +57,10 @@ function showLogin() {
   clearOnboardingMemory();
   state.expandedPolicyDevices.clear();
   state.clientConnectUserToggled = false;
+  byId('refresh-error').hidden = true;
+  byId('last-refresh').textContent = '';
   state.csrf = '';
+  state.activePanel = 'devices';
   state.currentSession = null;
   state.currentPlanQuota = null;
   state.usageData = null;
@@ -99,6 +117,7 @@ async function showApp(session) {
   byId('settings-meta').textContent = `角色：${session.role === 'admin' ? '管理员' : '普通用户'} · 当前套餐：${session.plan === 'pro' ? 'Pro（不限次数）' : 'Free（10,000 次/月）'}`;
   byId('admin-nav-group').hidden = session.role !== 'admin';
 
+  switchPanel('devices');
   updateDeviceStartCommands();
   const mcpUrl = session.mcpUrl || location.origin + '/mcp';
   byId('mcp-url').textContent = mcpUrl;
@@ -132,7 +151,11 @@ function switchPanel(name) {
   if (name.startsWith('admin-') && state.currentSession?.role !== 'admin') return;
   state.activePanel = name;
   setMobileSidebarOpen(false);
-  byId('page-title').textContent = panels[name][0];
+  const heading = byId('page-title');
+  heading.textContent = panels[name][0];
+  document.title = panels[name][0] + ' · Remote.Command';
+  window.scrollTo(0, 0);
+
   byId('page-description').textContent = panels[name][1];
   const mobileTitle = byId('mobile-page-title');
   if (mobileTitle) mobileTitle.textContent = panels[name][0];
@@ -153,7 +176,7 @@ function renderOAuthClients() {
   container.replaceChildren();
 
   if (!state.oauthClients.length) {
-    container.appendChild(node('div', 'empty-state', '当前没有活跃的已授权 OAuth 客户端。'));
+    container.appendChild(node('div', 'empty-state', '尚未授权任何 AI 客户端。'));
     return;
   }
 
@@ -166,22 +189,18 @@ function renderOAuthClients() {
     const info = node('div', 'device-info');
     const title = node('div', 'device-name');
     title.appendChild(node('span', '', label));
-
-    const origins = Array.isArray(client.redirectOrigins) ? client.redirectOrigins : [];
-    for (const origin of origins.slice(0, 2)) {
-      let hostLabel = origin;
-      try { hostLabel = new URL(origin).host || origin; } catch { /* keep raw origin */ }
-      title.appendChild(node('span', 'pill', hostLabel));
-    }
-    if (origins.length > 2) {
-      title.appendChild(node('span', 'pill', `+${origins.length - 2}`));
-    }
     title.appendChild(node('span', 'pill online', `${client.activeSessions || 1} 个活跃会话`));
     info.appendChild(title);
 
+    const origins = Array.isArray(client.redirectOrigins) ? client.redirectOrigins : [];
+    const hostLabels = origins.slice(0, 2).map(origin => {
+      try { return new URL(origin).host || origin; } catch { return origin; }
+    });
+    if (origins.length > 2) hostLabels.push(`+${origins.length - 2} 个域名`);
     const authLabel = client.authorizedAt ? formatTime(client.authorizedAt) : '未知';
     const activeLabel = relativeActivityTime(client.lastActiveAt);
-    const meta = node('div', 'device-meta', `ID: ${client.clientId} · 首次授权 ${authLabel} · 最近活跃 ${activeLabel}`);
+    const metaParts = [...hostLabels, `首次授权 ${authLabel}`, `最近活跃 ${activeLabel}`];
+    const meta = node('div', 'device-meta', metaParts.join(' · '));
     if (client.lastActiveAt) {
       meta.title = '最近活跃时间：' + formatTime(client.lastActiveAt);
     }
@@ -222,22 +241,26 @@ function renderPromptLibrary() {
     );
     const text = node('p', 'prompt-card-text', item.prompt);
     const foot = node('div', 'prompt-card-foot');
-    foot.appendChild(button('复制', 'secondary', () => copyText(item.prompt, `已复制「${item.title}」Prompt。`)));
+    foot.appendChild(button('复制', 'secondary', () => copyText(item.prompt, `已复制「${item.title}」。`)));
     card.append(head, text, foot);
     container.appendChild(card);
   }
 }
 
 // --- Main Refresh ---
+let refreshQueued = false;
 async function refresh() {
-  if (!state.csrf || state.refreshing) return;
+  if (!state.csrf) return;
+  if (state.refreshing) { refreshQueued = true; return; }
+  const refreshButton = byId('refresh-now');
+  byId('refresh-retry').disabled = true;
+  refreshButton.setAttribute('aria-busy', 'true');
   state.refreshing = true;
   try {
     const overview = await api('overview');
     state.gatewayVersion = typeof overview.gatewayVersion === 'string' ? overview.gatewayVersion : null;
     applyOverviewDevicesState(overview, { notifyOnline: !byId('start-device-dialog')?.open });
     renderQuotaAndUsage(overview.monthlyCalls ?? overview.totalCalls ?? 0, overview.softQuota ?? null, overview.planQuota ?? null);
-    byId('last-refresh').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false });
 
     let syncedTaskDialog = false;
     if (state.activePanel === 'usage') {
@@ -270,8 +293,21 @@ async function refresh() {
     if (!syncedTaskDialog && byId('task-dialog')?.open && state.currentTask) {
       await syncOpenTaskDetail();
     }
+    byId('last-refresh').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false });
+    byId('refresh-error').hidden = true;
+  } catch (error) {
+    if (!state.csrf) return;
+    if (error instanceof TypeError || error instanceof ReferenceError) throw error;
+    byId('refresh-reason').textContent = byId('last-refresh').textContent
+      ? '更新失败，当前显示的是上次加载的数据。'
+      : '暂时无法加载数据，请检查网络连接。';
+    byId('refresh-error').hidden = false;
+    if (!byId('last-refresh').textContent) byId('device-count').textContent = '设备列表暂不可用';
   } finally {
     state.refreshing = false;
+    byId('refresh-retry').disabled = false;
+    refreshButton.removeAttribute('aria-busy');
+    if (refreshQueued) { refreshQueued = false; act(refresh); }
   }
 }
 
@@ -304,7 +340,22 @@ byId('mobile-menu-toggle')?.addEventListener('click', () => {
   setMobileSidebarOpen(!isOpen);
 });
 byId('sidebar-backdrop')?.addEventListener('click', () => setMobileSidebarOpen(false));
-byId('mobile-add-device')?.addEventListener('click', () => openDeviceDialog({ mode: 'add' }));
+byId('close-sidebar').addEventListener('click', () => setMobileSidebarOpen(false));
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Tab' || !byId('app-sidebar').classList.contains('is-mobile-open')) return;
+  const links = [...byId('app-sidebar').querySelectorAll('a,button,[tabindex="0"]')].filter(el => el.getClientRects().length);
+  const edge = event.shiftKey ? links[0] : links.at(-1);
+  if (document.activeElement === edge) {
+    event.preventDefault();
+    (event.shiftKey ? links.at(-1) : links[0]).focus();
+  }
+});
+document.addEventListener('close', event => {
+  if (event.target.contains(byId('notice'))) {
+    byId('notice').hidden = true;
+    byId('console-main').append(byId('notice'));
+  }
+}, true);
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && byId('app-sidebar')?.classList.contains('is-mobile-open')) {
     setMobileSidebarOpen(false);
@@ -321,7 +372,7 @@ document.querySelectorAll('.nav-link').forEach(link => {
 document.querySelectorAll('.theme-opt').forEach(btn => {
   btn.addEventListener('click', () => {
     const mode = btn.dataset.themeChoice;
-    localStorage.setItem(THEME_KEY, mode);
+    try { localStorage.setItem(THEME_KEY, mode); } catch { notice('当前浏览器无法保存主题设置。', true); }
     applyTheme(mode);
   });
 });
@@ -342,27 +393,21 @@ clientTabs.forEach(tab => {
 
 byId('quick-copy-mcp')?.addEventListener('click', () => act(() => copyElement('mcp-url', '已复制连接地址。')));
 byId('toggle-client-connect')?.addEventListener('click', () => {
-  const body = byId('client-connect-body');
-  const btn = byId('toggle-client-connect');
-  if (!body || !btn) return;
-  state.clientConnectUserToggled = true;
-  body.hidden = !body.hidden;
-  btn.textContent = body.hidden ? '展开教程' : '收起';
-  btn.setAttribute('aria-expanded', body.hidden ? 'false' : 'true');
+  setClientGuide(byId('client-connect-body').hidden);
 });
 byId('toggle-prompt-library')?.addEventListener('click', () => {
   const body = byId('prompt-library-body');
   const btn = byId('toggle-prompt-library');
   if (!body || !btn) return;
   body.hidden = !body.hidden;
-  btn.textContent = body.hidden ? '展开模板' : '收起';
+  btn.textContent = body.hidden ? '展开模板' : '收起模板';
   btn.setAttribute('aria-expanded', body.hidden ? 'false' : 'true');
 });
 
 document.querySelectorAll('.copy-prompt').forEach(btn => {
   btn.addEventListener('click', () => act(() => copyElement(
     btn.dataset.source,
-    btn.dataset.source === 'chatgpt-custom-instructions' ? '已复制推荐自定义指令。' : '已复制 Prompt 示例。'
+    btn.dataset.source === 'chatgpt-custom-instructions' ? '已复制推荐自定义指令。' : '已复制指令示例。'
   )));
 });
 
@@ -436,7 +481,7 @@ byId('pair-with-invite').addEventListener('click', () => {
 
 byId('pair-form').addEventListener('submit', event => {
   event.preventDefault();
-  act(async () => {
+  submitOnce(event.target, async () => {
     const data = new FormData(event.target);
     const remoteMode = (data.get('remoteApprovalMode') || 'full').toString();
     const reply = await api('invites', {
@@ -509,7 +554,6 @@ byId('verify-form').addEventListener('submit', event => { event.preventDefault()
 byId('deny-device').addEventListener('click', () => act(() => submitDeviceDecision(false)));
 
 byId('copy-token').addEventListener('click', () => act(() => copyElement('pair-token', '已复制一次性令牌。')));
-byId('copy-mcp').addEventListener('click', () => act(() => copyElement('mcp-url', '已复制连接地址。')));
 byId('copy-task-id').addEventListener('click', () => act(() => copyElement('task-id', '已复制任务 ID。')));
 
 byId('sidebar-upgrade-btn').addEventListener('click', () => { switchPanel('plan'); act(refresh); });
@@ -527,7 +571,7 @@ byId('redeem-form').addEventListener('submit', event => {
   const input = byId('redeem-code-input');
   const submitBtn = byId('redeem-submit-btn');
   const code = (input?.value || '').trim();
-  if (!code) return;
+  if (!code || submitBtn.disabled) return;
   act(async () => {
     submitBtn.disabled = true;
     feedback.className = 'subtle';
@@ -595,6 +639,7 @@ byId('task-status').addEventListener('change', () => act(refreshTasks));
 byId('device-search').addEventListener('input', () => renderDevices());
 byId('device-status').addEventListener('change', () => renderDevices());
 byId('audit-search').addEventListener('input', renderAudit);
+byId('refresh-retry').addEventListener('click', () => act(refresh));
 byId('refresh-now').addEventListener('click', () => act(refresh));
 document.querySelectorAll('[data-close]').forEach(close => close.addEventListener('click', () => close.closest('dialog').close()));
 
@@ -628,18 +673,27 @@ byId('admin-device-search').addEventListener('input', () => act(refreshAdminFlee
 byId('admin-device-status').addEventListener('change', () => act(refreshAdminFleet));
 byId('admin-audit-search').addEventListener('input', () => act(refreshAdminFleet));
 
-byId('admin-plan-select').addEventListener('change', () => {
-  byId('admin-plan-duration-wrap').hidden = byId('admin-plan-select').value !== 'pro';
-});
+byId('admin-plan-select').addEventListener('change', updateAdminPlanFields);
 
 byId('admin-plan-form').addEventListener('submit', event => {
   event.preventDefault();
   submitAdminPlan();
 });
 
+function submitOnce(form, action) {
+  if (form.getAttribute('aria-busy') === 'true') return;
+  const submit = form.querySelector('[type="submit"]');
+  form.setAttribute('aria-busy', 'true');
+  submit.disabled = true;
+  return act(action).finally(() => {
+    form.removeAttribute('aria-busy');
+    submit.disabled = false;
+  });
+}
+
 byId('admin-invite-form').addEventListener('submit', event => {
   event.preventDefault();
-  act(async () => {
+  submitOnce(event.target, async () => {
     const note = byId('admin-invite-note').value.trim();
     const maxUses = Number(byId('admin-invite-uses').value || 1);
     const daysRaw = byId('admin-invite-days').value.trim();
@@ -657,7 +711,7 @@ byId('copy-admin-invite').addEventListener('click', () => act(() => copyElement(
 
 byId('admin-redeem-form').addEventListener('submit', event => {
   event.preventDefault();
-  act(async () => {
+  submitOnce(event.target, async () => {
     const tier = byId('admin-redeem-tier').value;
     const count = Number(byId('admin-redeem-count').value || 1);
     const maxUses = Number(byId('admin-redeem-uses').value || 1);
@@ -676,7 +730,7 @@ byId('admin-redeem-form').addEventListener('submit', event => {
     byId('admin-redeem-form').reset();
     byId('admin-redeem-count').value = '1';
     byId('admin-redeem-uses').value = '1';
-    notice(`已成功生成 ${codes.length} 枚 Pro 兑换码。`);
+    notice(`已生成 ${codes.length} 个 Pro 兑换码。`);
     await refreshAdminCodes();
   });
 });
@@ -694,15 +748,42 @@ byId('admin-policy-form').addEventListener('submit', event => {
   submitAdminPolicy();
 });
 
+// Keep tab keyboard and selection behaviour identical across views.
+for (const group of document.querySelectorAll('[role="tablist"]')) {
+  const tabs = [...group.querySelectorAll('.seg-btn')];
+  const sync = () => {
+    for (const tab of tabs) {
+      const selected = tab.classList.contains('active');
+      tab.setAttribute('role', 'tab');
+      tab.setAttribute('aria-selected', String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+    }
+  };
+  sync();
+  group.addEventListener('click', sync);
+  group.addEventListener('keydown', event => {
+    const index = tabs.indexOf(event.target);
+    const next = { ArrowRight: (index + 1) % tabs.length, ArrowLeft: (index + tabs.length - 1) % tabs.length,
+      Home: 0, End: tabs.length - 1 }[event.key];
+    if (index < 0 || next === undefined) return;
+    event.preventDefault();
+    tabs[next].click();
+    tabs[next].focus();
+  });
+}
+
 renderPromptLibrary();
 
 act(async () => {
   try {
     const res = await fetch('/manage/api/session', { credentials: 'same-origin' });
-    if (!res.ok) { showLogin(); return; }
+    if (res.status === 401) { showLogin(); return; }
+    if (!res.ok) throw new Error('无法加载账号。');
     await showApp(await res.json());
-  } catch {
+  } catch (error) {
+    if (state.csrf) throw error;
     showLogin();
+    byId('login-error').textContent = '暂时无法连接服务，请检查网络后刷新页面。';
   }
 });
 

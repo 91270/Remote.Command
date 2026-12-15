@@ -17,11 +17,13 @@ export function applyTheme(mode) {
   }
   document.querySelectorAll('.theme-opt').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.themeChoice === mode);
+    btn.setAttribute('aria-pressed', String(btn.dataset.themeChoice === mode));
   });
 }
 
 export function getTheme() {
-  const saved = localStorage.getItem(THEME_KEY);
+  let saved;
+  try { saved = localStorage.getItem(THEME_KEY); } catch { return 'system'; }
   return saved === 'light' || saved === 'dark' ? saved : 'system';
 }
 
@@ -38,8 +40,42 @@ export function node(tag, className, text) {
 export function button(label, className, action) {
   const el = node('button', className, label);
   el.type = 'button';
-  el.addEventListener('click', () => act(action));
+  el.addEventListener('click', async () => {
+    if (el.getAttribute('aria-busy') === 'true') return;
+    el.setAttribute('aria-busy', 'true');
+    try { await act(action); }
+    finally { el.removeAttribute('aria-busy'); }
+  });
   return el;
+}
+
+export function emptyState(message, reset, label = '重置筛选') {
+  const empty = node('div', 'empty-state', message);
+  empty.setAttribute('role', 'status');
+  if (reset) empty.append(button(label, 'text-button', reset));
+  return empty;
+}
+
+export function renderAuditRows(tbody, rows, { query, reset, includeActor = false }) {
+  tbody.replaceChildren();
+  if (!rows.length) {
+    const td = node('td');
+    td.colSpan = 3;
+    td.append(query ? emptyState('没有匹配的日志。', reset, '清空搜索') : emptyState('暂无安全日志。'));
+    const tr = node('tr');
+    tr.append(td);
+    tbody.append(tr);
+    return;
+  }
+  for (const record of rows) {
+    const tr = node('tr');
+    const details = includeActor && record.userEmail ? { actor: record.userEmail, ...record.details } : record.details;
+    const cell = node('td', 'audit-details-cell');
+    cell.append(node('span', 'audit-details', formatAuditDetails(details)));
+    tr.append(node('td', 'tabular audit-time', formatTime(record.at)),
+      node('td', 'audit-event', formatAuditEvent(record.event)), cell);
+    tbody.append(tr);
+  }
 }
 
 export function clearNoticeTimer() {
@@ -53,6 +89,11 @@ export function notice(message, failed = false, options = {}) {
   const { persist = false, autoHideMs = 5000 } = options;
   clearNoticeTimer();
   const el = byId('notice');
+  // Native modal dialogs sit above the document, including fixed notifications.
+  const dialog = document.querySelector('dialog:modal');
+  const host = dialog || byId('console-main');
+  if (el.parentNode !== host) host.append(el);
+  el.setAttribute('role', failed ? 'alert' : 'status');
   const textSpan = node('span', 'toast-text', message);
   const closeBtn = document.createElement('button');
   closeBtn.type = 'button';
@@ -95,11 +136,20 @@ export async function api(path, data) {
     options.headers['X-CSRF-Token'] = state.csrf;
     options.body = JSON.stringify(data);
   }
-  const response = await fetch('/manage/api/' + path, options);
-  const result = await response.json();
+  let response;
+  try { response = await fetch('/manage/api/' + path, options); }
+  catch { throw new Error('无法连接服务。请检查网络，刷新后核对操作结果。'); }
+  const result = await response.json().catch(() => null);
+  if (!result) throw new Error('服务暂时无法返回数据，请稍后刷新。');
   if (!response.ok) {
     if (response.status === 401) unauthorizedHandler();
-    throw new Error(result.error || '请求失败，请稍后重试。');
+    if (response.status === 401) throw new Error('登录已过期，请重新登录。');
+    if (path === 'device-preview' && response.status === 404) throw new Error('找不到有效的配对码，请核对终端中的最新配对码。');
+    if (path === 'device-verify' && response.status === 400) throw new Error('配对失败，请核对设备并重新获取配对码。');
+    if (path.startsWith('tasks/') && response.status === 404) throw new Error('这条调用记录不存在或已过期，请刷新列表。');
+    if (response.status === 429) throw new Error('操作过于频繁，请稍后重试。');
+    const fallback = response.status === 403 ? '没有操作权限，请核对当前账号。' : '请求失败，请稍后刷新并核对结果。';
+    throw new Error(result.error && (path.startsWith('admin/') || /[一-龥]/.test(result.error)) ? result.error : fallback);
   }
   return result;
 }
@@ -182,6 +232,9 @@ export function formatAuditEvent(event) {
   return auditEventLabels[event] || event || '—';
 }
 
+const auditEnumFields = new Set(['role', 'status', 'registrationMode', 'scope', 'tier', 'plan',
+  'remoteApprovalMode', 'remoteMode', 'approvalMode']);
+
 export function formatAuditDetails(details) {
   if (details === null || details === undefined) return '—';
   if (typeof details !== 'object') return String(details);
@@ -193,7 +246,9 @@ export function formatAuditDetails(details) {
       const label = auditDetailKeyLabels[key] || key;
       let formatted;
       if (typeof val === 'boolean') formatted = val ? '是' : '否';
-      else if (typeof val === 'string') formatted = auditValueLabels[val] || val;
+      else if (key === 'role' && val === 'user') formatted = '普通用户';
+      else if (typeof val === 'string') formatted = auditEnumFields.has(key) && Object.hasOwn(auditValueLabels, val)
+        ? auditValueLabels[val] : val;
       else formatted = JSON.stringify(val);
       return `${label}：${formatted}`;
     })
@@ -213,7 +268,8 @@ export function detectOS() {
 
 export async function copyText(text, label = '已复制到剪贴板。') {
   if (!text) return;
-  await navigator.clipboard.writeText(text);
+  try { await navigator.clipboard.writeText(text); }
+  catch { throw new Error('无法复制，请允许浏览器访问剪贴板，或手动选择内容复制。'); }
   notice(label);
 }
 
@@ -233,7 +289,10 @@ export async function confirmAction(title, description, initialName) {
   const input = byId('rename-value');
   input.hidden = !renameMode;
   input.value = initialName || '';
+  dialog.returnValue = 'cancel';
+  byId('confirm-submit').textContent = renameMode ? '保存名称' : title;
   dialog.showModal();
+  if (renameMode) input.select();
   const result = await new Promise(resolve => dialog.addEventListener('close', () => resolve(dialog.returnValue), { once: true }));
   if (result !== 'confirm') return false;
   return renameMode ? input.value.trim() : true;

@@ -334,7 +334,7 @@ test('approval-card distinguishes cancelled, denied, expired, and interrupted st
   }
 });
 
-test('approval-card stops timers and locks buttons when local countdown expires', async () => {
+test('approval-card checks the original call instead of inferring expiry from the local clock', async () => {
   const card = await mountApprovalCard({
     initialToolOutput: pendingCardPayload(),
     callTool: async () => ({
@@ -345,11 +345,32 @@ test('approval-card stops timers and locks buttons when local countdown expires'
   card.advanceTime(301_000);
   await card.tickIntervals();
 
-  assert.equal(card.el('status-pill').textContent, '已过期');
+  assert.equal(card.el('status-pill').textContent, '状态待核实');
   assert.equal(card.el('approve-btn').disabled, true);
   assert.equal(card.el('deny-btn').disabled, true);
-  assert.equal(card.activeIntervalCount(), 0);
+  assert.ok(card.toolCalls.length > 0);
+  assert.ok(card.toolCalls.every(c => c.name === 'get_tool_result' && c.args.call_id === pendingCardPayload().call_id));
   assert.equal(card.followUpMessages.length, 0);
+});
+
+test('approval-card reconciles a completed task after a pause and a temporary outage', async () => {
+  let offline = true;
+  const card = await mountApprovalCard({
+    initialToolOutput: pendingCardPayload(),
+    callTool: async () => {
+      if (offline) throw new Error('offline');
+      return { _meta: { remoteCommand: { status: 'succeeded' } } };
+    }
+  });
+  card.advanceTime(301_000);
+  await card.tickIntervals();
+  assert.equal(card.el('status-pill').textContent, '状态待核实');
+  offline = false;
+  await card.tickIntervals();
+  assert.equal(card.el('status-pill').textContent, '已完成');
+  assert.equal(card.activeIntervalCount(), 0);
+  assert.equal(card.followUpMessages.length, 1);
+  assert.ok(card.toolCalls.every(c => c.name === 'get_tool_result'));
 });
 
 test('approval-card keeps pending view compact and collapses preview/actions after inline approval', async () => {
@@ -424,7 +445,7 @@ test('approval-card includes narrow-viewport mobile responsive layout rules', as
   const html = await readFile(new URL('../web/approval-card.html', import.meta.url), 'utf8');
   assert.match(html, /@media \(max-width: 440px\)/);
   assert.match(html, /grid-template-columns: 1fr 1fr/);
-  assert.match(html, /min-height: 36px/);
-  assert.match(html, /text-overflow: ellipsis/);
+  assert.match(html, /min-height: 44px/);
+  assert.match(html, /overflow-wrap: anywhere/);
   assert.match(html, /touch-action: manipulation/);
 });

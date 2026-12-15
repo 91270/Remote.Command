@@ -1,5 +1,5 @@
 import { FREE_QUOTA, platformNames, tierLabels, state } from './state.js';
-import { byId, node, button, notice, api, formatTime, relativeTime, formatAuditEvent, formatAuditDetails, formatBytes, formatUptime, confirmAction } from './core.js';
+import { byId, node, button, notice, api, formatTime, relativeActivityTime, emptyState, renderAuditRows, formatBytes, formatUptime, confirmAction } from './core.js';
 import { evaluateDeviceVersion } from './devices.js';
 
 let refreshHandler = async () => {};
@@ -136,14 +136,23 @@ export async function submitAdminPolicy() {
 }
 
 // --- Admin Plan Modal State Machine ---
+export function updateAdminPlanFields() {
+  const isPro = byId('admin-plan-select').value === 'pro';
+  byId('admin-plan-duration-wrap').hidden = !isPro;
+  byId('admin-plan-duration').disabled = !isPro;
+  byId('admin-plan-quota-wrap').hidden = isPro;
+  byId('admin-plan-custom-quota').disabled = isPro;
+}
+
 export function openAdminPlanModal(user) {
   state.adminPlanTargetUserId = user.id;
   state.adminPlanForm = { state: 'idle', lastError: '' };
   byId('admin-plan-user-label').textContent = `目标账号：${user.email || user.displayName || user.id}`;
   const planSel = byId('admin-plan-select');
   planSel.value = user.plan === 'pro' ? 'pro' : 'free';
-  byId('admin-plan-duration').value = '30';
-  byId('admin-plan-duration-wrap').hidden = planSel.value !== 'pro';
+  // A duration extends an existing subscription. Never preselect an extension.
+  byId('admin-plan-duration').value = !user.planExpiresAt && user.plan === 'pro' ? 'permanent' : '';
+  updateAdminPlanFields();
   byId('admin-plan-custom-quota').value = user.customMonthlyQuota ? String(user.customMonthlyQuota) : '';
   const feedback = byId('admin-plan-feedback');
   if (feedback) {
@@ -173,7 +182,7 @@ export async function submitAdminPlan() {
     const durVal = byId('admin-plan-duration').value;
     const durationDays = plan === 'pro' ? (durVal === 'permanent' ? null : Number(durVal)) : null;
     const customRaw = byId('admin-plan-custom-quota').value.trim();
-    const customMonthlyQuota = customRaw ? Number(customRaw) : null;
+    const customMonthlyQuota = plan === 'pro' ? undefined : (customRaw ? Number(customRaw) : null);
     await api(`admin/users/${state.adminPlanTargetUserId}/plan`, { plan, durationDays, customMonthlyQuota });
     state.adminPlanForm = { state: 'idle', lastError: '' };
     if (feedback) {
@@ -308,28 +317,30 @@ export async function refreshAdminUsers() {
   if (plan) qs.set('plan', plan);
   if (status) qs.set('status', status);
   const { users } = await api('admin/users' + (qs.size ? '?' + qs.toString() : ''));
+  if (q !== byId('admin-user-search').value.trim() || status !== byId('admin-user-status').value || plan !== byId('admin-user-plan').value) return;
   const container = byId('admin-users-list');
   container.replaceChildren();
   if (!users.length) {
-    container.appendChild(node('div', 'empty-state', '没有匹配的用户账号。'));
+    container.append(q || status || plan ? emptyState('没有符合筛选条件的用户。', () => {
+      for (const key of ['search', 'plan', 'status']) byId('admin-user-' + key).value = '';
+      return refreshAdminUsers();
+    }) : emptyState('暂无用户。'));
     return;
   }
   for (const u of users) {
     const row = node('div', 'device-row');
     const main = node('div', 'device-main');
-    main.appendChild(node('span', 'status-dot' + (u.status === 'active' ? ' online' : '')));
     const info = node('div', 'device-info');
     const title = node('div', 'device-name');
     title.appendChild(node('span', '', u.email || u.displayName || u.id));
-    title.appendChild(node('span', 'pill' + (u.role === 'admin' ? ' online' : ''), u.role === 'admin' ? '管理员' : '用户'));
-    title.appendChild(node('span', 'pill' + (u.plan === 'pro' ? ' online' : ''), u.plan === 'pro' ? 'Pro' : 'Free'));
+    if (u.role === 'admin') title.appendChild(node('span', 'pill', '管理员'));
     if (u.status === 'disabled') title.appendChild(node('span', 'pill revoked', '已停用'));
     info.appendChild(title);
 
     const quotaDesc = u.plan === 'pro'
-      ? (u.planExpiresAt ? `到期时间 ${formatTime(u.planExpiresAt)}` : '永久 Pro')
-      : `本月 ${u.billableMonthlyCalls.toLocaleString()} / ${(u.effectiveQuota || FREE_QUOTA).toLocaleString()}${u.customMonthlyQuota ? '（自定义额度）' : ''}`;
-    info.appendChild(node('div', 'device-meta', `${quotaDesc} · 设备 ${u.onlineDeviceCount}/${u.deviceCount} · 最近登录 ${u.lastLoginAt ? relativeTime(u.lastLoginAt) : '从未登录'}`));
+      ? (u.planExpiresAt ? `Pro 有效期至 ${formatTime(u.planExpiresAt)}` : '永久 Pro')
+      : `Free · 本月 ${u.billableMonthlyCalls.toLocaleString()} / ${(u.effectiveQuota || FREE_QUOTA).toLocaleString()}${u.customMonthlyQuota ? '（自定义额度）' : ''}`;
+    info.appendChild(node('div', 'device-meta', `${quotaDesc} · 设备 ${u.onlineDeviceCount}/${u.deviceCount} · ${u.lastLoginAt ? '上次登录：' + relativeActivityTime(u.lastLoginAt) : '从未登录'}`));
     main.appendChild(info);
 
     const actions = node('div', 'device-actions admin-actions');
@@ -460,16 +471,20 @@ export async function refreshAdminFleet() {
     if (q) qs.set('q', q);
     if (status) qs.set('status', status);
     const { devices: fleet } = await api('admin/devices' + (qs.size ? '?' + qs.toString() : ''));
+    if (q !== byId('admin-device-search').value.trim() || status !== byId('admin-device-status').value) return;
     const container = byId('admin-devices-list');
     container.replaceChildren();
     if (!fleet.length) {
-      container.appendChild(node('div', 'empty-state', '没有匹配的设备。'));
+      container.append(q || status ? emptyState('没有符合筛选条件的设备。', () => {
+        byId('admin-device-search').value = '';
+        byId('admin-device-status').value = '';
+        return refreshAdminFleet();
+      }) : emptyState('暂无设备。'));
       return;
     }
     for (const d of fleet) {
       const row = node('div', 'device-row');
       const main = node('div', 'device-main');
-      main.appendChild(node('span', 'status-dot' + (d.online ? ' online' : '')));
       const info = node('div', 'device-info');
       const title = node('div', 'device-name');
       title.appendChild(node('span', '', d.name));
@@ -485,7 +500,7 @@ export async function refreshAdminFleet() {
         title.appendChild(node('span', 'pill version-outdated', verStatus.badgeText));
       }
       info.appendChild(title);
-      info.appendChild(node('div', 'device-meta', `所属账号：${d.ownerEmail || d.userId || '未知'} · ID: ${d.id.slice(0, 8)} · ${d.online ? '当前在线' : '最近在线 ' + relativeTime(d.lastSeen)}`));
+      info.appendChild(node('div', 'device-meta', `所属账号：${d.ownerEmail || d.userId || '未知'} · ID: ${d.id.slice(0, 8)} · ${d.online ? '当前在线' : d.lastSeen ? '上次在线：' + formatTime(d.lastSeen) : '尚未上线'}`));
       main.appendChild(info);
       const actions = node('div', 'device-actions');
       if (!d.revoked) {
@@ -505,28 +520,11 @@ export async function refreshAdminFleet() {
   const q = byId('admin-audit-search').value.trim();
   const qs = q ? '?q=' + encodeURIComponent(q) : '';
   const { records } = await api('admin/audit' + qs);
-  const tbody = byId('admin-audit-tbody');
-  tbody.replaceChildren();
-  if (!records.length) {
-    const tr = document.createElement('tr');
-    const td = node('td', 'subtle', '暂无审计记录。');
-    td.colSpan = 3;
-    tr.appendChild(td);
-    tbody.appendChild(tr);
-    return;
-  }
-  for (const r of records) {
-    const tr = document.createElement('tr');
-    const eventTd = node('td', 'audit-event');
-    const eventBadge = node('span', 'audit-event-badge', formatAuditEvent(r.event));
-    eventBadge.title = r.event;
-    eventTd.appendChild(eventBadge);
-    const detailsObj = r.userEmail ? { actor: r.userEmail, ...r.details } : r.details;
-    const detailsTd = node('td', 'audit-details-cell');
-    detailsTd.appendChild(node('span', 'audit-details', formatAuditDetails(detailsObj)));
-    tr.append(node('td', 'tabular audit-time', formatTime(r.at)), eventTd, detailsTd);
-    tbody.appendChild(tr);
-  }
+  if (q !== byId('admin-audit-search').value.trim()) return;
+  renderAuditRows(byId('admin-audit-tbody'), records, { query: q, includeActor: true, reset: () => {
+    byId('admin-audit-search').value = '';
+    return refreshAdminFleet();
+  } });
 }
 
 export async function refreshAdminPolicy({ force = false } = {}) {

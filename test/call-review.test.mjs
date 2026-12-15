@@ -14,6 +14,11 @@ test('renderCallReviewHtml injects current project version without stale hardcod
   const rendered = renderCallReviewHtml(template, pkg.version);
 
   assert.equal(rendered.includes('__RCM_VERSION__'), false);
+  for (const file of ['approval-card.html', 'call-review.html']) {
+    const markup = renderCallReviewHtml(await readFile(new URL('../web/' + file, import.meta.url), 'utf8'), pkg.version);
+    assert.doesNotMatch(markup, /__RCM_TOKENS__|<link rel="stylesheet"/);
+    assert.match(markup, /--action: light-dark/);
+  }
   assert.equal(rendered.includes('0.4.1'), false);
   assert.ok(rendered.includes(JSON.stringify(pkg.version)));
   assert.match(rendered, /ui\/notifications\/tool-result/);

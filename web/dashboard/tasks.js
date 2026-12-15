@@ -1,5 +1,5 @@
-import { capabilityNames, terminalStates, state } from './state.js';
-import { byId, node, button, statePill, api, formatTime, formatAuditEvent, formatAuditDetails, notice } from './core.js';
+import { labels, capabilityNames, terminalStates, state } from './state.js';
+import { byId, node, button, emptyState, renderAuditRows, statePill, api, formatTime, formatAuditEvent, formatAuditDetails, notice } from './core.js';
 
 export function renderTaskStatusCell(t) {
   const frag = document.createDocumentFragment();
@@ -65,6 +65,7 @@ export async function refreshTasks() {
   if (statusFilter) params.set('status', statusFilter);
   const qs = params.toString() ? '?' + params.toString() : '';
   const { tasks } = await api('tasks' + qs);
+  if (selectedDevice !== byId('task-device').value || statusFilter !== byId('task-status').value) return;
   const filtered = tasks.filter(t => {
     if (!statusFilter) return true;
     if (statusFilter === 'active') return !terminalStates.has(t.status);
@@ -72,35 +73,38 @@ export async function refreshTasks() {
   });
 
   const tbody = byId('tasks');
+  const focusKey = document.activeElement?.dataset.taskAction;
   tbody.replaceChildren();
   if (!filtered.length) {
     const tr = document.createElement('tr');
     const td = document.createElement('td');
     td.colSpan = 5;
-    td.className = 'subtle';
-    if (selectedDevice || statusFilter) {
-      td.append(
-        node('span', '', '没有符合筛选条件的调用记录。 '),
-        button('重置筛选', 'text-button', async () => {
+    td.append(selectedDevice || statusFilter
+      ? emptyState('没有符合筛选条件的调用记录。', () => {
           byId('task-device').value = '';
           byId('task-status').value = '';
-          await refreshTasks();
+          return refreshTasks();
         })
-      );
-    } else {
-      td.textContent = '暂无调用记录。';
-    }
+      : emptyState('暂无调用记录。'));
     tr.appendChild(td);
     tbody.appendChild(tr);
   } else {
+    // Pending requests are time-sensitive. Keep server order within each group.
+    const pending = t => t.status === 'awaiting_approval' && t.approvalSource === 'remote';
+    filtered.sort((a, b) => Number(pending(b)) - Number(pending(a)));
     for (const t of filtered) {
       const tr = document.createElement('tr');
+      if (pending(t)) tr.classList.add('is-pending-approval');
       const devName = state.devices.find(d => d.id === t.device)?.name || t.device.slice(0, 8);
       const actionTd = node('td', 'task-action');
-      if (t.status === 'awaiting_approval' && t.approvalSource === 'remote') {
+      if (pending(t)) {
         actionTd.appendChild(button('去审批', 'primary btn-sm', () => openRemoteApproval(t.id)));
       }
       actionTd.appendChild(button('查看', 'text-button', () => openTask(t.id)));
+      for (const action of actionTd.children) {
+        action.dataset.taskAction = t.id + ':' + action.textContent;
+        action.setAttribute('aria-label', action.textContent + ' · ' + devName + ' · ' + (t.toolName || t.operation));
+      }
       tr.append(
         node('td', 'task-tool', t.toolName || t.operation),
         node('td', 'task-device', devName),
@@ -112,13 +116,13 @@ export async function refreshTasks() {
     }
   }
 
+  if (focusKey) [...tbody.querySelectorAll('button')].find(btn => btn.dataset.taskAction === focusKey)?.focus({ preventScroll: true });
   await syncOpenTaskDetail(tasks);
 }
 
 export function renderAudit() {
   const query = byId('audit-search').value.trim().toLowerCase();
   const tbody = byId('audit');
-  tbody.replaceChildren();
   const rows = state.auditRecords.filter(r => {
     if (!query) return true;
     const eventLabel = formatAuditEvent(r.event).toLowerCase();
@@ -128,41 +132,10 @@ export function renderAudit() {
       || detailsText.includes(query)
       || JSON.stringify(r.details).toLowerCase().includes(query);
   });
-  if (!rows.length) {
-    const tr = document.createElement('tr');
-    const td = document.createElement('td');
-    td.colSpan = 3;
-    td.className = 'subtle';
-    if (query && state.auditRecords.length) {
-      td.append(
-        node('span', '', '没有匹配的审计记录。 '),
-        button('清空搜索', 'text-button', () => {
-          byId('audit-search').value = '';
-          renderAudit();
-        })
-      );
-    } else {
-      td.textContent = '暂无安全日志。';
-    }
-    tr.appendChild(td);
-    tbody.appendChild(tr);
-    return;
-  }
-  for (const r of rows) {
-    const tr = document.createElement('tr');
-    const eventTd = node('td', 'audit-event');
-    const eventBadge = node('span', 'audit-event-badge', formatAuditEvent(r.event));
-    eventBadge.title = r.event;
-    eventTd.appendChild(eventBadge);
-    const detailsTd = node('td', 'audit-details-cell');
-    detailsTd.appendChild(node('span', 'audit-details', formatAuditDetails(r.details)));
-    tr.append(
-      node('td', 'tabular audit-time', formatTime(r.at)),
-      eventTd,
-      detailsTd
-    );
-    tbody.appendChild(tr);
-  }
+  renderAuditRows(tbody, rows, { query, reset: () => {
+    byId('audit-search').value = '';
+    renderAudit();
+  } });
 }
 
 export function closeTaskDetail() {
@@ -174,6 +147,7 @@ export function closeTaskDetail() {
 }
 
 export async function openTask(id) {
+  byId('task-reference').open = false;
   state.currentTask = id;
   state.openTaskSummary = null;
   const seq = ++state.taskDetailRequestSeq;
@@ -201,8 +175,8 @@ export async function updateTask(id, { seq } = {}) {
     approvalEl.hidden = false;
     const isRemote = t.approvalSource === 'remote';
     approvalEl.textContent = isRemote
-      ? '该操作正在等待你在控制台批准，请点击「前往审批」核对参数后确认执行。'
-      : '该操作正在等待审批确认。';
+      ? '请在「前往审批」中核对设备和参数。'
+      : '请在设备终端确认此操作。';
     if (openApprovalBtn) openApprovalBtn.hidden = !isRemote;
   } else {
     approvalEl.hidden = true;
@@ -236,11 +210,12 @@ export async function updateTask(id, { seq } = {}) {
     purgedNotice.hidden = !t.payloadPurged;
     if (t.payloadPurged) {
       purgedNotice.textContent = t.payloadPurgedAt
-        ? `该次调用的结果正文已按保留策略于 ${formatTime(t.payloadPurgedAt)} 自动清理（原始参数在任务结束时已清空），仅保留调用记录摘要。`
-        : '该次调用的结果正文已按保留策略自动清理（原始参数在任务结束时已清空），仅保留调用记录摘要。';
+        ? `执行结果已于 ${formatTime(t.payloadPurgedAt)} 自动清理，仅保留调用记录。`
+        : '执行结果已自动清理，仅保留调用记录。';
     }
   }
 
+  byId('task-result').hidden = t.payloadPurged || t.status === 'awaiting_approval';
   byId('task-output').textContent = t.payloadPurged
     ? '（结果正文已按保留策略清理，仅保留记录摘要）'
     : (t.output || (t.result ? JSON.stringify(t.result, null, 2) : '（暂无输出）'));
@@ -248,10 +223,8 @@ export async function updateTask(id, { seq } = {}) {
 
   const syncEl = byId('task-detail-sync');
   if (syncEl) {
-    const syncTime = new Date().toLocaleTimeString('zh-CN', { hour12: false });
-    syncEl.textContent = terminalStates.has(t.status)
-      ? `详情已更新（${syncTime}）`
-      : `任务运行中，状态会自动刷新（${syncTime}）`;
+    syncEl.hidden = terminalStates.has(t.status) || t.status === 'awaiting_approval';
+    syncEl.textContent = syncEl.hidden ? '' : '状态和结果会自动更新。';
   }
   return t;
 }
@@ -293,6 +266,7 @@ export async function openRemoteApproval(taskId) {
   const dialog = byId('remote-approval-dialog');
   if (!dialog) return;
 
+  dialog.querySelector('details').open = false;
   byId('remote-approval-error').textContent = '';
   const deviceObj = state.devices.find(d => d.id === t.device);
   byId('remote-approval-device').textContent = t.deviceName || deviceObj?.name || t.device;
@@ -310,8 +284,8 @@ export async function openRemoteApproval(taskId) {
       const paths = Array.isArray(t.approvalPaths) ? t.approvalPaths.filter(Boolean) : [];
       outsideEl.hidden = false;
       outsideEl.textContent = paths.length
-        ? `此操作涉及默认工作区以外的路径（${paths.join('、')}），系统不会记住工作区外放行规则，请核对后再批准。`
-        : '此操作将访问默认工作区以外的路径，系统不会记住工作区外放行规则，请核对后再批准。';
+        ? `此操作涉及默认工作区以外的路径（${paths.join('、')}），本次批准不会生成放行规则，请核对后再批准。`
+        : '此操作将访问默认工作区以外的路径，本次批准不会生成放行规则，请核对后再批准。';
     } else {
       outsideEl.hidden = true;
       outsideEl.textContent = '';
@@ -327,6 +301,7 @@ export async function openRemoteApproval(taskId) {
   const capEl = byId('remote-approval-cap');
   if (capEl) {
     capEl.textContent = capabilityNames[t.approvalCapability] || t.approvalCapability || t.operation;
+    capEl.className = 'pill ' + (t.approvalCapability === 'read' ? 'online' : 'awaiting_approval');
   }
   byId('remote-approval-args').textContent = JSON.stringify(t.approvalArgs || {}, null, 2);
   byId('remote-approval-digest').textContent = t.approvalDigest || '—';
@@ -353,7 +328,7 @@ export async function openRemoteApproval(taskId) {
   if (approveBtn) approveBtn.disabled = !canAct;
   if (denyBtn) denyBtn.disabled = !canAct;
   if (!canAct) {
-    byId('remote-approval-error').textContent = `该请求当前状态为「${t.status}」，已无需审批。`;
+    byId('remote-approval-error').textContent = `该请求当前状态为「${labels[t.status] || '状态待核实'}」，已无需审批。`;
   }
 
   state.pendingApprovalTask = { id: t.id, digest: t.approvalDigest || undefined };
@@ -362,7 +337,8 @@ export async function openRemoteApproval(taskId) {
 
 export async function submitRemoteApprovalDecision(decision, onAfter) {
   const target = state.pendingApprovalTask;
-  if (!target?.id) return;
+  if (!target?.id || target.submitting) return;
+  target.submitting = true;
   const approveBtn = byId('remote-approval-approve');
   const denyBtn = byId('remote-approval-deny');
   const errEl = byId('remote-approval-error');
@@ -380,8 +356,20 @@ export async function submitRemoteApprovalDecision(decision, onAfter) {
     notice(decision === 'approve' ? '已批准操作，正在发送给设备执行。' : '已拒绝该操作。');
     if (typeof onAfter === 'function') await onAfter();
   } catch (err) {
-    if (errEl) errEl.textContent = err.message;
-    if (approveBtn) approveBtn.disabled = false;
-    if (denyBtn) denyBtn.disabled = false;
+    if (state.pendingApprovalTask !== target) return;
+    try {
+      const task = await api('tasks/' + target.id);
+      if (state.pendingApprovalTask !== target) return;
+      if (task.status === 'awaiting_approval' && task.approvalDigest === target.digest) {
+        target.submitting = false;
+        errEl.textContent = err.message;
+        approveBtn.disabled = false;
+        denyBtn.disabled = false;
+      } else {
+        errEl.textContent = '请求状态已更新：' + (labels[task.status] || '请查看调用记录');
+      }
+    } catch {
+      errEl.textContent = '暂时无法确认结果，请在操作记录中核对原请求。';
+    }
   }
 }

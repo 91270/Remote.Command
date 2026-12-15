@@ -445,7 +445,7 @@ async function run(cfg: AgentConfig, auth: DeviceIdentity, opts: RunOptions) {
     try { initialCapability = capability(job.op, job.args); } catch { /* validated in task body */ }
     const approvalOutput = process.stdin.isTTY
       ? 'Confirm on the device (press y/n in the Agent terminal or use the Agent CLI). Approval expires after five minutes.'
-      : 'Local terminal approval is enabled, but this Agent has no interactive terminal. Confirm with `remote-command agent decide`, cancel in /manage, or turn off local confirmation under Device Advanced Settings.';
+      : 'Local terminal approval is enabled, but this Agent has no interactive terminal. Use `remote-command agent decide CONFIG TASK approve|deny` on the device or cancel the task in /manage.';
     const requiresApproval = !cancel && initialCapability !== undefined && needsLocalApproval(approvalMode, initialCapability);
     const active: Active = {
       op: job.op,

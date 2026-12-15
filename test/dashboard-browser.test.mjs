@@ -381,6 +381,28 @@ test('dashboard browser behavior: preserve edits across polls, recover failed sa
     })()`);
     assert.ok(Math.abs(btnAlignment.triggerHeight - btnAlignment.settingsHeight) <= 1, `Button height mismatch: ${JSON.stringify(btnAlignment)}`);
 
+    const columnAlign = await cdp.evalJs(`(() => {
+      const rows = Array.from(document.querySelectorAll("#devices .device-item")).filter(el => el.querySelector(".approval-trigger"));
+      const settingsRights = rows.map(el => el.querySelector(".device-settings-btn").getBoundingClientRect().right);
+      const triggerRights = rows.map(el => el.querySelector(".approval-trigger").getBoundingClientRect().right);
+      const reconnectRights = rows.map(el => el.querySelector(".device-reconnect-btn").getBoundingClientRect().right);
+      const onlineBtn = rows.find(el => el.textContent.includes("Browser Test Mac")).querySelector(".device-reconnect-btn");
+      const offlineBtn = rows.find(el => el.textContent.includes("Offline Smart Mac")).querySelector(".device-reconnect-btn");
+      const maxDiff = arr => Math.max(...arr) - Math.min(...arr);
+      return {
+        settingsDiff: maxDiff(settingsRights),
+        triggerDiff: maxDiff(triggerRights),
+        reconnectDiff: maxDiff(reconnectRights),
+        onlineDisabled: onlineBtn.disabled,
+        offlineDisabled: offlineBtn.disabled
+      };
+    })()`);
+    assert.ok(
+      columnAlign.settingsDiff <= 1 && columnAlign.triggerDiff <= 1 && columnAlign.reconnectDiff <= 1 &&
+      columnAlign.onlineDisabled === true && columnAlign.offlineDisabled === false,
+      `Device action columns misaligned or wrong reconnect state: ${JSON.stringify(columnAlign)}`
+    );
+
     // Triggering a floating toast notification must not shift main page content vertically
     await cdp.evalJs('document.getElementById("quick-copy-mcp").click()');
     await cdp.waitFor('!document.getElementById("notice").hidden', 'floating toast shown');
@@ -499,6 +521,15 @@ test('dashboard browser behavior: preserve edits across polls, recover failed sa
       q.value = "8888";
       q.dispatchEvent(new Event("input", { bubbles: true }));
     })()`);
+    const choosePlan = value => cdp.evalJs(`(() => {
+      const plan = document.getElementById('admin-plan-select');
+      plan.value = '${value}';
+      plan.dispatchEvent(new Event('change'));
+      return document.getElementById('admin-plan-form').checkValidity();
+    })()`);
+    assert.equal(await choosePlan('pro'), false, 'explicit duration required for an upgrade');
+    assert.equal(await cdp.evalJs('document.getElementById("admin-plan-custom-quota").disabled'), true);
+    assert.equal(await choosePlan('free'), true, 'hidden duration does not prevent a Free quota update');
     failNextPlanPost = true;
     await cdp.evalJs('document.getElementById("admin-plan-submit").click()');
     await cdp.waitFor('!document.getElementById("admin-plan-feedback").hidden && document.getElementById("admin-plan-feedback").textContent.includes("Simulated plan update failure")', 'plan error shown');
@@ -516,7 +547,14 @@ test('dashboard browser behavior: preserve edits across polls, recover failed sa
 
     await cdp.evalJs('document.querySelector("[data-panel=\\"activity\\"]").click()');
     await cdp.waitFor('document.querySelector("#tasks button") !== null', 'tasks list rendered');
-    await cdp.evalJs('document.querySelector("#tasks tr button").click()');
+    const filterRowAlign = await cdp.evalJs(`(() => {
+      const devSel = document.getElementById("task-device").getBoundingClientRect();
+      const statusSel = document.getElementById("task-status").getBoundingClientRect();
+      return { topDiff: Math.abs(devSel.top - statusSel.top), sameLine: devSel.right <= statusSel.left };
+    })()`);
+    assert.ok(filterRowAlign.topDiff <= 2 && filterRowAlign.sameLine, `Activity filter controls wrapped unexpectedly: ${JSON.stringify(filterRowAlign)}`);
+    assert.match(await cdp.evalJs('document.querySelector("#tasks tr").textContent'), /去审批/);
+    await cdp.evalJs('Array.from(document.querySelectorAll("#tasks tr")).find(row => row.textContent.includes("read_file")).querySelector("button").click()');
     await cdp.waitFor('document.getElementById("task-dialog").open', 'task dialog open for t1');
 
     const initialT1 = await cdp.evalJs('({ status: document.getElementById("task-detail-status").textContent, output: document.getElementById("task-output").textContent, cancelHidden: document.getElementById("cancel-task").hidden })');
@@ -592,6 +630,14 @@ test('dashboard browser behavior: preserve edits across polls, recover failed sa
     })()`, 'readonly device mode switched to full');
     assert.deepEqual(store.devices(admin.id).find(d => d.id === roDev.id)?.capabilities, ['read']);
 
+    const legacyRestrictions = await cdp.evalJs(`(async () => {
+      const { renderDevicePolicyDrawer } = await import('/manage/assets/dashboard/devices.js');
+      return ['exec-only', 'strict'].map(approvalMode =>
+        renderDevicePolicyDrawer({ capabilities: ['read'], approvalMode }).querySelector('.advanced-settings-box').textContent);
+    })()`);
+    assert.match(legacyRestrictions[0], /允许的操作：读取。执行命令前还需在设备终端确认/);
+    assert.match(legacyRestrictions[1], /允许的操作：读取。写入和执行命令前还需在设备终端确认/);
+
     // Open /manage?approve=<smartPendingTask.id> directly, check remember rule, approve, and remove remembered rule in drawer
     await cdp.send('Page.navigate', { url: `${origin}/manage?approve=${smartPendingTask.id}` });
     await cdp.waitFor(
@@ -615,12 +661,46 @@ test('dashboard browser behavior: preserve edits across polls, recover failed sa
     await cdp.waitFor('document.querySelector(".approval-rule-row") === null', 'remembered rule deleted via UI');
     assert.equal(store.devices(admin.id).find(d => d.id === smartDev.id)?.approvalRules.length, 0);
 
+    const deviceNames = ['admin', 'open', 'full', 'smart'];
+    for (const name of deviceNames) store.audit('device_renamed', { name, remoteApprovalMode: 'smart' }, admin.id);
+
     // Verify audit log table renders localized Chinese event names (not raw snake_case keys)
     await cdp.evalJs('document.querySelector("[data-panel=\\"activity\\"]").click()');
     await cdp.evalJs('document.querySelector("[data-activity=\\"audit\\"]").click()');
-    await cdp.waitFor('document.querySelectorAll("#audit .audit-event-badge").length > 0', 'localized audit table rendered');
-    const auditBadgeTexts = await cdp.evalJs('Array.from(document.querySelectorAll("#audit .audit-event-badge")).map(el => el.textContent)');
-    assert.ok(auditBadgeTexts.every(txt => !/^[a-z0-9_]+$/.test(txt)), `Unexpected raw audit event label: ${JSON.stringify(auditBadgeTexts)}`);
+    await cdp.waitFor('document.querySelectorAll("#audit .audit-event").length > 0', 'localized audit table rendered');
+    const auditEvents = await cdp.evalJs('Array.from(document.querySelectorAll("#audit .audit-event")).map(el => el.textContent)');
+    assert.ok(auditEvents.every(txt => !/^[a-z0-9_]+$/.test(txt)), `Unexpected raw audit event label: ${JSON.stringify(auditEvents)}`);
+
+    for (const table of ['audit', 'admin-audit-tbody']) {
+      if (table === 'admin-audit-tbody') {
+        await cdp.evalJs('document.querySelector("[data-panel=admin-fleet]").click(), document.querySelector("[data-admin-fleet=audit]").click()');
+      }
+      for (const name of deviceNames) {
+        await cdp.waitFor(`document.getElementById("${table}").textContent.includes("名称：${name} · 审批方式：帮我审批")`, 'preserve literal names in ' + table);
+      }
+    }
+
+    // Check the actual layout with a long device name in light and dark mode.
+    store.renameDevice(roDev.id, '测试设备' + 'long-name-'.repeat(7), admin.id);
+    await cdp.evalJs('document.querySelector("[data-panel=devices]").click()');
+    await cdp.waitFor('document.getElementById("devices").textContent.includes("long-name-")', 'long device name');
+    for (const [width, height] of [[320, 568], [390, 844], [768, 1024], [1024, 768], [1440, 900]]) {
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width <= 768 });
+      for (const theme of ['light', 'dark']) {
+        await cdp.evalJs(`document.querySelector('[data-theme-choice="${theme}"]').click()`);
+        await cdp.waitFor(`getComputedStyle(document.documentElement).colorScheme === "${theme}"`, 'theme changed');
+        assert.equal(await cdp.evalJs('document.documentElement.scrollWidth <= innerWidth'), true, `overflow at ${width} ${theme}`);
+        assert.equal(await cdp.evalJs(`Array.from(document.querySelectorAll('#devices .device-row')).every(row => {
+          const info = row.querySelector('.device-main').getBoundingClientRect();
+          const buttons = row.querySelector('.device-actions').getBoundingClientRect();
+          return (info.right <= buttons.left || info.bottom <= buttons.top) && buttons.right <= innerWidth;
+        })`), true, `device actions at ${width} ${theme}`);
+      }
+    }
+    await cdp.evalJs('document.querySelector("#devices .device-settings-btn").click(), document.querySelector(".advanced-settings-box").open = true');
+    const settingsPoll = await cdp.evalJs('window.__pollCount');
+    await cdp.waitFor(`window.__pollCount > ${settingsPoll + 1}`, 'settings poll');
+    assert.equal(await cdp.evalJs('document.querySelector(".advanced-settings-box").open'), true);
 
     // Verify mobile viewport off-canvas drawer opens & closes cleanly
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
@@ -630,8 +710,45 @@ test('dashboard browser behavior: preserve edits across polls, recover failed sa
     await cdp.waitFor('document.getElementById("app-sidebar").classList.contains("is-mobile-open") && !document.getElementById("sidebar-backdrop").hidden && document.getElementById("app-sidebar").getBoundingClientRect().left >= -1', 'mobile drawer opened');
     await cdp.evalJs('document.getElementById("sidebar-backdrop").click()');
     await cdp.waitFor('!document.getElementById("app-sidebar").classList.contains("is-mobile-open") && document.getElementById("sidebar-backdrop").hidden', 'mobile drawer closed');
+    await cdp.evalJs('document.getElementById("mobile-menu-toggle").click()');
+    await cdp.waitFor('document.activeElement.matches("#app-sidebar [aria-current]")', 'mobile nav focus');
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape' });
+    await cdp.waitFor('document.activeElement.id === "mobile-menu-toggle" && !document.getElementById("console-main").inert', 'drawer focus restored');
+
+    await cdp.evalJs('document.querySelector("[data-panel=usage]").click()');
+    await cdp.waitFor('document.querySelectorAll(".bar-hit").length > 1', 'usage chart loaded');
+    await cdp.evalJs('document.querySelector(".bar-hit").focus()');
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowRight' });
+    await cdp.waitFor('document.activeElement === document.querySelectorAll(".bar-hit")[1]', 'keyboard chart navigation');
+    assert.equal(await cdp.evalJs('document.querySelector(".usage-chart-tooltip").textContent'), await cdp.evalJs('document.activeElement.getAttribute("aria-label")'));
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape' });
+    assert.equal(await cdp.evalJs('document.querySelector(".usage-chart-tooltip").hidden'), true);
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
 
+    // A decision on another surface must be reconciled using a read of the original task.
+    const approvalTarget = store.pair(store.invite('审批测试', ['read'], admin.id, 'client', 'ask'), secret());
+    store.sync(approvalTarget.id, randomUUID(), 'linux', []);
+    const pending = store.submit(approvalTarget.id, 'dc_call', { tool: 'read_file', arguments: { path: 'demo.txt' } }, admin.id);
+    await cdp.send('Page.navigate', { url: origin + '/approve/' + pending.id });
+    await cdp.waitFor('document.querySelector("#approve-confirm-btn:enabled") && !document.querySelector("#approve-card").hidden', 'approval page ready');
+    await cdp.evalJs(`(() => { window.originalFetch = window.fetch;
+      window.posts = 0;
+      window.fetch = async (url, options) => {
+        if (options?.method === 'POST') window.posts++;
+        throw new Error('offline');
+      };
+      document.dispatchEvent(new Event('visibilitychange')); })()`);
+    await cdp.waitFor('document.querySelector("#approve-status-pill").textContent === "状态待核实"', 'offline state');
+    assert.equal(await cdp.evalJs('document.querySelector("#approve-confirm-btn").disabled'), true);
+    await cdp.evalJs(`(() => { window.fetch = async (url, options) => {
+      if (options?.method === 'POST') window.posts++;
+      const original = await window.originalFetch(url);
+      return Response.json({ ...await original.json(), status: 'succeeded' });
+    };
+    document.getElementById('approve-check').click(); })()`);
+    await cdp.waitFor('document.querySelector("#approve-status-pill").textContent === "已完成"', 'recover original result');
+    assert.equal(await cdp.evalJs('window.posts'), 0);
+    assert.equal(await cdp.evalJs('document.getElementById("approve-actions").hidden'), true);
     assert.deepEqual(cdp.getPageErrors(), []);
   } finally {
     await cdp.close();
@@ -781,6 +898,16 @@ test('dashboard browser behavior (#36): isolate new device B from online device 
       'document.getElementById("device-onboarding-card").textContent.includes("尚未连接 AI 客户端")',
       'card shows OAuth incomplete cause once B is online'
     );
+
+    const openGuide = 'Array.from(document.querySelectorAll("#device-onboarding-card button")).find(b => b.textContent === "查看连接步骤").click()';
+    for (const open of [true, false, true]) {
+      await cdp.evalJs(open ? openGuide : 'document.getElementById("toggle-client-connect").click()');
+      const previous = await cdp.evalJs('window.__pollCount');
+      await cdp.waitFor(`window.__pollCount >= ${previous + 2}`, 'two guide refreshes');
+      assert.equal(await cdp.evalJs('document.getElementById("client-connect-body").hidden'), !open);
+      assert.equal(await cdp.evalJs('document.getElementById("toggle-client-connect").getAttribute("aria-expanded")'), String(open));
+      assert.equal(await cdp.evalJs('document.getElementById("toggle-client-connect").textContent'), open ? '收起教程' : '展开教程');
+    }
 
     // 4. Add OAuth authorization, then simulate failed call on B -> failure cause + task detail button
     store.putAuth(secret(), 'access', 60_000, { userId: admin.id, clientId: 'chatgpt_client', sessionId: 'sess-b' });

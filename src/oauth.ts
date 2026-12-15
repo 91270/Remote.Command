@@ -358,8 +358,14 @@ export class OAuth {
         cardBody = `<form class="login-card" method="post" action="/oauth/authorize">
         ${inputs}
         <input type="hidden" name="session_auth" value="1">
-        <h2>授权连接</h2>
-        <p><strong>${clientLabel}</strong> 请求通过账号 <strong>${accountLabel}</strong> 访问你已连接的设备，授权后将跳转至 <code>${redirectOrigin}</code>。</p>
+        <h1>授权 AI 客户端</h1>
+        <p>请核对客户端与当前账号后确认授权。</p>
+        <dl>
+          <div><dt>AI 客户端</dt><dd>${clientLabel}</dd></div>
+          <div><dt>当前账号</dt><dd>${accountLabel}</dd></div>
+          <div><dt>授权后返回</dt><dd><code>${redirectOrigin}</code></dd></div>
+        </dl>
+        <p>客户端将按每台设备的审批方式访问你的设备，可在「账号设置」中随时取消授权。</p>
         <div class="oauth-card-actions">
           <button type="submit" name="decision" value="approve" class="primary">确认授权</button>
           <button type="submit" name="decision" value="deny" class="secondary">拒绝授权</button>
@@ -367,9 +373,9 @@ export class OAuth {
       </form>`;
       } else {
         cardBody = `<div class="login-card">
-        <h2>授权连接</h2>
-        <p><strong>${clientLabel}</strong> 请求访问权限，授权后将跳转至 <code>${redirectOrigin}</code>。</p>
-        <a href="${escapeHtml(googleHref)}" class="primary button-link">使用 Google 账号继续</a>
+        <h1>授权 AI 客户端</h1>
+        <p><strong>${clientLabel}</strong> 请求访问你的设备，授权后将返回 <code>${redirectOrigin}</code>。</p>
+        <a href="${escapeHtml(googleHref)}" class="primary button-link"><svg viewBox="0 0 18 18" width="16" height="16" aria-hidden="true"><path fill="#fff" d="M17.64 9.2c0-.64-.06-1.25-.16-1.84H9v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.92c1.7-1.57 2.68-3.88 2.68-6.62z"/><path fill="#fff" fill-opacity=".88" d="M9 18c2.43 0 4.47-.8 5.96-2.18l-2.92-2.26c-.8.54-1.84.86-3.04.86-2.34 0-4.33-1.58-5.04-3.71H.96v2.33A9 9 0 0 0 9 18z"/><path fill="#fff" fill-opacity=".75" d="M3.96 10.71A5.41 5.41 0 0 1 3.68 9c0-.59.1-1.17.28-1.71V4.96H.96A9 9 0 0 0 0 9c0 1.45.35 2.83.96 4.04l3-2.33z"/><path fill="#fff" fill-opacity=".92" d="M9 3.58c1.32 0 2.51.45 3.44 1.35l2.58-2.59C13.46.89 11.43 0 9 0A9 9 0 0 0 .96 4.96l3 2.33C4.67 5.16 6.66 3.58 9 3.58z"/></svg>使用 Google 账号继续</a>
         <p class="login-footer-link"><a href="/manage">← 返回控制台</a></p>
       </div>`;
       }
@@ -378,7 +384,7 @@ export class OAuth {
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="color-scheme" content="light dark">
   <title>Remote.Command · 授权连接</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -386,17 +392,14 @@ export class OAuth {
   <link rel="icon" href="/favicon.ico" sizes="any">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <script src="/manage/assets/theme-init.js"></script>
+  <link rel="stylesheet" href="/manage/assets/tokens.css">
+  <link rel="stylesheet" href="/manage/assets/components.css">
   <link rel="stylesheet" href="/manage/assets/dashboard.css">
 </head>
 <body>
   <section class="login-view">
     <div class="login-intro">
-      <div class="brand"><span class="brand-mark" aria-hidden="true">RC</span><span>Remote.Command</span></div>
-      <h1>授权 AI 客户端</h1>
-      <p>授权后，客户端将按每台设备设定的审批方式访问你的电脑，你可随时在控制台调整权限或撤销授权。</p>
-      <div class="connection-map" aria-label="AI 客户端通过网关连接设备">
-        <span>${clientLabel}</span><i aria-hidden="true"></i><span>网关</span><i aria-hidden="true"></i><span>设备</span>
-      </div>
+      <div class="brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none"><path d="M4.5 4.5 8 8l-3.5 3.5M9 11.5h3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span>Remote.Command</span></div>
     </div>
     <div class="login-main">
       ${cardBody}

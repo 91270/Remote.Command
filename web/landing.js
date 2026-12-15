@@ -12,7 +12,8 @@
   }
 
   function currentTheme() {
-    const saved = localStorage.getItem(THEME_KEY);
+    let saved;
+    try { saved = localStorage.getItem(THEME_KEY); } catch { return 'system'; }
     return saved === 'light' || saved === 'dark' ? saved : 'system';
   }
 
@@ -22,10 +23,10 @@
   if (toggle) {
     toggle.addEventListener('click', () => {
       const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-      const cur = currentTheme();
+      const cur = root.dataset.theme || 'system';
       const effectiveDark = cur === 'dark' || (cur === 'system' && prefersDark);
       const next = effectiveDark ? 'light' : 'dark';
-      localStorage.setItem(THEME_KEY, next);
+      try { localStorage.setItem(THEME_KEY, next); } catch { /* Apply for this page only. */ }
       applyTheme(next);
     });
   }
@@ -36,11 +37,10 @@
       if (!session) return;
       const heroCta = document.getElementById('hero-primary-cta');
       if (heroCta) {
-        heroCta.textContent = '进入我的控制台';
+        heroCta.textContent = '进入控制台';
         heroCta.href = '/manage';
       }
-      const navCta = document.getElementById('nav-cta');
-      if (navCta) navCta.textContent = session.email || session.username || '进入控制台';
+
     })
     .catch(() => {});
 })();

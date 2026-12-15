@@ -2,6 +2,14 @@
 
 # Remote.Command
 
+[![Live demo](https://img.shields.io/badge/Live%20demo-135DCC?style=for-the-badge)](https://remote.mcp.592.la/) **[remote.mcp.592.la ↗](https://remote.mcp.592.la/)**
+
+[![Latest release](https://img.shields.io/github/v/release/91270/Remote.Command?label=Release&color=135DCC)](https://github.com/91270/Remote.Command/releases/latest)
+[![CI](https://img.shields.io/github/actions/workflow/status/91270/Remote.Command/ci.yml?branch=main&label=CI)](https://github.com/91270/Remote.Command/actions/workflows/ci.yml)
+[![Node.js 24–26](https://img.shields.io/badge/Node.js-24%E2%80%9326-287846?logo=nodedotjs&logoColor=white)](package.json)
+[![Remote MCP](https://img.shields.io/badge/Remote-MCP-495974)](docs/architecture.en.md)
+![Platforms · macOS / Linux / Windows](https://img.shields.io/badge/macOS%20%7C%20Linux%20%7C%20Windows-495974)
+
 Use ChatGPT to find files on a computer, read code or run commands. The computer connects to your self-hosted gateway over HTTPS. It needs no public IP or inbound ports.
 
 **Already have a console URL?** Start with pairing below. To host the service yourself, follow the [deployment guide](docs/production.en.md). For local testing, use the [development guide](docs/development.en.md).
@@ -27,7 +35,7 @@ The workspace is the default working directory. File tools resolve real paths an
 
 ## Connect ChatGPT
 
-1. Find ChatGPT under **My Devices** and copy the MCP URL, for example `https://mcp.example.com/mcp`. Everyone on the gateway uses the same URL. The account you authorize determines which devices you can see.
+1. In **My Devices**, find **Connect an AI client** and copy the MCP URL, for example `https://mcp.example.com/mcp`. Everyone on the gateway uses the same URL. The account you authorize determines which devices you can see.
 2. Add a custom MCP connection in ChatGPT, paste the URL and select **OAuth**. Leave the client ID and secret blank.
 3. Check the account and AI client on the consent screen. Approve the connection if both are correct, or deny it to cancel.
 4. Enable Remote.Command in a new conversation and send this request.

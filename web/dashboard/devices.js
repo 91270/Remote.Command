@@ -6,7 +6,7 @@ import {
   labels,
   state
 } from './state.js';
-import { byId, node, button, notice, api, act, formatTime, relativeTime, detectOS, copyText, confirmAction } from './core.js';
+import { byId, node, button, emptyState, notice, api, act, formatTime, relativeTime, detectOS, copyText, confirmAction } from './core.js';
 
 let refreshHandler = async () => {};
 let taskHandlers = {
@@ -16,6 +16,35 @@ let taskHandlers = {
 
 let activeApprovalDropdown = null;
 let approvalDropdownGlobalBound = false;
+
+function createOsIcon(platform, online) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const wrap = node('span', 'device-os-icon' + (online ? ' is-online' : ''));
+  wrap.setAttribute('aria-hidden', 'true');
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 18 18');
+  svg.setAttribute('fill', 'none');
+  const addPath = (d) => {
+    const p = document.createElementNS(ns, 'path');
+    p.setAttribute('d', d);
+    p.setAttribute('stroke', 'currentColor');
+    p.setAttribute('stroke-width', '1.45');
+    p.setAttribute('stroke-linecap', 'round');
+    p.setAttribute('stroke-linejoin', 'round');
+    svg.appendChild(p);
+  };
+  if (platform === 'darwin') {
+    addPath('M2.5 4.25A1.25 1.25 0 0 1 3.75 3h10.5a1.25 1.25 0 0 1 1.25 1.25v7.5A1.25 1.25 0 0 1 14.25 13H3.75A1.25 1.25 0 0 1 2.5 11.75v-7.5Z');
+    addPath('M1.5 14.75h15');
+  } else if (platform === 'win32') {
+    addPath('M3 4.25 8.25 3.5v4.75H3V4.25ZM9.75 3.3 15 2.5v5.75H9.75V3.3ZM3 9.75h5.25v4.75L3 13.75v-4ZM9.75 9.75H15v5.75l-5.25-.8V9.75Z');
+  } else {
+    addPath('M2.5 3.5A1.25 1.25 0 0 1 3.75 2.25h10.5A1.25 1.25 0 0 1 15.5 3.5v11a1.25 1.25 0 0 1-1.25 1.25H3.75A1.25 1.25 0 0 1 2.5 14.5v-11Z');
+    addPath('M5.5 6.75 8 9l-2.5 2.25M9.5 11.25h3');
+  }
+  wrap.appendChild(svg);
+  return wrap;
+}
 
 function createSvgIcon(kind) {
   const ns = 'http://www.w3.org/2000/svg';
@@ -107,6 +136,12 @@ function buildApprovalDropdown(device) {
     wrap.classList.add('is-open');
     menu.hidden = false;
     const rect = trigger.getBoundingClientRect();
+    menu.style.left = '';
+    const menuRect = menu.getBoundingClientRect();
+    if (menuRect.left < 12 || menuRect.right > window.innerWidth - 12) {
+      const left = Math.max(12, Math.min(rect.left, window.innerWidth - menuRect.width - 12));
+      menu.style.left = (left - rect.left) + 'px';
+    }
     const menuH = menu.offsetHeight || 190;
     const spaceBelow = window.innerHeight - rect.bottom;
     wrap.classList.toggle('drop-up', spaceBelow < menuH + 16 && rect.top > menuH + 16);
@@ -328,13 +363,25 @@ export function renderDevicePolicyDrawer(device) {
       }
       rulesWrap.appendChild(list);
     } else {
-      rulesWrap.appendChild(node('p', 'subtle', '暂无已记住规则。在「帮我审批」模式下批准工作区内的写入或命令时，可勾选记住此规则；工作区外访问每次都需要重新确认。'));
+      rulesWrap.appendChild(node('p', 'subtle', '暂无规则。「帮我审批」可记住工作区和信任目录内的部分批准规则。'));
     }
     drawer.appendChild(rulesWrap);
   }
 
   const advDetails = node('details', 'advanced-settings-box');
   advDetails.appendChild(node('summary', '', '高级设置'));
+  const restrictions = [];
+  if (Array.isArray(device.capabilities)) {
+    const allowed = [['read', '读取'], ['write', '写入'], ['exec', '执行命令']]
+      .filter(([key]) => device.capabilities.includes(key));
+    if (allowed.length < 3) restrictions.push('允许的操作：' + (allowed.map(([, label]) => label).join('、') || '无'));
+  }
+  if (device.approvalMode === 'exec-only') restrictions.push('执行命令前还需在设备终端确认');
+  if (device.approvalMode === 'strict') restrictions.push('写入和执行命令前还需在设备终端确认');
+  if (restrictions.length) {
+    advDetails.append(node('strong', '', '原有配对限制'), node('p', 'subtle', restrictions.join('。') +
+      '。切换审批方式不会解除这些限制。需要变更时，请核对设备后重新配对。'));
+  }
 
   if (policy) {
     const trustedDirs = Array.isArray(policy.allowedDirectories) ? policy.allowedDirectories : [];
@@ -416,7 +463,7 @@ export function renderDevicePolicyDrawer(device) {
       notice('设备名称已更新。');
       await refreshHandler();
     }));
-    footerActions.appendChild(button(device.online ? '停用' : '移除', 'danger btn-sm', async () => {
+    footerActions.appendChild(button('停用', 'danger btn-sm', async () => {
       if (!await confirmAction('停用设备', `确认停用「${device.name}」？停用后该设备无法继续接收调用，需要重新配对。`)) return;
       await api(`devices/${device.id}/revoke`, {});
       notice(`已停用设备「${device.name}」。`);
@@ -430,6 +477,10 @@ export function renderDevicePolicyDrawer(device) {
 
 export function renderDevices({ preserveEditing = false } = {}) {
   const container = byId('devices');
+  const focused = document.activeElement;
+  const focusedItem = focused?.closest('#devices .device-item');
+  const focusedIndex = focusedItem ? [...focusedItem.querySelectorAll('button,summary')].indexOf(focused) : -1;
+  const openSettings = new Set([...container.querySelectorAll('details[open]')].map(el => el.closest('.device-item').dataset.device));
   if (preserveEditing && container.querySelector('.approval-dropdown.is-open, .approval-dropdown[data-saving="1"]')) {
     state.deferredDeviceRender = true;
     return;
@@ -449,11 +500,12 @@ export function renderDevices({ preserveEditing = false } = {}) {
   if (clearRevokedBtn) clearRevokedBtn.hidden = revokedCount === 0;
   byId('device-count').textContent = activeCount
     ? `${onlineCount} 台在线 · 共 ${activeCount} 台设备`
-    : '还没有配对设备，点击右上角「+ 添加设备」开始连接。';
-  byId('device-filters').hidden = state.devices.length < 4;
+    : revokedCount ? '仅有已停用的设备' : '连接第一台设备';
+
 
   const query = byId('device-search').value.trim().toLowerCase();
   const statusFilter = byId('device-status').value;
+  byId('device-filters').hidden = state.devices.length < 4 && !query && !statusFilter;
   const visible = state.devices.filter(d => {
     if (statusFilter === 'online' && !d.online) return false;
     if (statusFilter === 'offline' && (d.online || d.revoked)) return false;
@@ -464,27 +516,23 @@ export function renderDevices({ preserveEditing = false } = {}) {
 
   if (!visible.length) {
     if (state.devices.length && (query || statusFilter)) {
-      const empty = node('div', 'empty-state empty-filter-state');
-      empty.append(
-        node('span', '', '没有符合筛选条件的设备。'),
-        button('重置筛选', 'text-button', () => {
-          byId('device-search').value = '';
-          byId('device-status').value = '';
-          renderDevices();
-        })
-      );
-      container.appendChild(empty);
+      container.append(emptyState('没有符合筛选条件的设备。', () => {
+        byId('device-search').value = '';
+        byId('device-status').value = '';
+        renderDevices();
+      }));
     } else {
-      container.appendChild(node('div', 'empty-state', state.devices.length ? '没有匹配的设备。' : '点击右上角「+ 添加设备」，在电脑上运行安装命令即可完成连接。'));
+      container.appendChild(node('div', 'empty-state', state.devices.length ? '没有匹配的设备。' : '在电脑上运行安装命令，然后核对配对码并授权。已有配对码可直接输入。'));
     }
     return;
   }
 
   for (const device of visible) {
     const item = node('div', 'device-item');
+    item.dataset.device = device.id;
     const row = node('div', 'device-row');
     const main = node('div', 'device-main');
-    main.appendChild(node('span', 'status-dot' + (device.online ? ' online' : '')));
+
 
     const info = node('div', 'device-info');
     const title = node('div', 'device-name');
@@ -494,18 +542,16 @@ export function renderDevices({ preserveEditing = false } = {}) {
       'pill ' + (device.revoked ? 'revoked' : device.online ? 'online' : ''),
       device.revoked ? '已停用' : device.online ? '在线' : '离线'
     ));
-    if (device.platform) {
-      title.appendChild(node('span', 'pill', platformNames[device.platform] || device.platform));
-    }
-    if (!device.revoked && device.policySyncStatus === 'pending') {
-      title.appendChild(node('span', 'pill sync-pill-pending', '同步中'));
-    }
     info.appendChild(title);
-
-    const seenText = device.online ? '当前在线' : `最近在线 ${relativeTime(device.lastSeen)}`;
-    const wsText = device.policy?.workspace ? `默认工作区：${device.policy.workspace}` : (device.revoked ? '设备已停用' : '等待首次同步');
-    info.appendChild(node('div', 'device-meta', `${seenText} · ${wsText}`));
-    main.appendChild(info);
+    const meta = [platformNames[device.platform] || device.platform];
+    if (!device.revoked) {
+      if (!device.online) meta.push(device.lastSeen ? '上次在线：' + formatTime(device.lastSeen) : '尚未上线');
+      if (device.policy?.workspace && device.policy.workspace.length <= 64) meta.push(device.policy.workspace);
+      else if (device.policy?.workspace) meta.push('工作目录见设置');
+      if (device.policySyncStatus === 'pending') title.appendChild(node('span', 'sync-pill-pending', '同步中'));
+    }
+    info.appendChild(node('div', 'device-meta', meta.filter(Boolean).join(' · ')));
+    main.append(createOsIcon(device.platform, Boolean(device.online && !device.revoked)), info);
 
     const actions = node('div', 'device-actions');
     const expanded = state.expandedPolicyDevices.has(device.id);
@@ -513,18 +559,20 @@ export function renderDevices({ preserveEditing = false } = {}) {
       actions.appendChild(buildApprovalDropdown(device));
     }
     if (!device.revoked || device.policy) {
-      const settingsBtn = button(expanded ? '收起设置' : '设置', 'secondary device-settings-btn', () => {
+      const settingsBtn = button(expanded ? '收起' : '设置', 'secondary device-settings-btn', () => {
         if (state.expandedPolicyDevices.has(device.id)) state.expandedPolicyDevices.delete(device.id);
         else state.expandedPolicyDevices.add(device.id);
         renderDevices();
       });
+      settingsBtn.setAttribute('aria-label', device.name + (expanded ? ' · 收起设置' : ' · 设置'));
       settingsBtn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
       actions.appendChild(settingsBtn);
     }
     if (!device.revoked) {
-      if (!device.online) {
-        actions.appendChild(button('重连', 'primary', () => openDeviceDialog({ mode: 'reconnect', device })));
-      }
+      const reconnectBtn = button('重连', 'secondary device-reconnect-btn', () => openDeviceDialog({ mode: 'reconnect', device }));
+      reconnectBtn.disabled = Boolean(device.online);
+      if (device.online) reconnectBtn.title = '设备当前在线';
+      actions.appendChild(reconnectBtn);
     } else {
       actions.appendChild(button('删除记录', 'secondary', async () => {
         if (!await confirmAction('删除设备记录', `确认删除「${device.name}」的记录？历史调用与安全日志会继续保留。`)) return;
@@ -539,6 +587,10 @@ export function renderDevices({ preserveEditing = false } = {}) {
       item.appendChild(renderDevicePolicyDrawer(device));
     }
     container.appendChild(item);
+    if (expanded && openSettings.has(device.id)) item.querySelector('details').open = true;
+    if (focusedItem?.dataset.device === device.id && focusedIndex >= 0) {
+      item.querySelectorAll('button,summary')[focusedIndex]?.focus({ preventScroll: true });
+    }
   }
 }
 
@@ -565,7 +617,10 @@ export function updateDeviceStartCommands() {
 }
 
 export function setDialogOS(os) {
-  document.querySelectorAll('.os-tab').forEach(btn => btn.classList.toggle('active', btn.dataset.os === os));
+  document.querySelectorAll('.os-tab').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.os === os);
+    btn.setAttribute('aria-pressed', String(btn.dataset.os === os));
+  });
   byId('os-panel-windows').hidden = os !== 'windows';
   byId('os-panel-unix').hidden = os === 'windows';
 }
@@ -652,6 +707,14 @@ export function dismissDeviceOnboarding() {
   renderOnboardingCard();
 }
 
+export function setClientGuide(open, userAction = true) {
+  if (userAction) state.clientConnectUserToggled = true;
+  byId('client-connect-body').hidden = !open;
+  const toggle = byId('toggle-client-connect');
+  toggle.textContent = open ? '收起教程' : '展开教程';
+  toggle.setAttribute('aria-expanded', String(open));
+}
+
 export function applyOverviewDevicesState(overview, { notifyOnline = true } = {}) {
   state.devices = Array.isArray(overview.devices) ? overview.devices : [];
   state.oauthClientCount = Number(overview.oauthClientCount ?? 0);
@@ -660,17 +723,12 @@ export function applyOverviewDevicesState(overview, { notifyOnline = true } = {}
   state.gatewayHealth = overview.gatewayHealth && typeof overview.gatewayHealth === 'object' ? overview.gatewayHealth : null;
   renderDevices({ preserveEditing: true });
 
-  if (!state.clientConnectUserToggled) {
-    const activeDevices = state.devices.filter(d => !d.revoked).length;
-    const connectBody = byId('client-connect-body');
-    const toggleBtn = byId('toggle-client-connect');
-    if (connectBody && toggleBtn) {
-      const shouldCollapse = activeDevices > 0;
-      connectBody.hidden = shouldCollapse;
-      toggleBtn.textContent = shouldCollapse ? '展开教程' : '收起';
-      toggleBtn.setAttribute('aria-expanded', shouldCollapse ? 'false' : 'true');
-    }
-  }
+  const hasDevices = state.devices.some(d => !d.revoked);
+  byId('client-connect-card').classList.toggle('needs-connection',
+    state.devices.some(d => d.online) && !state.oauthClientCount);
+  if (!state.clientConnectUserToggled) setClientGuide(false, false);
+  byId('prompt-library-card').hidden = !hasDevices && !state.oauthClientCount;
+  byId('device-count').classList.toggle('first-device', !hasDevices);
 
   const tracker = state.onboardingTracker;
   if (tracker && !tracker.dismissed && tracker.userId === state.currentSession?.userId) {
@@ -765,7 +823,7 @@ export function renderOnboardingCard() {
   const titleWrap = node('div', '');
   titleWrap.append(
     node('h2', '', `设备接入引导：${displayName}`),
-    node('p', '', `仅跟踪这台新设备（${tracker.deviceId.slice(0, 8)}…）的连接与首次调用进度。`)
+    node('p', '', '跟踪这台设备的上线与首次调用状态。')
   );
   const dismissLabel = summary.firstSucceededAt ? '完成并收起' : '跳过引导';
   const dismissBtn = button(dismissLabel, 'secondary', () => dismissDeviceOnboarding());
@@ -852,13 +910,8 @@ export function renderOnboardingCard() {
     diagActions.append(
       button('复制 MCP 地址', 'primary', () => copyText(mcpUrl, '已复制 MCP 地址。')),
       button('查看连接步骤', 'secondary', () => {
-        const body = byId('client-connect-body');
-        const toggleBtn = byId('toggle-client-connect');
-        if (body) body.hidden = false;
-        if (toggleBtn) {
-          toggleBtn.textContent = '收起';
-          toggleBtn.setAttribute('aria-expanded', 'true');
-        }
+        setClientGuide(true);
+        byId('toggle-client-connect').focus({ preventScroll: true });
         document.querySelector('.client-tab[data-client-tab="chatgpt"]')?.click();
         byId('client-connect-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       })
@@ -948,7 +1001,7 @@ export function startOnlineWatch(targetDeviceId) {
           beginDeviceOnboarding(target.id, target.name, { onlineNotified: true });
           stopOnlineWatch();
           dialog.close();
-          notice(`新设备「${target.name}」已连接上线。`, false, { autoHideMs: 6000 });
+          notice(`新设备「${target.name}」已上线。`, false, { autoHideMs: 6000 });
         }
       }
     } catch { /* ignore transient poll errors */ }
@@ -960,7 +1013,7 @@ export function openDeviceDialog({ mode = 'add', device = null } = {}) {
   byId('start-device-title').textContent = isReconnect ? `重连设备：${device.name}` : '连接新设备';
   byId('start-device-sub').textContent = isReconnect
     ? `在「${device.name}」的终端运行下方命令即可恢复在线，上线后窗口会自动关闭。`
-    : '选择目标电脑的操作系统，复制命令在终端运行即可自动安装并连接。';
+    : '选择电脑系统，在这台电脑上运行安装命令。';
   byId('step-3-sep').hidden = !!isReconnect;
   byId('step-3').hidden = !!isReconnect;
   byId('start-enter-code').hidden = !!isReconnect;
@@ -1035,7 +1088,6 @@ export function openVerification(prefill = '') {
 
 export async function lookupDeviceCode() {
   const { raw, formatted } = syncCodeValue();
-  if (!raw) return;
   if (raw.length < 10) {
     resetVerificationPreview();
     byId('verify-error').textContent = '请输入完整的 10 位配对码。';
@@ -1044,6 +1096,7 @@ export async function lookupDeviceCode() {
   byId('verify-error').textContent = '';
   try {
     const info = await api('device-preview', { user_code: formatted });
+    if (!byId('verify-dialog').open || syncCodeValue().formatted !== formatted) return;
     state.verifiedCode = formatted;
     byId('verify-host').textContent = info.deviceName;
     const wsEl = byId('verify-workspace');
@@ -1055,21 +1108,30 @@ export async function lookupDeviceCode() {
     byId('verify-details').hidden = false;
     byId('verify-actions').hidden = false;
   } catch (err) {
+    if (!byId('verify-dialog').open || syncCodeValue().formatted !== formatted) return;
     resetVerificationPreview();
     byId('verify-error').textContent = err.message;
   }
 }
 
 export async function submitDeviceDecision(approve) {
-  if (!state.verifiedCode) return;
+  if (!state.verifiedCode || state.verifiedCode !== syncCodeValue().formatted) return;
+  const buttons = byId('verify-actions').querySelectorAll('button');
+  if (buttons[0].disabled) return;
+  buttons.forEach(button => { button.disabled = true; });
   const data = new FormData(byId('verify-form'));
   const remoteMode = (data.get('remoteApprovalMode') || 'full').toString();
-  const res = await api('device-verify', {
-    user_code: state.verifiedCode,
-    approve,
-    approvalMode: 'client',
-    remoteApprovalMode: ['full', 'smart', 'ask'].includes(remoteMode) ? remoteMode : 'full'
-  });
+  let res;
+  try {
+    res = await api('device-verify', {
+      user_code: state.verifiedCode,
+      approve,
+      approvalMode: 'client',
+      remoteApprovalMode: ['full', 'smart', 'ask'].includes(remoteMode) ? remoteMode : 'full'
+    });
+  } finally {
+    buttons.forEach(button => { button.disabled = false; });
+  }
   byId('verify-dialog').close();
   if (approve) {
     if (res.deviceId) {

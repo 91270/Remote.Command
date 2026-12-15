@@ -1,0 +1,55 @@
+/* Semantic pairs follow the effective color scheme, including explicit overrides. */
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#f6f7f9, #0d1015);
+  --surface: light-dark(#ffffff, #141820);
+  --surface-elevated: light-dark(#ffffff, #1b202b);
+  --surface-subtle: light-dark(#f0f2f6, #1d2330);
+  --surface-hover: light-dark(#e8ecf2, #242b3a);
+  --seg-active: light-dark(#ffffff, #2b3446);
+  --border: light-dark(#e4e7ee, #252d3c);
+  --border-strong: light-dark(#cdd4e0, #394458);
+  --text: light-dark(#111827, #f1f5f9);
+  --text-secondary: light-dark(#4b5563, #9ca7b8);
+  --text-tertiary: light-dark(#6b7280, #7c889b);
+  --accent: light-dark(#1d4ed8, #73adff);
+  --accent-soft: light-dark(#eff4ff, #172742);
+  --accent-border: light-dark(#c7d9fe, #2a4673);
+  --accent-ring: light-dark(rgb(29 78 216 / 16%), rgb(115 173 255 / 22%));
+  --action: light-dark(#1a56db, #2b6be6);
+  --accent-hover: light-dark(#1648b8, #3b7af0);
+  --green: light-dark(#0f7650, #5fdca4);
+  --green-soft: light-dark(#ecfdf5, #122d24);
+  --green-border: light-dark(#b7ead3, #1e4b3c);
+  --amber: light-dark(#a15207, #f8c673);
+  --amber-soft: light-dark(#fffbeb, #2e2314);
+  --amber-border: light-dark(#f6d99a, #523d20);
+  --red: light-dark(#be2433, #ff919b);
+  --red-soft: light-dark(#fef2f2, #321920);
+  --red-border: light-dark(#f8c4c9, #592b36);
+  --shadow-xs: light-dark(0 1px 2px rgb(15 23 42 / 5%), 0 1px 2px rgb(0 0 0 / 28%));
+  --shadow-sm: light-dark(0 1px 3px rgb(15 23 42 / 7%), 0 2px 6px rgb(0 0 0 / 36%));
+  --shadow-md: light-dark(0 4px 14px rgb(15 23 42 / 10%), 0 6px 20px rgb(0 0 0 / 48%));
+  --shadow-lg: light-dark(0 12px 32px rgb(15 23 42 / 16%), 0 16px 40px rgb(0 0 0 / 60%));
+  --radius-sm: 6px;
+  --radius: 8px;
+  --radius-lg: 12px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --body: 14px;
+  --caption: 13px;
+  --heading: 17px;
+  --title: 24px;
+  --ease: cubic-bezier(.25,.1,.25,1);
+  --control: 36px;
+}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+@media (pointer: coarse), (max-width: 640px) {
+  :root { --control: 44px; }
+}

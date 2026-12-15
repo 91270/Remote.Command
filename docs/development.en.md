@@ -4,6 +4,8 @@
 
 To check a code change, build the project and run `npm test`. To connect ChatGPT to your local gateway, you also need a test domain and Google sign-in. This guide uses Cloudflare Tunnel to forward requests to port `8787` on your computer.
 
+For UI changes, see [UI development and acceptance checks](ui.en.md) for component locations and responsive testing steps.
+
 ## Build and test
 
 Install Git, Node.js 24–26 and npm. Run these commands from the repository root.

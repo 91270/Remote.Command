@@ -2,6 +2,14 @@
 
 # Remote.Command
 
+[![打开演示站点](https://img.shields.io/badge/%E6%89%93%E5%BC%80%E6%BC%94%E7%A4%BA%E7%AB%99%E7%82%B9-135DCC?style=for-the-badge)](https://remote.mcp.592.la/) **[remote.mcp.592.la ↗](https://remote.mcp.592.la/)**
+
+[![最新版本](https://img.shields.io/github/v/release/91270/Remote.Command?label=Release&color=135DCC)](https://github.com/91270/Remote.Command/releases/latest)
+[![CI](https://img.shields.io/github/actions/workflow/status/91270/Remote.Command/ci.yml?branch=main&label=CI)](https://github.com/91270/Remote.Command/actions/workflows/ci.yml)
+[![Node.js 24–26](https://img.shields.io/badge/Node.js-24%E2%80%9326-287846?logo=nodedotjs&logoColor=white)](package.json)
+[![Remote MCP](https://img.shields.io/badge/Remote-MCP-495974)](docs/architecture.md)
+![支持平台 · macOS / Linux / Windows](https://img.shields.io/badge/macOS%20%7C%20Linux%20%7C%20Windows-495974)
+
 Remote.Command 让 ChatGPT 在你的电脑上查找文件、阅读代码或运行命令。电脑会主动连接你指定的网关，不需要公网 IP，也不用开放入站端口。
 
 **已有控制台地址？** 从下面的配对步骤开始。如果你要自己搭建服务，请先读[部署指南](docs/production.md)。开发者可以[在本机运行网关](docs/development.md)。
@@ -27,7 +35,7 @@ Remote.Command 让 ChatGPT 在你的电脑上查找文件、阅读代码或运�
 
 ## 连接 ChatGPT
 
-1. 在「我的设备」找到 ChatGPT，点击「复制地址」。同一个网关共用一个 MCP 地址，例如 `https://mcp.example.com/mcp`。授权时登录的账号决定能看到哪些设备。
+1. 在「我的设备」的「连接 AI 客户端」区域点击「复制 MCP 地址」。同一个网关共用一个 MCP 地址，例如 `https://mcp.example.com/mcp`。授权时登录的账号决定能看到哪些设备。
 2. 在 ChatGPT 中添加自定义 MCP 连接，粘贴地址并选择 **OAuth**。无需手填 Client ID 或 Secret。
 3. 在授权页核对账号和 AI 客户端，点击「确认授权」。如果信息不符，点击「拒绝授权」。
 4. 在新对话中启用 Remote.Command，发送下面这句话。

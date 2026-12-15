@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { dcCapability, type Capability } from './protocol.js';
 
 export type BlockSource =
@@ -29,7 +30,9 @@ export type CallReviewPreview = Omit<CallReviewInput, 'likely_reason'> & {
 const placeholder = "'__RCM_VERSION__'";
 
 export function renderCallReviewHtml(template: string, version: string): string {
-  return template.replaceAll(placeholder, JSON.stringify(version));
+  // MCP resources are served as standalone HTML without external stylesheets.
+  const tokens = readFileSync(new URL('../web/tokens.css', import.meta.url), 'utf8');
+  return template.replace('/* __RCM_TOKENS__ */', () => tokens).replaceAll(placeholder, JSON.stringify(version));
 }
 
 export function classifyBlockSource(clientError?: string, likelyReason?: string): BlockSource {

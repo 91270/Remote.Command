@@ -4,41 +4,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Remote.Command · 操作审批</title>
 <style>
-  :root {
-    color-scheme: light dark;
-    --bg: #f5f5f7;
-    --surface: #ffffff;
-    --subtle: #f2f2f7;
-    --border: rgba(0, 0, 0, 0.09);
-    --text: #1d1d1f;
-    --text-sec: #6e6e73;
-    --accent: #0071e3;
-    --accent-soft: rgba(0, 113, 227, 0.12);
-    --amber: #b25000;
-    --amber-soft: rgba(255, 159, 10, 0.16);
-    --red: #d70015;
-    --red-soft: rgba(255, 59, 48, 0.14);
-    --green: #248a3d;
-    --green-soft: rgba(52, 199, 89, 0.15);
-    font: 13px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #0b0b0d;
-      --surface: #161619;
-      --subtle: #1e1e22;
-      --border: rgba(255, 255, 255, 0.12);
-      --text: #f5f5f7;
-      --text-sec: #98989d;
-      --accent: #0a84ff;
-      --accent-soft: rgba(10, 132, 255, 0.18);
-      --amber: #ffd60a;
-      --amber-soft: rgba(255, 214, 10, 0.16);
-      --red: #ff453a;
-      --red-soft: rgba(255, 69, 58, 0.16);
-      --green: #30d158;
-      --green-soft: rgba(48, 209, 88, 0.16);
-    }
+  /* __RCM_TOKENS__ */
+  :root { font: var(--body)/1.5 var(--font); overflow-wrap: anywhere; }
+  button { min-height: var(--control); touch-action: manipulation; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button:enabled:active { transform: translateY(0.5px); }
+  @media (pointer: coarse), (max-width: 640px) {
+    summary, label { min-height: 44px; align-content: center; }
   }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
@@ -49,8 +21,9 @@
     min-width: 0;
     background: var(--surface);
     border: 1px solid var(--border);
-    border-radius: 12px;
-    padding: 11px 14px;
+    border-radius: var(--radius-lg);
+    padding: 13px 15px;
+    box-shadow: var(--shadow-xs);
   }
   .header {
     display: flex;
@@ -62,7 +35,7 @@
   .header-main {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
     min-width: 0;
     flex: 1 1 auto;
     flex-wrap: nowrap;
@@ -72,9 +45,7 @@
     font-weight: 600;
     letter-spacing: -0.01em;
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
   .badges { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; min-width: 0; }
   .pill {
@@ -82,15 +53,13 @@
     align-items: center;
     flex-shrink: 0;
     max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    padding: 1.5px 8px;
+    overflow-wrap: anywhere;
+    padding: 2px 8px;
     border-radius: 999px;
-    font-size: 11px;
+    font-size: 11.5px;
     font-weight: 600;
-    background: var(--subtle);
-    color: var(--text-sec);
+    background: var(--surface-subtle);
+    color: var(--text-secondary);
   }
   .pill.accent { background: var(--accent-soft); color: var(--accent); }
   .pill.warn { background: var(--amber-soft); color: var(--amber); }
@@ -100,38 +69,40 @@
   .countdown.expiring { background: var(--red-soft); color: var(--red); }
   .banner {
     margin: 8px 0 0;
-    padding: 6px 10px;
-    border-radius: 8px;
+    padding: 7px 10px;
+    border-radius: var(--radius);
+    border: 1px solid var(--border);
     font-size: 12px;
-    background: var(--subtle);
-    color: var(--text-sec);
+    background: var(--surface-subtle);
+    color: var(--text-secondary);
   }
-  .banner.warn { background: var(--amber-soft); color: var(--amber); }
-  .banner.ok { background: var(--green-soft); color: var(--green); }
-  .banner.danger { background: var(--red-soft); color: var(--red); }
-  .banner.info { background: var(--accent-soft); color: var(--accent); }
+  .banner.warn { background: var(--amber-soft); border-color: var(--amber-border); color: var(--amber); }
+  .banner.ok { background: var(--green-soft); border-color: var(--green-border); color: var(--green); }
+  .banner.danger { background: var(--red-soft); border-color: var(--red-border); color: var(--red); }
+  .banner.info { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); }
   .code-block { margin-top: 8px; }
   pre {
     margin: 0;
     background: var(--bg);
     border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 7px 10px;
-    font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    border-radius: var(--radius);
+    padding: 8px 11px;
+    font-family: var(--mono);
     font-size: 12px;
-    line-height: 1.4;
+    line-height: 1.45;
     white-space: pre-wrap;
+    word-break: normal;
     overflow-wrap: anywhere;
-    max-height: 112px;
+    max-height: 120px;
     overflow: auto;
     -webkit-overflow-scrolling: touch;
   }
-  .details-lite { margin-top: 6px; }
+  .details-lite { margin-top: 7px; }
   .details-lite summary {
     cursor: pointer;
-    font-size: 11.5px;
+    font-size: 12px;
     font-weight: 500;
-    color: var(--text-sec);
+    color: var(--text-secondary);
     width: fit-content;
     padding: 2px 0;
     touch-action: manipulation;
@@ -139,7 +110,7 @@
   }
   .details-lite[open] summary { margin-bottom: 6px; }
   .details-body { display: flex; flex-direction: column; gap: 6px; }
-  .meta, .digest { font-size: 11.5px; color: var(--text-sec); overflow-wrap: anywhere; }
+  .meta, .digest { font-size: 11.5px; color: var(--text-secondary); overflow-wrap: anywhere; }
   .checkbox-row {
     display: flex;
     align-items: flex-start;
@@ -151,38 +122,42 @@
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
   }
-  .checkbox-row input { width: 15px; height: 15px; flex-shrink: 0; margin-top: 1px; }
-  .status-text { margin: 6px 0 0; font-size: 12px; color: var(--text-sec); }
+  .checkbox-row input { width: 15px; height: 15px; flex-shrink: 0; margin-top: 1px; accent-color: var(--accent); }
+  .status-text { margin: 6px 0 0; font-size: 12px; color: var(--text-secondary); }
   .actions {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
     flex-wrap: wrap;
-    margin-top: 9px;
-    padding-top: 8px;
+    margin-top: 10px;
+    padding-top: 9px;
     border-top: 1px solid var(--border);
   }
   .decision-group { display: flex; gap: 6px; flex-wrap: wrap; margin-left: auto; }
   button {
     font: inherit;
-    font-size: 12px;
+    font-size: 12.5px;
     font-weight: 500;
     padding: 5px 12px;
-    border: 1px solid var(--border);
-    border-radius: 999px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
     background: var(--surface);
     color: var(--text);
     cursor: pointer;
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
+    transition: background 150ms var(--ease), border-color 150ms var(--ease);
   }
   button:disabled { opacity: 0.55; cursor: not-allowed; }
-  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
-  button.danger { background: var(--red-soft); color: var(--red); border-color: transparent; }
-  button.secondary { background: var(--subtle); padding: 4px 10px; }
+  button.primary { background: var(--action); color: #fff; border-color: transparent; box-shadow: inset 0 1px 0 rgb(255 255 255 / 14%), var(--shadow-xs); }
+  button.primary:enabled:hover { background: var(--accent-hover); }
+  button.danger { background: var(--surface); color: var(--red); border-color: var(--red-border); }
+  button.danger:enabled:hover { background: var(--red-soft); border-color: var(--red); }
+  button.secondary { background: var(--surface); padding: 4px 10px; box-shadow: var(--shadow-xs); }
+  button.secondary:enabled:hover { background: var(--surface-subtle); }
   @media (max-width: 440px) {
-    section { padding: 10px 12px; }
+    section { padding: 11px 12px; }
     .header { flex-direction: column; align-items: stretch; gap: 5px; }
     .header-main { justify-content: space-between; width: 100%; }
     .badges { width: 100%; gap: 4px; }
@@ -190,8 +165,8 @@
     pre { max-height: 96px; font-size: 11.5px; }
     .actions { flex-direction: column; align-items: stretch; gap: 6px; margin-top: 8px; padding-top: 8px; }
     .decision-group { order: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; width: 100%; margin-left: 0; }
-    .decision-group button { min-height: 36px; padding: 7px 10px; font-size: 13px; text-align: center; justify-content: center; }
-    #open-link-btn { order: 2; align-self: center; background: transparent; border-color: transparent; color: var(--text-sec); padding: 3px 8px; min-height: 28px; font-size: 12px; }
+    .decision-group button { min-height: 44px; padding: 7px 10px; font-size: 13px; text-align: center; justify-content: center; }
+    #open-link-btn { order: 2; align-self: center; background: transparent; border-color: transparent; box-shadow: none; color: var(--text-secondary); padding: 3px 8px; min-height: 44px; font-size: 12px; }
   }
 </style>
 <section>
@@ -287,6 +262,7 @@
 
   let hostOrigin = '*', initialized = false, canCall = false;
   let current = null, decided = false, continuationSent = false;
+  let checking = false, submitting = false;
   let nextRpcId = 2;
   const pendingRpc = new Map();
   let countdownTimer = null, pollTimer = null, pollCount = 0;
@@ -428,20 +404,11 @@
     }
     countdownEl.hidden = false;
     if (diffMs <= 0) {
-      decided = true;
-      countdownEl.textContent = '已过期';
-      countdownEl.classList.add('expiring');
-      current = { ...current, status: 'timed_out' };
-      setStatus('timed_out');
+      clearCountdown();
       setButtonsDisabled(true);
-      setTerminalCollapsed(true);
-      const [fbText, fbClass] = feedbackForStatus('timed_out', 'initial');
-      feedbackEl.textContent = fbText;
-      feedbackEl.className = fbClass;
-      feedbackEl.hidden = false;
-      setMessage('');
-      stopTimers();
-      return;
+      if (countdownTimer) clearInterval(countdownTimer);
+      countdownTimer = null;
+      return checkOriginalCall(true);
     }
     const totalSec = Math.ceil(diffMs / 1000);
     const mins = Math.floor(totalSec / 60);
@@ -501,7 +468,7 @@
       return ['该操作已取消，未继续执行。', 'banner info'];
     }
     if (status === 'timed_out') {
-      return ['该审批请求已过期，未在设备上执行。', 'banner warn'];
+      return ['审批已过期，请在操作记录中核对结果。', 'banner warn'];
     }
     if (status === 'interrupted') {
       return [source === 'external' ? '操作执行已中断，状态不确定，正在通知对话核对设备状态。' : '该操作已中断，状态不确定，请核对设备状态。', 'banner warn'];
@@ -517,7 +484,7 @@
       return `已取消调用 ${callId}，请勿重试该操作并说明下一步建议。`;
     }
     if (status === 'timed_out') {
-      return `调用 ${callId} 的审批已过期，未执行该操作，请说明是否需要重新发起。`;
+      return `调用 ${callId} 的审批已过期，请核对原任务，不要重复提交。`;
     }
     if (status === 'failed') {
       return `调用 ${callId} 已执行失败，请调用 get_tool_result 查看失败原因并继续。`;
@@ -530,6 +497,7 @@
 
   function classifyPollResponse(res) {
     const meta = res?._meta?.remoteCommand || res?.meta?.remoteCommand;
+    if (!res || (meta?.call_id && meta.call_id !== current?.call_id)) return { kind: 'transient_error' };
     if (meta && typeof meta === 'object') {
       if (meta.lookup_error === true) return { kind: 'transient_error' };
       if (typeof meta.status === 'string') {
@@ -549,7 +517,9 @@
       }
       return { kind: 'status', status: 'failed' };
     }
-    return { kind: 'status', status: 'succeeded' };
+    return res.content?.length || res.structuredContent
+      ? { kind: 'status', status: 'succeeded' }
+      : { kind: 'transient_error' };
   }
 
   function extractToolPayload(params) {
@@ -603,8 +573,8 @@
     if (value.outside_workspace) {
       const paths = Array.isArray(value.approval_paths) ? value.approval_paths.filter(Boolean) : [];
       outsideBanner.textContent = paths.length
-        ? `此操作涉及默认工作区以外的路径（${paths.join('、')}），系统不会记住工作区外放行规则。`
-        : '此操作将访问默认工作区以外的路径，系统不会记住工作区外放行规则。';
+        ? `此操作涉及默认工作区以外的路径（${paths.join('、')}），本次批准不会生成放行规则。`
+        : '此操作将访问默认工作区以外的路径，本次批准不会生成放行规则。';
       outsideBanner.hidden = false;
     } else {
       outsideBanner.hidden = true;
@@ -639,7 +609,7 @@
     if (canAct && !normalizedValue.outside_workspace && normalizedValue.remember_candidate?.label) {
       rememberWrap.hidden = false;
       rememberCheck.checked = false;
-      rememberLabel.textContent = `在「智能审批」模式下记住本设备的「${normalizedValue.remember_candidate.label}」`;
+      rememberLabel.textContent = `在「帮我审批」模式下记住本设备的「${normalizedValue.remember_candidate.label}」`;
     } else {
       rememberWrap.hidden = true;
       rememberCheck.checked = false;
@@ -664,56 +634,87 @@
       } else {
         setMessage('');
       }
-      updateCountdown();
       if (!countdownTimer) countdownTimer = setInterval(updateCountdown, 1000);
+      updateCountdown();
       if (bridgeReady && !pollTimer) startExternalPoll(normalizedValue.call_id);
       reportSize();
     }
   }
 
+  function markUnknown() {
+    statusPill.textContent = '状态待核实';
+    statusPill.className = 'pill warn';
+    setButtonsDisabled(true);
+    setMessage('暂时无法确认结果。请在操作记录中核对原请求，避免重复执行。');
+  }
+
+  async function checkOriginalCall(required = false) {
+    const callId = current?.call_id;
+    if (decided || submitting || !callId) return;
+    if (!hasToolBridge()) { if (required) markUnknown(); return; }
+    if (checking) return;
+    checking = true;
+    if (required) setButtonsDisabled(true);
+    try {
+      const res = await callHostTool('get_tool_result', { call_id: callId });
+      if (decided || submitting || current?.call_id !== callId) return;
+      const classified = classifyPollResponse(res);
+      if (classified.kind === 'transient_error' || !Object.hasOwn(statusLabels, classified.status)) {
+        if (required || Date.parse(current.expires_at) <= Date.now()) markUnknown();
+        return;
+      }
+      const nextStatus = classified.status;
+      if (nextStatus === 'awaiting_approval') {
+        if (Date.parse(current.expires_at) <= Date.now()) { markUnknown(); return; }
+        setStatus(nextStatus);
+        setButtonsDisabled(current.approval_source !== 'remote');
+        setMessage('');
+        return;
+      }
+      decided = true;
+      stopTimers();
+      clearCountdown();
+      current = { ...current, status: nextStatus };
+      setStatus(nextStatus);
+      setButtonsDisabled(true);
+      setTerminalCollapsed(true);
+      setMessage('');
+      const [fbText, fbClass] = feedbackForStatus(nextStatus, 'external');
+      feedbackEl.textContent = fbText;
+      feedbackEl.className = fbClass;
+      feedbackEl.hidden = false;
+      reportSize();
+      await sendContinuation(continuationPromptForStatus(nextStatus, callId));
+    } catch {
+      if (!decided && current?.call_id === callId && (required || Date.parse(current.expires_at) <= Date.now())) markUnknown();
+    } finally {
+      checking = false;
+    }
+  }
+
   function startExternalPoll(callId) {
     pollCount = 0;
-    let pollInFlight = false;
-    pollTimer = setInterval(async () => {
-      if (decided || !current || current.call_id !== callId) {
-        stopTimers();
+    pollTimer = setInterval(() => {
+      if (decided || current?.call_id !== callId || ++pollCount > 105) {
+        clearInterval(pollTimer);
+        pollTimer = null;
         return;
       }
-      if (pollInFlight) return;
-      if (++pollCount > 100) {
-        stopTimers();
-        return;
-      }
-      pollInFlight = true;
-      try {
-        const res = await callHostTool('get_tool_result', { call_id: callId });
-        if (decided) return;
-        const classified = classifyPollResponse(res);
-        if (classified.kind === 'transient_error' || classified.status === 'awaiting_approval') return;
-        const nextStatus = classified.status;
-        decided = true;
-        stopTimers();
-        clearCountdown();
-        current = { ...current, status: nextStatus };
-        setStatus(nextStatus);
-        setButtonsDisabled(true);
-        setTerminalCollapsed(true);
-        const [fbText, fbClass] = feedbackForStatus(nextStatus, 'external');
-        feedbackEl.textContent = fbText;
-        feedbackEl.className = fbClass;
-        feedbackEl.hidden = false;
-        reportSize();
-        await sendContinuation(continuationPromptForStatus(nextStatus, callId));
-      } catch {
-        // Ignore transient poll errors while waiting
-      } finally {
-        pollInFlight = false;
-      }
+      return checkOriginalCall();
     }, 3000);
   }
 
+  document.addEventListener?.('visibilitychange', () => {
+    if (!document.hidden) void checkOriginalCall(true);
+  });
+  window.addEventListener('pageshow', event => {
+    if (event.persisted) void checkOriginalCall(true);
+  });
+
   async function submitDecision(decision) {
-    if (decided || !hasToolBridge() || !current?.call_id || !current?.args_digest) return;
+    if (decided || submitting || !hasToolBridge() || !current?.call_id || !current?.args_digest) return;
+    if (Date.parse(current.expires_at) <= Date.now()) return checkOriginalCall(true);
+    submitting = true;
     setButtonsDisabled(true);
     setMessage(decision === 'approve' ? '正在提交批准并唤醒设备执行…' : '正在提交拒绝决定…');
 
@@ -746,11 +747,12 @@
       feedbackEl.hidden = false;
       reportSize();
       await sendContinuation(continuationPromptForStatus(nextStatus, current.call_id));
-    } catch (err) {
-      setMessage(err instanceof Error ? err.message : '审批提交失败');
-      if (!decided && current?.status === 'awaiting_approval') {
-        setButtonsDisabled(false);
-      }
+    } catch {
+      submitting = false;
+      await checkOriginalCall(true);
+      if (!decided && !approveBtn.disabled) setMessage('未能提交审批，请核对请求后再试。');
+    } finally {
+      submitting = false;
     }
   }
 

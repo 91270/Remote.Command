@@ -19,6 +19,9 @@ const validTaskStatusFilters = new Set([
   'succeeded', 'failed', 'denied', 'cancelled', 'timed_out', 'interrupted'
 ]);
 const assets = new Map([
+  ['/manage/assets/tokens.css', ['tokens.css', 'text/css; charset=utf-8']],
+  ['/manage/assets/components.css', ['components.css', 'text/css; charset=utf-8']],
+  ['/manage/assets/chevron-down.svg', ['chevron-down.svg', 'image/svg+xml']],
   ['/manage/assets/theme-init.js', ['theme-init.js', 'text/javascript; charset=utf-8']],
   ['/manage/assets/dashboard.css', ['dashboard.css', 'text/css; charset=utf-8']],
   ['/manage/assets/approve.css', ['approve.css', 'text/css; charset=utf-8']],

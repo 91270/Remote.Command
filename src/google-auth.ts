@@ -230,12 +230,12 @@ export class GoogleAuth {
     }).end();
   }
 
-  private renderPage(res: ServerResponse, status: number, title: string, heading: string, bodyHtml: string, headers: Record<string, string | string[]> = {}) {
+  private renderPage(res: ServerResponse, status: number, title: string, _heading: string, bodyHtml: string, headers: Record<string, string | string[]> = {}) {
     const html = `<!doctype html>
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="color-scheme" content="light dark">
   <title>Remote.Command · ${escapeHtml(title)}</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -243,14 +243,14 @@ export class GoogleAuth {
   <link rel="icon" href="/favicon.ico" sizes="any">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <script src="/manage/assets/theme-init.js"></script>
+  <link rel="stylesheet" href="/manage/assets/tokens.css">
+  <link rel="stylesheet" href="/manage/assets/components.css">
   <link rel="stylesheet" href="/manage/assets/dashboard.css">
 </head>
 <body>
   <section class="login-view">
     <div class="login-intro">
-      <div class="brand"><span class="brand-mark" aria-hidden="true">RC</span><span>Remote.Command</span></div>
-      <h1>${escapeHtml(heading)}</h1>
-      <p>通过 Google 账号登录控制台，管理已连接的电脑与访问审批方式。</p>
+      <div class="brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none"><path d="M4.5 4.5 8 8l-3.5 3.5M9 11.5h3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span>Remote.Command</span></div>
     </div>
     <div class="login-main">
       ${bodyHtml}
@@ -270,8 +270,8 @@ export class GoogleAuth {
   private renderActivateForm(res: ServerResponse, email: string, errorMessage?: string, extraHeaders: Record<string, string | string[]> = {}) {
     const errHtml = errorMessage ? `<p class="error" role="alert">${escapeHtml(errorMessage)}</p>` : '';
     const card = `<form class="login-card" method="post" action="/auth/google/activate">
-      <h2>输入注册邀请码</h2>
-      <p>账号 <strong>${escapeHtml(email)}</strong> 尚未激活。当前站点仅限受邀注册，请输入邀请码完成激活。</p>
+      <h1>输入注册邀请码</h1>
+      <p>账号 <strong>${escapeHtml(email)}</strong> 需要邀请码才能注册。请向管理员索取邀请码。</p>
       <label for="invite-code">注册邀请码</label>
       <input id="invite-code" name="invite_code" type="text" required autocomplete="off" placeholder="粘贴邀请码">
       <button type="submit" class="primary">激活账号</button>
@@ -283,7 +283,7 @@ export class GoogleAuth {
 
   private renderError(res: ServerResponse, status: number, message: string, clearCookies: string[] = []) {
     const card = `<div class="login-card">
-      <h2>无法完成登录</h2>
+      <h1>无法完成登录</h1>
       <p class="error" role="alert">${escapeHtml(message)}</p>
       <a href="/manage" class="primary button-link">返回登录页</a>
     </div>`;
@@ -509,7 +509,7 @@ export class GoogleAuth {
             this.store.audit('rate_limited', { bucket: 'google_activate', route: '/auth/google/activate', ip: ipDigest(ip) });
           }
           const card = `<div class="login-card">
-      <h2>操作过于频繁</h2>
+      <h1>操作过于频繁</h1>
       <p class="error" role="alert">激活尝试次数过多，请 ${status.retryAfterSec} 秒后再试。</p>
       <p><a href="/manage" class="primary button-link">返回登录页</a></p>
     </div>`;

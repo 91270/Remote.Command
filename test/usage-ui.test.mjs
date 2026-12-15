@@ -97,7 +97,7 @@ test('usage.js prevents premature exhaustion banner at 9,950/10,000 and keeps Fr
   });
   assert.equal(el('sidebar-quota-pct').textContent, '80%');
   assert.equal(el('sidebar-quota-text').textContent, '8,000 / 10,000 本月');
-  assert.match(el('sidebar-quota-reset').textContent, /软配额 8,000\/20,000（40%）/);
+  assert.match(el('sidebar-quota-reset').textContent, /用量提醒 8,000\/20,000（40%）/);
   assert.equal(el('usage-month-value').textContent, '8,000 / 10,000');
   assert.match(el('usage-month-sub').textContent, /已使用 80%/);
   assert.match(el('quota-banner-text').textContent, /80%（8,000 \/ 10,000）/);
