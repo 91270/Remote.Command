@@ -1,10 +1,10 @@
-[中文](README.md) · [English](README.en.md)
-
 <div align="center">
 
 <img src="web/icon.svg" width="56" height="56" alt="Remote.Command" />
 
 <h1>Remote.Command</h1>
+
+<p><strong>简体中文</strong> · <a href="README.en.md">English</a></p>
 
 <p>
   <a href="https://github.com/91270/Remote.Command/releases/latest"><img src="https://img.shields.io/github/v/release/91270/Remote.Command?label=Release&color=135DCC&style=flat-square" alt="最新版本" /></a>
@@ -26,22 +26,11 @@
 
 Remote.Command 让 ChatGPT 在你的电脑上查找文件、阅读代码或运行命令。电脑会主动连接你指定的网关，不需要公网 IP，也不用开放入站端口。
 
-<table width="100%">
-  <tr>
-    <td>
-      <strong>演示站点</strong> · <a href="https://remote.mcp.592.la/"><code>remote.mcp.592.la</code> ↗</a><br />
-      无需自行部署，可直接登录控制台并体验设备配对与连接流程。
-    </td>
-    <td align="right" valign="middle" width="180">
-      <a href="https://remote.mcp.592.la/"><img src="https://img.shields.io/badge/%E6%89%93%E5%BC%80%E6%BC%94%E7%A4%BA%E7%AB%99%E7%82%B9-135DCC?style=for-the-badge" alt="打开演示站点" /></a>
-    </td>
-  </tr>
-</table>
-
 ### 选择入口
 
 | 我当前的情况 | 建议入口 | 说明 |
 | --- | --- | --- |
+| **想先直接体验** | [演示站点 (`remote.mcp.592.la` ↗)](https://remote.mcp.592.la/) | 无需自行部署，打开即可登录控制台并体验设备配对与连接流程 |
 | **已有控制台地址** | [安装并配对设备](#安装并配对设备) | 直接安装设备程序、完成配对并连接 AI 客户端 |
 | **需要自行搭建网关** | [生产部署与运维](docs/production.md) | 准备公网域名、Google OAuth 与 Docker Compose |
 | **参与开发或本机调试** | [本地开发指南](docs/development.md) | 在本机运行网关、Agent 与自动化测试 |

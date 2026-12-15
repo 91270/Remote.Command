@@ -1,10 +1,10 @@
-[中文](README.md) · [English](README.en.md)
-
 <div align="center">
 
 <img src="web/icon.svg" width="56" height="56" alt="Remote.Command" />
 
 <h1>Remote.Command</h1>
+
+<p><a href="README.md">简体中文</a> · <strong>English</strong></p>
 
 <p>
   <a href="https://github.com/91270/Remote.Command/releases/latest"><img src="https://img.shields.io/github/v/release/91270/Remote.Command?label=Release&color=135DCC&style=flat-square" alt="Latest release" /></a>
@@ -26,22 +26,11 @@
 
 Use ChatGPT to find files on a computer, read code or run commands. The computer connects to your self-hosted gateway over HTTPS. It needs no public IP or inbound ports.
 
-<table width="100%">
-  <tr>
-    <td>
-      <strong>Live Demo</strong> · <a href="https://remote.mcp.592.la/"><code>remote.mcp.592.la</code> ↗</a><br />
-      Try the web console, device pairing, and connection flow directly without self-hosting.
-    </td>
-    <td align="right" valign="middle" width="160">
-      <a href="https://remote.mcp.592.la/"><img src="https://img.shields.io/badge/Live%20demo-135DCC?style=for-the-badge" alt="Live demo" /></a>
-    </td>
-  </tr>
-</table>
-
 ### Choose Your Starting Point
 
 | Your setup | Start here | Details |
 | --- | --- | --- |
+| **Want to try it first** | [Live Demo (`remote.mcp.592.la` ↗)](https://remote.mcp.592.la/) | Try the web console, device pairing, and connection flow without self-hosting |
 | **Already have a console URL** | [Install &amp; Pair Devices](#install--pair-devices) | Install the Agent, pair your computer, and connect an AI client |
 | **Hosting your own gateway** | [Production Deployment](docs/production.en.md) | Set up a domain, Google OAuth, and Docker Compose |
 | **Developing or testing locally** | [Development Guide](docs/development.en.md) | Run the gateway, Agent, and test suite on your machine |
