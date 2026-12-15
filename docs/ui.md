@@ -11,16 +11,16 @@
 | 页面 | 修改入口 | 交互与信息层级 |
 | --- | --- | --- |
 | 首页 | `landing.html`、`landing.css`、`landing.js` | 用具体任务展示用途，按连接步骤、权限、额度组织内容 |
-| 登录、激活、OAuth 授权 | `index.html`、`src/google-auth.ts`、`src/oauth.ts` | 先核对账号及 AI 客户端，再决定是否授权 |
+| 登录、激活、OAuth 授权 | `index.html`、`src/google-auth.ts`、`src/oauth.ts`、`src/web-i18n.ts` | 先核对账号及 AI 客户端，再决定是否授权 |
 | 导航和刷新 | `index.html`、`dashboard.js`、`dashboard.css` | 宽屏侧栏，窄屏抽屉。刷新失败保留现有内容并提供重试 |
 | 我的设备 | `devices.js` | 区分添加设备、输入配对码和连接 AI 客户端。刷新保留用户展开的教程和设备设置 |
 | 操作记录、设备监控 | `tasks.js`、`admin.js`、`core.js` | 待审批优先。两处日志共用行渲染，枚举字段按含义翻译，名称按原文显示 |
 | 调用详情、控制台审批 | `index.html`、`tasks.js` | 分开显示执行结果和同步状态，记录 ID、参数摘要按需展开 |
 | 用量统计、套餐额度 | `usage.js` | 分开显示月额度和近期趋势。不限次数时隐藏进度条，无已结束调用时不显示虚假成功率 |
-| 账号设置 | `index.html`、`dashboard.js` | 集中管理外观和账号操作 |
+| 账号设置 | `index.html`、`dashboard.js`、`web/i18n.js` | 集中管理外观、语言（`简体中文` / `English` / `跟随系统`）和账号操作 |
 | 管理后台 | `admin.js`、`dashboard.js` | 运行概览、用户管理、邀请兑换、设备监控、系统设置。仅显示对应套餐的可编辑字段 |
 | 独立审批 | `approve.html`、`approve.css`、`approve.js` | 核对设备、操作、有效期及参数。状态不明时暂停提交并支持重新查询 |
-| AI 客户端内嵌界面 | `approval-card.html`、`call-review.html`、`src/call-review.ts` | 根据客户端能力显示操作入口。审批与调用详情共用主题变量 |
+| AI 客户端内嵌界面 | `approval-card.html`、`call-review.html`、`src/call-review.ts` | 根据客户端能力显示操作入口，并按宿主 `locale` 与浏览器语言自动切换中英文。审批与调用详情共用主题变量 |
 
 ## 组件清单与改动依据
 
@@ -54,6 +54,7 @@
 ## 状态与权限
 
 - 区分首次加载、确实没有数据、筛选无结果和读取失败。筛选无结果可重置条件，保存失败保留输入。提交中禁用重复操作。
+- 中英双语使用 `web/i18n.js`（加载独立语料包 `web/locales/zh-CN.js` 与 `web/locales/en.js`，负责前端静态模板、控制台模块与 `api.err.*` 结构化接口错误码翻译）与 `src/web-i18n.ts`（加载 `src/locales/web-zh-CN.ts` 与 `src/locales/web-en.ts`，负责服务端渲染页与接口报错），语言选择通过 `rcm_lang` 持久化至 `localStorage` 与 Cookie（查询参数 > `rcm_lang` Cookie > `Accept-Language` / 浏览器语言，`zh*` 匹配简体中文，其余默认回退为英文 `en`）。两套语言包均须保持键名与 `{占位符}` 完全一致。
 - 中文统一使用「设备」「AI 客户端」「审批方式」「在线」「离线」「已停用」「不限次数」。一级导航使用四字短语。区分用户输入、系统枚举和运维信息。
 - 「完全访问」无需控制台审批。「帮我审批」在工作区和信任目录内按风险判断，其他目录每次都需批准且不记住规则。「请求批准」每次都需确认。本机保护和原有配对限制仍然生效。
 - 配对时只选择审批方式。信任目录、命令拦截、原有配对限制和客户端诊断放在只读的高级设置中。审批超时、恢复前台或提交冲突时，先查询原任务，避免重复发起操作。
@@ -64,11 +65,11 @@
 
 ```sh
 npm run build
-node --test test/dashboard-browser.test.mjs test/dashboard.test.mjs test/approval-card.test.mjs test/call-review.test.mjs test/usage-ui.test.mjs
+node --test test/web-i18n.test.mjs test/dashboard-browser.test.mjs test/dashboard.test.mjs test/approval-card.test.mjs test/call-review.test.mjs test/usage-ui.test.mjs
 npm test
 ```
 
-- 在隔离的测试账号中检查浅色、深色和系统主题。分别截取 320、375、390、430、768、1024、1280、1440、1920 像素宽度的关键页面。检查整页和当前视口，特别留意固定栏、表单焦点、底部操作与安全区域。
+- 在隔离的测试账号中检查浅色、深色和系统主题，以及简体中文与英文界面。分别截取 320、375、390、430、768、1024、1280、1440、1920 像素宽度的关键页面。检查整页和当前视口，特别留意固定栏、表单焦点、底部操作与安全区域。
 - 使用键盘打开和关闭导航，确认焦点返回。用方向键切换选项和图表数据，触屏轻点查看提示。输入长设备名，检查表格转为列表后状态和操作仍可见。
 - 模拟慢响应、断网、保存失败、审批过期和其他客户端已处理。确认能恢复、不会重复提交，后台刷新不会覆盖草稿。用测试数据截取共享截图，避开真实账号、配对码和令牌。
 - Chrome 模拟视口便于复测布局。涉及原生键盘、刘海安全区域和内嵌浏览器行为的变更，还应在目标设备上复核。

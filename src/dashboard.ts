@@ -7,6 +7,7 @@ import { HttpError, json, readJson } from './http.js';
 import { approvalModes, remoteApprovalModes, capabilities, hash, match, projectVersion, secret, terminal, uuid, type ApprovalMode, type RemoteApprovalMode, type Capability } from './protocol.js';
 import { ipDigest, type RateLimiter } from './rate-limit.js';
 import { evaluateMonthlySoftQuota, type Store, type UserRecord } from './store.js';
+import { createWebTranslator, resolveRequestLocale } from './web-i18n.js';
 
 const sessionLifetime = 8 * 60 * 60 * 1000;
 const key = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
@@ -23,6 +24,9 @@ const assets = new Map([
   ['/manage/assets/components.css', ['components.css', 'text/css; charset=utf-8']],
   ['/manage/assets/chevron-down.svg', ['chevron-down.svg', 'image/svg+xml']],
   ['/manage/assets/theme-init.js', ['theme-init.js', 'text/javascript; charset=utf-8']],
+  ['/manage/assets/i18n.js', ['i18n.js', 'text/javascript; charset=utf-8']],
+  ['/manage/assets/locales/zh-CN.js', ['locales/zh-CN.js', 'text/javascript; charset=utf-8']],
+  ['/manage/assets/locales/en.js', ['locales/en.js', 'text/javascript; charset=utf-8']],
   ['/manage/assets/dashboard.css', ['dashboard.css', 'text/css; charset=utf-8']],
   ['/manage/assets/approve.css', ['approve.css', 'text/css; charset=utf-8']],
   ['/manage/assets/approve.js', ['approve.js', 'text/javascript; charset=utf-8']],
@@ -300,6 +304,7 @@ export class Dashboard {
         return true;
       }
       if (req.method === 'POST' && url.pathname === '/manage/api/plan/redeem') {
+        const tr = createWebTranslator(resolveRequestLocale(req, url));
         if (this.config.rateLimiter) {
           const ip = this.config.rateLimiter.clientIp(req);
           const rlKey = `${userId}:${ip}`;
@@ -308,7 +313,16 @@ export class Dashboard {
             if (this.config.rateLimiter.shouldAudit('redeem_code', rlKey)) {
               this.store.audit('rate_limited', { bucket: 'redeem_code', route: '/manage/api/plan/redeem', ip: ipDigest(ip) }, userId);
             }
-            json(res, 429, { error: `兑换尝试过于频繁，请在 ${st.retryAfterSec} 秒后再试。` }, { 'Retry-After': String(st.retryAfterSec) });
+            json(
+              res,
+              429,
+              {
+                error: tr('redeem.err.rateLimited', { seconds: st.retryAfterSec }),
+                code: 'redeem_rate_limited',
+                retryAfterSec: st.retryAfterSec
+              },
+              { 'Retry-After': String(st.retryAfterSec) }
+            );
             return true;
           }
         }
@@ -325,26 +339,26 @@ export class Dashboard {
           return true;
         }
         if (outcome.status === 'already_redeemed') {
-          json(res, 409, { error: '你已核销过该兑换码，无需重复激活。', code: 'already_redeemed' });
+          json(res, 409, { error: tr('redeem.err.already_redeemed'), code: 'already_redeemed' });
           return true;
         }
         if (outcome.status === 'already_lifetime') {
-          json(res, 409, { error: '当前账号已是永久 Pro，无需核销限时兑换码。', code: 'already_lifetime' });
+          json(res, 409, { error: tr('redeem.err.already_lifetime'), code: 'already_lifetime' });
           return true;
         }
         if (outcome.status === 'exhausted') {
-          json(res, 409, { error: '该兑换码已被使用完毕。', code: 'exhausted' });
+          json(res, 409, { error: tr('redeem.err.exhausted'), code: 'exhausted' });
           return true;
         }
         if (outcome.status === 'expired') {
-          json(res, 400, { error: '该兑换码已过期。', code: 'expired' });
+          json(res, 400, { error: tr('redeem.err.expired'), code: 'expired' });
           return true;
         }
         if (outcome.status === 'revoked') {
-          json(res, 400, { error: '该兑换码已作废。', code: 'revoked' });
+          json(res, 400, { error: tr('redeem.err.revoked'), code: 'revoked' });
           return true;
         }
-        json(res, 400, { error: '兑换码无效，请核对后重试。', code: 'invalid' });
+        json(res, 400, { error: tr('redeem.err.invalid'), code: 'invalid' });
         return true;
       }
       if (req.method === 'GET' && url.pathname === '/manage/api/usage') {
@@ -536,7 +550,7 @@ export class Dashboard {
       }
       throw new HttpError(404, 'Not found.');
     } catch (error) {
-      if (error instanceof HttpError) json(res, error.status, { error: error.message });
+      if (error instanceof HttpError) json(res, error.status, error.code ? { error: error.message, code: error.code } : { error: error.message });
       else if (error instanceof z.ZodError) json(res, 400, { error: 'Invalid request.' });
       else throw error;
       return true;

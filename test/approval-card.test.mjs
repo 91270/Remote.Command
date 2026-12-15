@@ -58,6 +58,7 @@ async function mountApprovalCard(options = {}) {
   const ids = [
     'status-pill', 'tool-pill', 'cap-pill', 'device-name', 'workspace', 'countdown',
     'outside-banner', 'preview-area', 'command-wrap', 'command-pre', 'details-wrap',
+    'details-summary', 'digest-label',
     'args-detail-pre', 'digest-detail', 'args-wrap', 'args-pre', 'remember-wrap',
     'remember-check', 'remember-label', 'feedback', 'message', 'actions-bar',
     'open-link-btn', 'deny-btn', 'approve-btn'
@@ -89,6 +90,7 @@ async function mountApprovalCard(options = {}) {
       querySelector: selector => (selector === 'section' ? sectionEl : null)
     },
     openai: options.disableOpenAi ? undefined : {
+      ...(options.locale ? { locale: options.locale } : {}),
       toolOutput: options.initialToolOutput ?? null,
       callTool: async (name, args) => {
         toolCalls.push({ name, args });
@@ -122,6 +124,7 @@ async function mountApprovalCard(options = {}) {
   const context = {
     window: windowObj,
     document: windowObj.document,
+    ...(options.navigator ? { navigator: options.navigator } : {}),
     Date: FakeDate,
     ResizeObserver: class {
       constructor(cb) {
@@ -448,4 +451,65 @@ test('approval-card includes narrow-viewport mobile responsive layout rules', as
   assert.match(html, /min-height: 44px/);
   assert.match(html, /overflow-wrap: anywhere/);
   assert.match(html, /touch-action: manipulation/);
+});
+
+test('approval-card localizes to English from window.openai.locale, hostContext.locale, or non-zh navigator', async () => {
+  // 1. window.openai.locale = 'en-US'
+  const cardOpenAi = await mountApprovalCard({
+    locale: 'en-US',
+    initialToolOutput: pendingCardPayload({
+      outside_workspace: true,
+      approval_paths: ['/etc/hosts'],
+      remember_candidate: { label: 'read workspace' }
+    }),
+    callTool: async (name) => {
+      if (name === 'decide_remote_approval') {
+        return {
+          content: [{ type: 'text', text: JSON.stringify({ status: 'queued' }) }],
+          _meta: { remoteCommand: { call_id: '11111111-1111-4111-8111-111111111111', status: 'queued' } }
+        };
+      }
+      return { content: [] };
+    }
+  });
+  assert.equal(cardOpenAi.el('status-pill').textContent, 'Awaiting Approval');
+  assert.equal(cardOpenAi.el('approve-btn').textContent, 'Approve');
+  assert.equal(cardOpenAi.el('deny-btn').textContent, 'Deny');
+  assert.equal(cardOpenAi.el('open-link-btn').textContent, 'Open in Browser');
+  assert.equal(cardOpenAi.el('details-summary').textContent, 'Details & arguments');
+  assert.equal(cardOpenAi.el('digest-label').textContent, 'Digest: ');
+  assert.match(cardOpenAi.el('outside-banner').textContent, /outside the default workspace \(\/etc\/hosts\)/);
+  assert.equal(cardOpenAi.el('countdown').textContent, '5:00 left');
+
+  cardOpenAi.el('approve-btn').click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(cardOpenAi.el('status-pill').textContent, 'Approved · Queued');
+  assert.match(cardOpenAi.el('feedback').textContent, /Approved\. Waiting for the device/);
+  assert.match(cardOpenAi.followUpMessages[0], /Call 11111111-1111-4111-8111-111111111111 was approved/);
+
+  // 2. MCP ui/initialize hostContext.locale = 'en-GB'
+  const cardMcp = await mountApprovalCard({
+    embedded: true,
+    disableOpenAi: true
+  });
+  cardMcp.dispatchParentMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    result: { hostCapabilities: { serverTools: true }, hostContext: { locale: 'en-GB' } }
+  });
+  cardMcp.dispatchParentMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { structuredContent: pendingCardPayload({ remember_candidate: { label: 'list_files' } }) }
+  });
+  assert.equal(cardMcp.el('status-pill').textContent, 'Awaiting Approval');
+  assert.equal(cardMcp.el('remember-label').textContent, 'Remember "list_files" for this device in Smart Approval');
+
+  // 3. Browser navigator with non-zh locale falls back to English
+  const cardNav = await mountApprovalCard({
+    navigator: { language: 'fr-FR', languages: ['fr-FR', 'de-DE'] },
+    initialToolOutput: pendingCardPayload()
+  });
+  assert.equal(cardNav.el('status-pill').textContent, 'Awaiting Approval');
+  assert.equal(cardNav.el('approve-btn').textContent, 'Approve');
 });

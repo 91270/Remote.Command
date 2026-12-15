@@ -4,6 +4,7 @@ import { body, json, bearer, readJson, HttpError } from './http.js';
 import { hash, match, secret } from './protocol.js';
 import { ipDigest, type RateLimiter } from './rate-limit.js';
 import type { Store, UserRecord } from './store.js';
+import { createWebTranslator, normalizeWebLocale, resolveRequestLocale, WEB_LANG_COOKIE } from './web-i18n.js';
 
 const scope = 'remote:use';
 const accessMs = 3600000;
@@ -342,6 +343,13 @@ export class OAuth {
     const activeUser = this.sessionUser(req);
 
     if (!post) {
+      const locale = resolveRequestLocale(req, url);
+      const tr = createWebTranslator(locale);
+      const nextLocale = locale === 'zh-CN' ? 'en' : 'zh-CN';
+      const switchParams = new URLSearchParams(url?.search ?? p.toString());
+      switchParams.set('lang', nextLocale);
+      const langHref = '/oauth/authorize?' + switchParams.toString();
+
       const until = String(Date.now() + 300000);
       const proof = this.sign(JSON.stringify([fieldsData, until]));
       const inputs = [...fieldsData, ['until', until], ['proof', proof]].map(([k, v]) =>
@@ -358,35 +366,36 @@ export class OAuth {
         cardBody = `<form class="login-card" method="post" action="/oauth/authorize">
         ${inputs}
         <input type="hidden" name="session_auth" value="1">
-        <h1>授权 AI 客户端</h1>
-        <p>请核对客户端与当前账号后确认授权。</p>
+        <h1>${escapeHtml(tr('oauth.heading'))}</h1>
+        <p>${escapeHtml(tr('oauth.consentDesc'))}</p>
         <dl>
-          <div><dt>AI 客户端</dt><dd>${clientLabel}</dd></div>
-          <div><dt>当前账号</dt><dd>${accountLabel}</dd></div>
-          <div><dt>授权后返回</dt><dd><code>${redirectOrigin}</code></dd></div>
+          <div><dt>${escapeHtml(tr('oauth.clientLabel'))}</dt><dd>${clientLabel}</dd></div>
+          <div><dt>${escapeHtml(tr('oauth.accountLabel'))}</dt><dd>${accountLabel}</dd></div>
+          <div><dt>${escapeHtml(tr('oauth.redirectLabel'))}</dt><dd><code>${redirectOrigin}</code></dd></div>
         </dl>
-        <p>客户端将按每台设备的审批方式访问你的设备，可在「账号设置」中随时取消授权。</p>
+        <p>${escapeHtml(tr('oauth.scopeNote'))}</p>
         <div class="oauth-card-actions">
-          <button type="submit" name="decision" value="approve" class="primary">确认授权</button>
-          <button type="submit" name="decision" value="deny" class="secondary">拒绝授权</button>
+          <button type="submit" name="decision" value="approve" class="primary">${escapeHtml(tr('oauth.approve'))}</button>
+          <button type="submit" name="decision" value="deny" class="secondary">${escapeHtml(tr('oauth.deny'))}</button>
         </div>
+        <p class="login-footer-link"><a href="${escapeHtml(langHref)}">${escapeHtml(tr('oauth.switchLang'))}</a></p>
       </form>`;
       } else {
         cardBody = `<div class="login-card">
-        <h1>授权 AI 客户端</h1>
-        <p><strong>${clientLabel}</strong> 请求访问你的设备，授权后将返回 <code>${redirectOrigin}</code>。</p>
-        <a href="${escapeHtml(googleHref)}" class="primary button-link"><svg viewBox="0 0 18 18" width="16" height="16" aria-hidden="true"><path fill="#fff" d="M17.64 9.2c0-.64-.06-1.25-.16-1.84H9v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.92c1.7-1.57 2.68-3.88 2.68-6.62z"/><path fill="#fff" fill-opacity=".88" d="M9 18c2.43 0 4.47-.8 5.96-2.18l-2.92-2.26c-.8.54-1.84.86-3.04.86-2.34 0-4.33-1.58-5.04-3.71H.96v2.33A9 9 0 0 0 9 18z"/><path fill="#fff" fill-opacity=".75" d="M3.96 10.71A5.41 5.41 0 0 1 3.68 9c0-.59.1-1.17.28-1.71V4.96H.96A9 9 0 0 0 0 9c0 1.45.35 2.83.96 4.04l3-2.33z"/><path fill="#fff" fill-opacity=".92" d="M9 3.58c1.32 0 2.51.45 3.44 1.35l2.58-2.59C13.46.89 11.43 0 9 0A9 9 0 0 0 .96 4.96l3 2.33C4.67 5.16 6.66 3.58 9 3.58z"/></svg>使用 Google 账号继续</a>
-        <p class="login-footer-link"><a href="/manage">← 返回控制台</a></p>
+        <h1>${escapeHtml(tr('oauth.heading'))}</h1>
+        <p>${tr('oauth.loginPrompt', { client: `<strong>${clientLabel}</strong>` })}<code>${redirectOrigin}</code>${locale === 'zh-CN' ? '。' : '.'}</p>
+        <a href="${escapeHtml(googleHref)}" class="primary button-link"><svg viewBox="0 0 18 18" width="16" height="16" aria-hidden="true"><path fill="#fff" d="M17.64 9.2c0-.64-.06-1.25-.16-1.84H9v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.92c1.7-1.57 2.68-3.88 2.68-6.62z"/><path fill="#fff" fill-opacity=".88" d="M9 18c2.43 0 4.47-.8 5.96-2.18l-2.92-2.26c-.8.54-1.84.86-3.04.86-2.34 0-4.33-1.58-5.04-3.71H.96v2.33A9 9 0 0 0 9 18z"/><path fill="#fff" fill-opacity=".75" d="M3.96 10.71A5.41 5.41 0 0 1 3.68 9c0-.59.1-1.17.28-1.71V4.96H.96A9 9 0 0 0 0 9c0 1.45.35 2.83.96 4.04l3-2.33z"/><path fill="#fff" fill-opacity=".92" d="M9 3.58c1.32 0 2.51.45 3.44 1.35l2.58-2.59C13.46.89 11.43 0 9 0A9 9 0 0 0 .96 4.96l3 2.33C4.67 5.16 6.66 3.58 9 3.58z"/></svg>${escapeHtml(tr('oauth.continueGoogle'))}</a>
+        <p class="login-footer-link"><a href="/manage">${escapeHtml(tr('oauth.backConsole'))}</a> · <a href="${escapeHtml(langHref)}">${escapeHtml(tr('oauth.switchLang'))}</a></p>
       </div>`;
       }
 
       const html = `<!doctype html>
-<html lang="zh-CN">
+<html lang="${locale}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="color-scheme" content="light dark">
-  <title>Remote.Command · 授权连接</title>
+  <title>Remote.Command · ${escapeHtml(tr('oauth.pageTitle'))}</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="icon" href="/icon.png" type="image/png" sizes="256x256">
   <link rel="icon" href="/favicon.ico" sizes="any">
@@ -407,13 +416,18 @@ export class OAuth {
   </section>
 </body>
 </html>`;
-      // A browser form POST from a no-referrer page would send Origin: null.
-      res.writeHead(200, {
+      const headers: Record<string, string | string[]> = {
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'no-store',
         'Referrer-Policy': 'strict-origin',
         'Content-Security-Policy': `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; form-action 'self' ${rawRedirectOrigin}; frame-ancestors 'none'; base-uri 'none'`
-      }).end(html);
+      };
+      if (normalizeWebLocale(url?.searchParams.get('lang'))) {
+        const secureFlag = this.cfg.origin.startsWith('https:') ? '; Secure' : '';
+        headers['Set-Cookie'] = `${WEB_LANG_COOKIE}=${locale}; Path=/; SameSite=Lax; Max-Age=31536000${secureFlag}`;
+      }
+      // A browser form POST from a no-referrer page would send Origin: null.
+      res.writeHead(200, headers).end(html);
       return;
     }
 

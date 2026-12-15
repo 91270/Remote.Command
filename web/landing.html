@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="color-scheme" content="light dark">
-  <title>Remote.Command · 用 ChatGPT 访问你的电脑</title>
+  <title data-i18n="landing.pageTitle">Remote.Command · 用 ChatGPT 访问你的电脑</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="icon" href="/icon.png" type="image/png" sizes="256x256">
   <link rel="icon" href="/favicon.ico" sizes="any">
@@ -13,7 +13,7 @@
   <link rel="stylesheet" href="/manage/assets/tokens.css">
   <link rel="stylesheet" href="/manage/assets/components.css">
   <link rel="stylesheet" href="/assets/landing.css">
-  <script src="/assets/landing.js" defer></script>
+  <script type="module" src="/assets/landing.js"></script>
 </head>
 <body>
   <header class="site-nav">
@@ -22,13 +22,14 @@
         <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none"><path d="M4.5 4.5 8 8l-3.5 3.5M9 11.5h3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
         <span class="brand-name">Remote.Command</span>
       </a>
-      <nav class="nav-links" aria-label="主导航">
-        <a href="#workflow">快速上手</a>
-        <a href="#security">访问权限</a>
-        <a href="#pricing">套餐额度</a>
+      <nav class="nav-links" aria-label="主导航" data-i18n-aria="landing.navAria">
+        <a href="#workflow" data-i18n="landing.navWorkflow">快速上手</a>
+        <a href="#security" data-i18n="landing.navSecurity">访问权限</a>
+        <a href="#pricing" data-i18n="landing.navPricing">套餐额度</a>
       </nav>
       <div class="nav-actions">
-        <button id="theme-toggle" class="icon-button" type="button" aria-label="切换浅色或深色主题" title="切换外观主题">
+        <button id="lang-toggle" class="icon-button lang-toggle-btn" type="button" aria-label="Switch language to English" data-i18n="common.langToggleLabel" data-i18n-aria="common.langToggleAria">EN</button>
+        <button id="theme-toggle" class="icon-button" type="button" aria-label="切换浅色或深色主题" title="切换外观主题" data-i18n-aria="landing.themeToggleAria" data-i18n-title="landing.themeToggleTitle">
           <svg class="theme-icon icon-sun" viewBox="0 0 18 18" width="16" height="16" fill="none" aria-hidden="true">
             <circle cx="9" cy="9" r="3.2" stroke="currentColor" stroke-width="1.5"/>
             <path d="M9 1.75v1.5M9 14.75v1.5M1.75 9h1.5M14.75 9h1.5M3.88 3.88l1.06 1.06M13.06 13.06l1.06 1.06M14.12 3.88l-1.06 1.06M4.94 13.06l-1.06 1.06" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
@@ -37,7 +38,7 @@
             <path d="M14.8 10.9A6 6 0 0 1 7.1 3.2a6 6 0 1 0 7.7 7.7Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
           </svg>
         </button>
-        <a id="nav-cta" class="button-link secondary" href="/manage">进入控制台</a>
+        <a id="nav-cta" class="button-link secondary" href="/manage" data-i18n="landing.enterConsole">进入控制台</a>
       </div>
     </div>
   </header>
@@ -45,64 +46,64 @@
   <main>
     <section class="hero">
       <div>
-        <h1>用 ChatGPT 访问你的电脑</h1>
-        <p>在手机或浏览器里查找文件、阅读代码、运行命令。电脑主动连接服务，无需公网 IP，也不用开放入站端口。</p>
+        <h1 data-i18n="landing.heroTitle">用 ChatGPT 访问你的电脑</h1>
+        <p data-i18n="landing.heroSubtitle">在手机或浏览器里查找文件、阅读代码、运行命令。电脑主动连接服务，无需公网 IP，也不用开放入站端口。</p>
         <div class="hero-cta">
-          <a id="hero-primary-cta" class="button-link primary" href="/auth/google/start?return_to=%2Fmanage"><svg viewBox="0 0 18 18" width="16" height="16" aria-hidden="true"><path fill="#fff" d="M17.64 9.2c0-.64-.06-1.25-.16-1.84H9v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.92c1.7-1.57 2.68-3.88 2.68-6.62z"/><path fill="#fff" fill-opacity=".88" d="M9 18c2.43 0 4.47-.8 5.96-2.18l-2.92-2.26c-.8.54-1.84.86-3.04.86-2.34 0-4.33-1.58-5.04-3.71H.96v2.33A9 9 0 0 0 9 18z"/><path fill="#fff" fill-opacity=".75" d="M3.96 10.71A5.41 5.41 0 0 1 3.68 9c0-.59.1-1.17.28-1.71V4.96H.96A9 9 0 0 0 0 9c0 1.45.35 2.83.96 4.04l3-2.33z"/><path fill="#fff" fill-opacity=".92" d="M9 3.58c1.32 0 2.51.45 3.44 1.35l2.58-2.59C13.46.89 11.43 0 9 0A9 9 0 0 0 .96 4.96l3 2.33C4.67 5.16 6.66 3.58 9 3.58z"/></svg>使用 Google 账号继续</a>
-          <a class="hero-secondary-link" href="#workflow">了解接入步骤 ↓</a>
+          <a id="hero-primary-cta" class="button-link primary" href="/auth/google/start?return_to=%2Fmanage"><svg class="google-g-icon" viewBox="0 0 18 18" width="16" height="16" aria-hidden="true"><path fill="#fff" d="M17.64 9.2c0-.64-.06-1.25-.16-1.84H9v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.92c1.7-1.57 2.68-3.88 2.68-6.62z"/><path fill="#fff" fill-opacity=".88" d="M9 18c2.43 0 4.47-.8 5.96-2.18l-2.92-2.26c-.8.54-1.84.86-3.04.86-2.34 0-4.33-1.58-5.04-3.71H.96v2.33A9 9 0 0 0 9 18z"/><path fill="#fff" fill-opacity=".75" d="M3.96 10.71A5.41 5.41 0 0 1 3.68 9c0-.59.1-1.17.28-1.71V4.96H.96A9 9 0 0 0 0 9c0 1.45.35 2.83.96 4.04l3-2.33z"/><path fill="#fff" fill-opacity=".92" d="M9 3.58c1.32 0 2.51.45 3.44 1.35l2.58-2.59C13.46.89 11.43 0 9 0A9 9 0 0 0 .96 4.96l3 2.33C4.67 5.16 6.66 3.58 9 3.58z"/></svg><span id="hero-primary-cta-label" data-i18n="landing.heroCtaGoogle">使用 Google 账号继续</span></a>
+          <a class="hero-secondary-link" href="#workflow" data-i18n="landing.heroCtaSteps">了解接入步骤 ↓</a>
         </div>
       </div>
       <figure class="preview-card">
         <div class="preview-head">
-          <figcaption>使用示例</figcaption>
-          <span class="preview-status"><i aria-hidden="true"></i>工作电脑 · 在线</span>
+          <figcaption data-i18n="landing.previewCaption">使用示例</figcaption>
+          <span class="preview-status"><i aria-hidden="true"></i><span data-i18n="landing.previewOnline">工作电脑 · 在线</span></span>
         </div>
-        <blockquote>列出工作电脑上最近修改的项目文件，不要修改内容。</blockquote>
-        <div class="route" aria-label="ChatGPT 通过 Remote.Command 连接工作电脑">
+        <blockquote data-i18n="landing.previewQuote">列出工作电脑上最近修改的项目文件，不要修改内容。</blockquote>
+        <div class="route" aria-label="ChatGPT 通过 Remote.Command 连接工作电脑" data-i18n-aria="landing.previewRouteAria">
           <span class="route-node">ChatGPT</span>
           <i></i>
           <span class="route-node is-hub">Remote.Command</span>
           <i></i>
-          <span class="route-node">工作电脑</span>
+          <span class="route-node" data-i18n="landing.previewWorkstation">工作电脑</span>
         </div>
         <ul class="files">
-          <li><code>src/dashboard.ts</code><span>今天 10:24</span></li>
-          <li><code>web/index.html</code><span>今天 09:52</span></li>
-          <li><code>README.md</code><span>昨天 18:30</span></li>
+          <li><code>src/dashboard.ts</code><span data-i18n="landing.previewTime1">今天 10:24</span></li>
+          <li><code>web/index.html</code><span data-i18n="landing.previewTime2">今天 09:52</span></li>
+          <li><code>README.md</code><span data-i18n="landing.previewTime3">昨天 18:30</span></li>
         </ul>
       </figure>
     </section>
 
     <section id="workflow">
-      <h2>连接第一台设备</h2>
+      <h2 data-i18n="landing.workflowTitle">连接第一台设备</h2>
       <ol class="steps">
-        <li><h3>登录控制台</h3><p>使用 Google 账号登录。首次注册如需邀请码，请联系管理员。</p></li>
-        <li><h3>添加设备</h3><p>在「我的设备」中选择「添加设备」，在电脑上运行安装命令，核对配对码并选择审批方式。</p></li>
-        <li><h3>连接 ChatGPT</h3><p>复制 MCP 地址，在 ChatGPT 中添加连接并选择 OAuth。核对账号后确认授权。</p></li>
+        <li><h3 data-i18n="landing.step1Title">登录控制台</h3><p data-i18n="landing.step1Body">使用 Google 账号登录。首次注册如需邀请码，请联系管理员。</p></li>
+        <li><h3 data-i18n="landing.step2Title">添加设备</h3><p data-i18n="landing.step2Body">在「我的设备」中选择「添加设备」，在电脑上运行安装命令，核对配对码并选择审批方式。</p></li>
+        <li><h3 data-i18n="landing.step3Title">连接 ChatGPT</h3><p data-i18n="landing.step3Body">复制 MCP 地址，在 ChatGPT 中添加连接并选择 OAuth。核对账号后确认授权。</p></li>
       </ol>
     </section>
     <section id="security">
       <div>
-        <h2>按设备设置审批方式</h2>
-        <p>可随时更改审批方式、停用设备或取消 AI 客户端授权。设备上的配置和凭据保护始终生效。</p>
+        <h2 data-i18n="landing.securityTitle">按设备设置审批方式</h2>
+        <p data-i18n="landing.securityBody">可随时更改审批方式、停用设备或取消 AI 客户端授权。设备上的配置和凭据保护始终生效。</p>
       </div>
       <dl class="mode-list">
-        <div><dt><span class="mode-dot is-full" aria-hidden="true"></span>完全访问 <small class="default-tag">默认</small></dt><dd>工作区内外均无需控制台审批。</dd></div>
-        <div><dt><span class="mode-dot is-smart" aria-hidden="true"></span>帮我审批</dt><dd>工作区和信任目录内按风险判断。其他目录每次都需批准，且无法记住规则。</dd></div>
-        <div><dt><span class="mode-dot is-ask" aria-hidden="true"></span>请求批准</dt><dd>每次读写文件或执行命令前都需你批准。</dd></div>
+        <div><dt><span class="mode-dot is-full" aria-hidden="true"></span><span data-i18n="landing.modeFull">完全访问</span> <small class="default-tag" data-i18n="landing.defaultBadge">默认</small></dt><dd data-i18n="landing.modeFullDesc">工作区内外均无需控制台审批。</dd></div>
+        <div><dt><span class="mode-dot is-smart" aria-hidden="true"></span><span data-i18n="landing.modeSmart">帮我审批</span></dt><dd data-i18n="landing.modeSmartDesc">工作区和信任目录内按风险判断。其他目录每次都需批准，且无法记住规则。</dd></div>
+        <div><dt><span class="mode-dot is-ask" aria-hidden="true"></span><span data-i18n="landing.modeAsk">请求批准</span></dt><dd data-i18n="landing.modeAskDesc">每次读写文件或执行命令前都需你批准。</dd></div>
       </dl>
     </section>
     <section id="pricing">
       <div>
-        <h2>套餐额度</h2>
-        <p>两种套餐均支持多台设备和不同的 AI 客户端，包括 ChatGPT、Claude 和 Gemini。</p>
+        <h2 data-i18n="landing.pricingTitle">套餐额度</h2>
+        <p data-i18n="landing.pricingBody">两种套餐均支持多台设备和不同的 AI 客户端，包括 ChatGPT、Claude 和 Gemini。</p>
       </div>
       <dl class="pricing-list">
-        <div><dt>Free</dt><dd>默认每月 10,000 次调用，实际额度以控制台为准。每月 1 日 00:00 UTC 重置。</dd></div>
-        <div><dt>Pro</dt><dd>不限次数。可在「套餐额度」中使用兑换码开通或续期。</dd></div>
+        <div><dt>Free</dt><dd data-i18n="landing.freeDesc">默认每月 10,000 次调用，实际额度以控制台为准。每月 1 日 00:00 UTC 重置。</dd></div>
+        <div><dt>Pro</dt><dd data-i18n="landing.proDesc">不限次数。可在「套餐额度」中使用兑换码开通或续期。</dd></div>
       </dl>
     </section>
   </main>
-  <footer><span>Remote.Command</span><a href="/manage">进入控制台 →</a></footer>
+  <footer><span>Remote.Command</span><a href="/manage" data-i18n="landing.footerLink">进入控制台 →</a></footer>
 </body>
 </html>

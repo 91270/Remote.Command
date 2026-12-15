@@ -1,32 +1,43 @@
+import { applyI18n, isZh, onLocaleChange, resolveLocale, setLocalePreference, t } from './i18n.js';
+
 const THEME_KEY = 'rcm_theme';
 const byId = id => document.getElementById(id);
 
-const capLabels = {
-  read: '只读',
-  write: '写入',
-  exec: '执行命令'
+const capKeys = {
+  read: 'approve.capRead',
+  write: 'approve.capWrite',
+  exec: 'approve.capExec'
 };
 
-const statusInfo = {
-  unknown: { label: '状态待核实', cls: 'pill warn' },
-  checking: { label: '正在核对', cls: 'pill' },
-  awaiting_approval: { label: '等待审批', cls: 'pill warn' },
-  queued: { label: '已批准·排队中', cls: 'pill accent' },
-  dispatched: { label: '已批准·执行中', cls: 'pill accent' },
-  running: { label: '已批准·执行中', cls: 'pill accent' },
-  succeeded: { label: '已完成', cls: 'pill ok' },
-  failed: { label: '执行失败', cls: 'pill danger' },
-  denied: { label: '已拒绝执行', cls: 'pill danger' },
-  cancelled: { label: '已取消', cls: 'pill' },
-  timed_out: { label: '已过期', cls: 'pill danger' },
-  interrupted: { label: '已中断', cls: 'pill danger' }
+const statusSpecs = {
+  unknown: { key: 'approve.statusUnknown', cls: 'pill warn' },
+  checking: { key: 'approve.statusChecking', cls: 'pill' },
+  awaiting_approval: { key: 'approve.statusAwaiting', cls: 'pill warn' },
+  queued: { key: 'approve.statusQueued', cls: 'pill accent' },
+  dispatched: { key: 'approve.statusRunning', cls: 'pill accent' },
+  running: { key: 'approve.statusRunning', cls: 'pill accent' },
+  succeeded: { key: 'approve.statusSucceeded', cls: 'pill ok' },
+  failed: { key: 'approve.statusFailed', cls: 'pill danger' },
+  denied: { key: 'approve.statusDenied', cls: 'pill danger' },
+  cancelled: { key: 'approve.statusCancelled', cls: 'pill' },
+  timed_out: { key: 'approve.statusTimedOut', cls: 'pill danger' },
+  interrupted: { key: 'approve.statusInterrupted', cls: 'pill danger' }
 };
 
-const themeLabels = {
-  system: '跟随系统',
-  light: '浅色',
-  dark: '深色'
+const themeKeys = {
+  system: 'settings.themeSystem',
+  light: 'settings.themeLight',
+  dark: 'settings.themeDark'
 };
+
+let fatalErrorState = null;
+let actionErrorState = null;
+let lastRenderedUnknown = false;
+
+function getStatusLabel(status) {
+  const spec = statusSpecs[status];
+  return spec ? t(spec.key) : (status || t('common.unknown'));
+}
 
 function getTheme() {
   try {
@@ -45,11 +56,11 @@ function applyTheme(mode) {
   }
   const toggle = byId('approve-theme-toggle');
   if (toggle) {
-    const label = themeLabels[mode] || themeLabels.system;
+    const label = t(themeKeys[mode] || themeKeys.system);
     const labelEl = byId('approve-theme-label');
     if (labelEl) labelEl.textContent = label;
     else toggle.textContent = label;
-    toggle.setAttribute('aria-label', '切换主题，当前为' + label);
+    toggle.setAttribute('aria-label', t('approve.themeAria', { theme: label }));
   }
 }
 
@@ -75,8 +86,8 @@ function formatCountdown(expiresIso) {
   const mins = Math.floor(totalSec / 60);
   const secs = totalSec % 60;
   return mins > 0
-    ? `剩余有效期 ${mins} 分 ${String(secs).padStart(2, '0')} 秒`
-    : `剩余有效期 ${secs} 秒`;
+    ? t('approve.countdownMin', { min: mins, sec: String(secs).padStart(2, '0') })
+    : t('approve.countdownSec', { sec: secs });
 }
 
 function showSection(visibleId) {
@@ -111,9 +122,9 @@ function stopTimers() {
 function setStatusPill(status) {
   const el = byId('approve-status-pill');
   if (!el) return;
-  const info = statusInfo[status] || { label: status || '未知状态', cls: 'pill' };
-  el.textContent = info.label;
-  el.className = info.cls;
+  const spec = statusSpecs[status];
+  el.textContent = getStatusLabel(status);
+  el.className = spec ? spec.cls : 'pill';
 }
 
 function setActionButtonsDisabled(disabled) {
@@ -149,13 +160,14 @@ let checking = false;
 let submitting = false;
 
 function showUnknownStatus() {
+  lastRenderedUnknown = true;
   stopTimers();
   setActionButtonsDisabled(true);
   setStatusPill('unknown');
   byId('approve-countdown').textContent = '';
   byId('approve-check').hidden = false;
   const notice = byId('approve-result-notice');
-  notice.textContent = '暂时无法确认结果。请重新查询原请求，避免重复执行。';
+  notice.textContent = t('approve.unknownNotice');
   notice.className = 'notice warning';
   notice.hidden = false;
 }
@@ -170,7 +182,7 @@ async function checkOriginalTask() {
   try {
     const { res, body } = await fetchJson(`tasks/${currentTask.id}`);
     if (res.status === 401) { showSection('approve-login'); return; }
-    if (!res.ok || body.id !== currentTask.id || !Object.hasOwn(statusInfo, body.status)) {
+    if (!res.ok || body.id !== currentTask.id || !Object.hasOwn(statusSpecs, body.status)) {
       showUnknownStatus();
       return;
     }
@@ -189,24 +201,26 @@ async function checkOriginalTask() {
 }
 
 function renderTask(task) {
+  lastRenderedUnknown = false;
   const keepRemember = currentTask?.approvalDigest === task.approvalDigest && byId('approve-remember').checked;
   currentTask = task;
   byId('approve-check').hidden = true;
   const displayStatus = normalizeTaskStatus(task);
   setStatusPill(displayStatus);
 
-  byId('approve-device').textContent = task.deviceName || task.device || '未知设备';
+  byId('approve-device').textContent = task.deviceName || task.device || t('devices.unknownDevice');
   const wsEl = byId('approve-workspace');
   if (wsEl) {
     const ws = task.deviceWorkspace || '';
     wsEl.hidden = !ws;
-    wsEl.textContent = ws ? `默认工作目录：${ws}` : '';
+    wsEl.textContent = ws ? t('approval.workspace', { path: ws }) : '';
   }
 
   byId('approve-tool').textContent = task.toolName || task.operation || 'tool';
   const capEl = byId('approve-cap');
   if (capEl) {
-    capEl.textContent = capLabels[task.approvalCapability] || task.approvalCapability || task.operation || '';
+    const capKey = capKeys[task.approvalCapability];
+    capEl.textContent = capKey ? t(capKey) : (task.approvalCapability || task.operation || '');
     capEl.className = 'pill ' + (task.approvalCapability === 'read' ? 'ok' : 'warn');
   }
 
@@ -216,8 +230,8 @@ function renderTask(task) {
       const paths = Array.isArray(task.approvalPaths) ? task.approvalPaths.filter(Boolean) : [];
       outsideEl.hidden = false;
       outsideEl.textContent = paths.length
-        ? `此操作涉及默认工作区以外的路径（${paths.join('、')}），本次批准不会生成放行规则，请核对后再批准。`
-        : '此操作将访问默认工作区以外的路径，本次批准不会生成放行规则，请核对后再批准。';
+        ? t('approval.outsidePaths', { paths: paths.join(isZh() ? '、' : ', ') })
+        : t('approval.outsideGeneric');
     } else {
       outsideEl.hidden = true;
       outsideEl.textContent = '';
@@ -234,7 +248,7 @@ function renderTask(task) {
     ? args.command.trim()
     : '';
   const serializedArgs = JSON.stringify(args, null, 2);
-  const digestText = task.approvalDigest || '—';
+  const digestText = task.approvalDigest || t('common.none');
 
   const cmdWrap = byId('approve-command-wrap');
   const argsWrap = byId('approve-args-wrap');
@@ -260,7 +274,7 @@ function renderTask(task) {
     if (canAct && !task.approvalOutsideWorkspace && candidate?.label) {
       rememberWrap.hidden = false;
       rememberCheck.checked = Boolean(keepRemember);
-      rememberLabel.textContent = `在「帮我审批」模式下记住本设备的「${candidate.label}」`;
+      rememberLabel.textContent = t('approval.rememberLabel', { label: candidate.label });
     } else {
       rememberWrap.hidden = true;
       rememberCheck.checked = false;
@@ -271,28 +285,29 @@ function renderTask(task) {
   setActionButtonsDisabled(!canAct);
   byId('approve-actions').hidden = !canAct;
   byId('approve-hint').hidden = !canAct;
+  actionErrorState = null;
   byId('approve-action-error').textContent = '';
 
   const noticeEl = byId('approve-result-notice');
   const footerNote = byId('approve-footer-note');
   if (!canAct && noticeEl) {
     if (task.outcome?.certainty === 'uncertain') {
-      noticeEl.textContent = '结果未确认，请先核对设备上的实际变化，避免重复操作。';
+      noticeEl.textContent = t('approve.uncertainNotice');
       noticeEl.className = 'notice warning';
     } else if (displayStatus === 'awaiting_approval') {
-      noticeEl.textContent = '请在设备终端确认此操作。';
+      noticeEl.textContent = t('approve.localConfirmNotice');
       noticeEl.className = 'notice info';
     } else if (displayStatus === 'denied') {
-      noticeEl.textContent = '已拒绝执行，该操作未在设备上运行。';
+      noticeEl.textContent = t('approve.deniedNotice');
       noticeEl.className = 'notice warning';
     } else if (displayStatus === 'succeeded') {
-      noticeEl.textContent = '该操作已批准并执行完成。';
+      noticeEl.textContent = t('approve.succeededNotice');
       noticeEl.className = 'notice ok';
     } else if (displayStatus === 'failed' || displayStatus === 'interrupted' || displayStatus === 'timed_out') {
-      noticeEl.textContent = `该请求当前状态为「${statusInfo[displayStatus]?.label || displayStatus}」，已无需审批。`;
+      noticeEl.textContent = t('approve.terminalNotice', { status: getStatusLabel(displayStatus) });
       noticeEl.className = 'notice warning';
     } else {
-      noticeEl.textContent = `该请求当前状态为「${statusInfo[displayStatus]?.label || displayStatus}」，已无需审批。`;
+      noticeEl.textContent = t('approve.terminalNotice', { status: getStatusLabel(displayStatus) });
       noticeEl.className = 'notice info';
     }
     noticeEl.hidden = false;
@@ -323,6 +338,7 @@ async function submitDecision(decision) {
   submitting = true;
   setActionButtonsDisabled(true);
   const errEl = byId('approve-action-error');
+  actionErrorState = null;
   errEl.textContent = '';
 
   const remember = decision === 'approve' && Boolean(byId('approve-remember')?.checked);
@@ -339,7 +355,7 @@ async function submitDecision(decision) {
       })
     });
     if (!res.ok) {
-      throw new Error(body.error || '审批提交失败');
+      throw new Error(body.error || t('approve.submitError'));
     }
     stopTimers();
     const updated = { ...currentTask, ...body };
@@ -353,19 +369,48 @@ async function submitDecision(decision) {
     submitting = false;
     await checkOriginalTask();
     if (currentTask?.status === 'awaiting_approval' && !byId('approve-confirm-btn').disabled) {
-      errEl.textContent = '这次审批未提交成功，请核对请求后再试。';
+      actionErrorState = 'approve.submitRetryError';
+      errEl.textContent = t(actionErrorState);
     }
   } finally {
     submitting = false;
   }
 }
 
+function setFatalError(keyOrMessage, isKey = false) {
+  fatalErrorState = { keyOrMessage, isKey };
+  byId('approve-fatal-error').textContent = isKey ? t(keyOrMessage) : keyOrMessage;
+  showSection('approve-error-card');
+}
+
+function syncLocaleUI() {
+  applyI18n(document);
+  document.title = t('approve.pageTitle');
+  applyTheme(getTheme());
+  if (lastRenderedUnknown) {
+    showUnknownStatus();
+  } else if (currentTask) {
+    renderTask(currentTask);
+  }
+  if (actionErrorState) {
+    byId('approve-action-error').textContent = t(actionErrorState);
+  }
+  if (fatalErrorState?.isKey) {
+    byId('approve-fatal-error').textContent = t(fatalErrorState.keyOrMessage);
+  }
+}
+
 async function boot() {
+  applyI18n(document);
+  document.title = t('approve.pageTitle');
   initThemeToggle();
+  byId('approve-lang-toggle')?.addEventListener('click', () => {
+    setLocalePreference(resolveLocale() === 'zh-CN' ? 'en' : 'zh-CN');
+  });
+  onLocaleChange(syncLocaleUI);
   const match = /^\/approve\/([0-9a-f-]{36})$/i.exec(window.location.pathname);
   if (!match) {
-    byId('approve-fatal-error').textContent = '审批链接格式无效，请检查地址后重试。';
-    showSection('approve-error-card');
+    setFatalError('approve.invalidLink', true);
     return;
   }
   const taskId = match[1];
@@ -381,21 +426,27 @@ async function boot() {
       return;
     }
     if (!sessionRes.ok) {
-      throw new Error(sessionBody.error || '无法验证当前登录会话。');
+      throw Object.assign(new Error(sessionBody.error || t('approve.sessionVerifyError')), sessionBody.error ? {} : { i18nKey: 'approve.sessionVerifyError' });
     }
     csrfToken = sessionBody.csrf || '';
 
     const { res: taskRes, body: taskBody } = await fetchJson(`tasks/${taskId}`);
     if (!taskRes.ok) {
-      throw new Error(taskRes.status === 404 ? '该审批请求不存在或已超过保留期。' : (taskBody.error || '加载审批详情失败。'));
+      if (taskRes.status === 404) {
+        throw Object.assign(new Error(t('approve.notFound')), { i18nKey: 'approve.notFound' });
+      }
+      throw Object.assign(new Error(taskBody.error || t('approve.loadError')), taskBody.error ? {} : { i18nKey: 'approve.loadError' });
     }
 
     renderTask(taskBody);
     if (['queued', 'dispatched', 'running'].includes(taskBody.status)) pollPostApproval(taskId);
     showSection('approve-card');
   } catch (err) {
-    byId('approve-fatal-error').textContent = err instanceof Error ? err.message : '加载审批详情失败。';
-    showSection('approve-error-card');
+    if (err && typeof err === 'object' && typeof err.i18nKey === 'string') {
+      setFatalError(err.i18nKey, true);
+    } else {
+      setFatalError(err instanceof Error ? err.message : t('approve.loadError'), !(err instanceof Error));
+    }
   }
 }
 

@@ -36,6 +36,13 @@ nav a, footer { color: var(--text-secondary); font-size: 13.5px; font-weight: 50
 nav a:hover { color: var(--text); text-decoration: none; }
 
 .icon-button { background: transparent; }
+.lang-toggle-btn {
+  width: auto;
+  min-width: var(--control);
+  padding: 0 9px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
 .icon-sun { display: none; }
 :root[data-theme=dark] .icon-sun { display: block; }
 :root[data-theme=dark] .icon-moon { display: none; }
@@ -153,7 +160,7 @@ blockquote {
 }
 
 dl, dd { margin: 0; }
-dl div { display: grid; grid-template-columns: 140px 1fr; gap: 16px; align-items: baseline; }
+dl div { display: grid; grid-template-columns: 164px 1fr; gap: 16px; align-items: baseline; }
 dl div + div { margin-top: 16px; border-top: 1px solid var(--border); padding-top: 16px; }
 dt {
   font-weight: 600;

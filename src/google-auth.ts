@@ -4,6 +4,7 @@ import { body, HttpError } from './http.js';
 import { hash, match, secret } from './protocol.js';
 import { ipDigest, type RateLimiter } from './rate-limit.js';
 import type { Store, UserRecord } from './store.js';
+import { createWebTranslator, resolveRequestLocale, type WebLocale } from './web-i18n.js';
 
 const sessionLifetime = 8 * 60 * 60 * 1000;
 const oidcFlowLifetime = 10 * 60 * 1000;
@@ -98,20 +99,21 @@ export class GoogleAuth {
     return `${name}=${value}; Path=/; HttpOnly; SameSite=${sameSite}; Max-Age=${maxAgeSeconds}${secure}`;
   }
 
-  private async getDiscovery(): Promise<OidcDiscovery> {
+  private async getDiscovery(locale: WebLocale): Promise<OidcDiscovery> {
     if (this.discoveryCache && Date.now() - this.discoveryCache.fetchedAt < jwksTtlMs) {
       return this.discoveryCache.doc;
     }
+    const tr = createWebTranslator(locale);
     let res: Response;
     try {
       res = await fetch(this.discoveryUrl, { signal: AbortSignal.timeout(10000) });
     } catch {
-      throw new HttpError(502, '无法连接 Google OIDC 发现服务，请检查 Gateway 服务器出站 HTTPS 网络。');
+      throw new HttpError(502, tr('auth.err.discoveryNetwork'));
     }
-    if (!res.ok) throw new HttpError(502, `Google OIDC 发现服务返回异常状态 (${res.status})，请检查网络或稍后重试。`);
+    if (!res.ok) throw new HttpError(502, tr('auth.err.discoveryStatus', { status: res.status }));
     const doc = await res.json() as Partial<OidcDiscovery>;
     if (!doc.issuer || !doc.authorization_endpoint || !doc.token_endpoint || !doc.jwks_uri) {
-      throw new HttpError(502, 'Invalid Google OIDC discovery document.');
+      throw new HttpError(502, tr('auth.err.discoveryInvalid'));
     }
     const valid: OidcDiscovery = {
       issuer: doc.issuer,
@@ -123,17 +125,18 @@ export class GoogleAuth {
     return valid;
   }
 
-  private async getJwk(jwksUri: string, kid: string | undefined): Promise<JsonWebKey> {
+  private async getJwk(jwksUri: string, kid: string | undefined, locale: WebLocale): Promise<JsonWebKey> {
+    const tr = createWebTranslator(locale);
     const fetchKeys = async () => {
       let res: Response;
       try {
         res = await fetch(jwksUri, { signal: AbortSignal.timeout(10000) });
       } catch {
-        throw new HttpError(502, '无法连接 Google JWKS 公钥服务，请检查 Gateway 服务器出站 HTTPS 网络。');
+        throw new HttpError(502, tr('auth.err.jwksNetwork'));
       }
-      if (!res.ok) throw new HttpError(502, `获取 Google JWKS 公钥失败 (${res.status})。`);
+      if (!res.ok) throw new HttpError(502, tr('auth.err.jwksStatus', { status: res.status }));
       const data = await res.json() as { keys?: (JsonWebKey & { kid?: string; kty?: string })[] };
-      if (!Array.isArray(data.keys)) throw new HttpError(502, 'Invalid Google JWKS.');
+      if (!Array.isArray(data.keys)) throw new HttpError(502, tr('auth.err.jwksInvalid'));
       this.jwksCache = { keys: data.keys, fetchedAt: Date.now() };
       return data.keys;
     };
@@ -146,23 +149,24 @@ export class GoogleAuth {
       keys = await fetchKeys();
       jwk = kid ? keys.find(k => k.kid === kid) : keys[0];
     }
-    if (!jwk) throw new HttpError(401, 'Google ID token signing key not found.');
+    if (!jwk) throw new HttpError(401, tr('auth.err.idTokenSigningKey'));
     return jwk;
   }
 
-  private async verifyIdToken(idToken: string, expectedNonce: string, discovery: OidcDiscovery): Promise<{
+  private async verifyIdToken(idToken: string, expectedNonce: string, discovery: OidcDiscovery, locale: WebLocale): Promise<{
     sub: string;
     email: string;
     displayName: string | null;
     avatarUrl: string | null;
   }> {
+    const tr = createWebTranslator(locale);
     const parts = idToken.split('.');
-    if (parts.length !== 3) throw new HttpError(401, 'Malformed Google ID token.');
+    if (parts.length !== 3) throw new HttpError(401, tr('auth.err.idTokenMalformed'));
     const [encodedHeader, encodedPayload, encodedSig] = parts as [string, string, string];
     const header = decodeBase64UrlJson(encodedHeader);
-    if (header.alg !== 'RS256') throw new HttpError(401, 'Unsupported Google ID token algorithm.');
+    if (header.alg !== 'RS256') throw new HttpError(401, tr('auth.err.idTokenAlg'));
     const kid = typeof header.kid === 'string' ? header.kid : undefined;
-    const jwk = await this.getJwk(discovery.jwks_uri, kid);
+    const jwk = await this.getJwk(discovery.jwks_uri, kid, locale);
     const publicKey = createPublicKey({ key: jwk, format: 'jwk' });
     const verified = cryptoVerify(
       'RSA-SHA256',
@@ -170,31 +174,31 @@ export class GoogleAuth {
       publicKey,
       Buffer.from(encodedSig, 'base64url')
     );
-    if (!verified) throw new HttpError(401, 'Google ID token signature verification failed.');
+    if (!verified) throw new HttpError(401, tr('auth.err.idTokenSig'));
 
     const payload = decodeBase64UrlJson(encodedPayload);
     const nowSec = Math.floor(Date.now() / 1000);
     const validIssuers = new Set([discovery.issuer, 'https://accounts.google.com', 'accounts.google.com']);
     if (typeof payload.iss !== 'string' || !validIssuers.has(payload.iss)) {
-      throw new HttpError(401, 'Invalid Google ID token issuer.');
+      throw new HttpError(401, tr('auth.err.idTokenIssuer'));
     }
     const audOk = payload.aud === this.config.clientId ||
       (Array.isArray(payload.aud) && payload.aud.includes(this.config.clientId));
-    if (!audOk) throw new HttpError(401, 'Invalid Google ID token audience.');
+    if (!audOk) throw new HttpError(401, tr('auth.err.idTokenAud'));
     if (typeof payload.exp !== 'number' || payload.exp <= nowSec - 30) {
-      throw new HttpError(401, 'Google ID token has expired.');
+      throw new HttpError(401, tr('auth.err.idTokenExpired'));
     }
     if (typeof payload.iat === 'number' && payload.iat > nowSec + 300) {
-      throw new HttpError(401, 'Google ID token issued in the future.');
+      throw new HttpError(401, tr('auth.err.idTokenFuture'));
     }
     if (typeof payload.nonce !== 'string' || !match(payload.nonce, expectedNonce)) {
-      throw new HttpError(401, 'Google ID token nonce mismatch.');
+      throw new HttpError(401, tr('auth.err.idTokenNonce'));
     }
     if (payload.email_verified !== true || typeof payload.email !== 'string' || !payload.email.trim()) {
-      throw new HttpError(403, 'A verified Google email address is required.');
+      throw new HttpError(403, tr('auth.err.idTokenEmail'));
     }
     if (typeof payload.sub !== 'string' || !payload.sub.trim()) {
-      throw new HttpError(401, 'Missing Google subject identifier.');
+      throw new HttpError(401, tr('auth.err.idTokenSub'));
     }
 
     return {
@@ -230,9 +234,17 @@ export class GoogleAuth {
     }).end();
   }
 
-  private renderPage(res: ServerResponse, status: number, title: string, _heading: string, bodyHtml: string, headers: Record<string, string | string[]> = {}) {
+  private renderPage(
+    res: ServerResponse,
+    status: number,
+    locale: WebLocale,
+    title: string,
+    _heading: string,
+    bodyHtml: string,
+    headers: Record<string, string | string[]> = {}
+  ) {
     const html = `<!doctype html>
-<html lang="zh-CN">
+<html lang="${locale}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
@@ -267,41 +279,51 @@ export class GoogleAuth {
     }).end(html);
   }
 
-  private renderActivateForm(res: ServerResponse, email: string, errorMessage?: string, extraHeaders: Record<string, string | string[]> = {}) {
+  private renderActivateForm(
+    res: ServerResponse,
+    locale: WebLocale,
+    email: string,
+    errorMessage?: string,
+    extraHeaders: Record<string, string | string[]> = {}
+  ) {
+    const tr = createWebTranslator(locale);
     const errHtml = errorMessage ? `<p class="error" role="alert">${escapeHtml(errorMessage)}</p>` : '';
     const card = `<form class="login-card" method="post" action="/auth/google/activate">
-      <h1>输入注册邀请码</h1>
-      <p>账号 <strong>${escapeHtml(email)}</strong> 需要邀请码才能注册。请向管理员索取邀请码。</p>
-      <label for="invite-code">注册邀请码</label>
-      <input id="invite-code" name="invite_code" type="text" required autocomplete="off" placeholder="粘贴邀请码">
-      <button type="submit" class="primary">激活账号</button>
+      <h1>${escapeHtml(tr('auth.activateHeading'))}</h1>
+      <p>${escapeHtml(tr('auth.activateDescPrefix'))}<strong>${escapeHtml(email)}</strong>${escapeHtml(tr('auth.activateDescSuffix'))}</p>
+      <label for="invite-code">${escapeHtml(tr('auth.inviteCodeLabel'))}</label>
+      <input id="invite-code" name="invite_code" type="text" required autocomplete="off" placeholder="${escapeHtml(tr('auth.inviteCodePlaceholder'))}">
+      <button type="submit" class="primary">${escapeHtml(tr('auth.activateSubmit'))}</button>
       ${errHtml}
-      <p class="login-footer-link"><a href="/manage">← 返回登录</a></p>
+      <p class="login-footer-link"><a href="/manage">${escapeHtml(tr('auth.backLogin'))}</a></p>
     </form>`;
-    this.renderPage(res, errorMessage ? 400 : 200, '邀请码激活', '激活你的账号', card, extraHeaders);
+    this.renderPage(res, errorMessage ? 400 : 200, locale, tr('auth.activateTitle'), tr('auth.activateHeading'), card, extraHeaders);
   }
 
-  private renderError(res: ServerResponse, status: number, message: string, clearCookies: string[] = []) {
+  private renderError(res: ServerResponse, status: number, locale: WebLocale, message: string, clearCookies: string[] = []) {
+    const tr = createWebTranslator(locale);
     const card = `<div class="login-card">
-      <h1>无法完成登录</h1>
+      <h1>${escapeHtml(tr('auth.errorHeading'))}</h1>
       <p class="error" role="alert">${escapeHtml(message)}</p>
-      <a href="/manage" class="primary button-link">返回登录页</a>
+      <a href="/manage" class="primary button-link">${escapeHtml(tr('auth.backLoginBtn'))}</a>
     </div>`;
-    this.renderPage(res, status, '登录提示', '登录受限', card, clearCookies.length ? { 'Set-Cookie': clearCookies } : {});
+    this.renderPage(res, status, locale, tr('auth.errorTitle'), tr('auth.errorHeading'), card, clearCookies.length ? { 'Set-Cookie': clearCookies } : {});
   }
 
   async route(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
     if (!url.pathname.startsWith('/auth/google/')) return false;
+    const locale = resolveRequestLocale(req, url);
+    const tr = createWebTranslator(locale);
 
     if (req.method === 'GET' && url.pathname === '/auth/google/start') {
       let discovery: OidcDiscovery;
       try {
-        discovery = await this.getDiscovery();
+        discovery = await this.getDiscovery(locale);
       } catch (e) {
         const message = e instanceof HttpError
           ? e.message
-          : '无法连接 Google 服务，请检查网关服务器的出站 HTTPS 网络。';
-        this.renderError(res, e instanceof HttpError ? e.status : 502, message);
+          : tr('auth.err.googleConnect');
+        this.renderError(res, e instanceof HttpError ? e.status : 502, locale, message);
         return true;
       }
       const state = secret();
@@ -346,12 +368,13 @@ export class GoogleAuth {
           this.renderError(
             res,
             400,
-            `Google OAuth 回调地址不匹配 (redirect_uri_mismatch)。请确认 Google Cloud Console 中已获授权的重定向 URI 精确填写为 ${this.callbackUrl}，且与 PUBLIC_ORIGIN 一致。`,
+            locale,
+            tr('auth.err.redirectMismatch', { callbackUrl: this.callbackUrl }),
             [clearOidc]
           );
           return true;
         }
-        this.renderError(res, 400, `Google 授权已取消或失败 (${errorParam})。`, [clearOidc]);
+        this.renderError(res, 400, locale, tr('auth.err.oauthCanceled', { error: errorParam }), [clearOidc]);
         return true;
       }
       const code = url.searchParams.get('code') ?? '';
@@ -361,13 +384,14 @@ export class GoogleAuth {
         this.renderError(
           res,
           400,
-          `缺少登录状态 Cookie。请确认通过与 PUBLIC_ORIGIN (${this.config.origin}) 一致的 HTTPS 地址访问，且反向代理保留了 Host 与 X-Forwarded-Proto 请求头。`,
+          locale,
+          tr('auth.err.missingCookie', { origin: this.config.origin }),
           [clearOidc]
         );
         return true;
       }
       if (!code || !state || !match(state, cookieState)) {
-        this.renderError(res, 400, '登录状态校验失败或已过期，请重新点击 Google 登录。', [clearOidc]);
+        this.renderError(res, 400, locale, tr('auth.err.stateMismatch'), [clearOidc]);
         return true;
       }
 
@@ -377,7 +401,7 @@ export class GoogleAuth {
         return record;
       });
       if (!saved) {
-        this.renderError(res, 400, '登录会话已过期，请重试。', [clearOidc]);
+        this.renderError(res, 400, locale, tr('auth.err.sessionExpired'), [clearOidc]);
         return true;
       }
 
@@ -387,7 +411,7 @@ export class GoogleAuth {
       let discovery: OidcDiscovery;
       let tokenRes: Response;
       try {
-        discovery = await this.getDiscovery();
+        discovery = await this.getDiscovery(locale);
         tokenRes = await fetch(discovery.token_endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -404,8 +428,8 @@ export class GoogleAuth {
       } catch (e) {
         const message = e instanceof HttpError
           ? e.message
-          : '连接 Google 令牌服务失败，请检查网关服务器的出站 HTTPS 网络后重试。';
-        this.renderError(res, e instanceof HttpError ? e.status : 502, message, [clearOidc]);
+          : tr('auth.err.tokenNetwork');
+        this.renderError(res, e instanceof HttpError ? e.status : 502, locale, message, [clearOidc]);
         return true;
       }
       if (!tokenRes.ok) {
@@ -422,7 +446,8 @@ export class GoogleAuth {
           this.renderError(
             res,
             502,
-            'Google 令牌交换失败 (invalid_client)：请检查 .env 中的 GOOGLE_CLIENT_ID 与 GOOGLE_CLIENT_SECRET 是否正确且属于同一 Web 应用客户端。',
+            locale,
+            tr('auth.err.invalidClient'),
             [clearOidc]
           );
           return true;
@@ -431,7 +456,8 @@ export class GoogleAuth {
           this.renderError(
             res,
             502,
-            `Google 令牌交换失败 (redirect_uri_mismatch)：请确认 Google Cloud Console 的重定向 URI 与 ${this.callbackUrl} 完全一致。`,
+            locale,
+            tr('auth.err.tokenRedirectMismatch', { callbackUrl: this.callbackUrl }),
             [clearOidc]
           );
           return true;
@@ -440,22 +466,23 @@ export class GoogleAuth {
           this.renderError(
             res,
             400,
-            'Google 登录授权码已失效或重复使用 (invalid_grant)，请返回登录页重新发起 Google 登录。',
+            locale,
+            tr('auth.err.invalidGrant'),
             [clearOidc]
           );
           return true;
         }
         const suffix = oauthError ? ` (${oauthError})` : ` (HTTP ${tokenRes.status})`;
-        this.renderError(res, 502, `无法从 Google 换取登录令牌${suffix}，请检查 OAuth 凭据与回调地址后重试。`, [clearOidc]);
+        this.renderError(res, 502, locale, tr('auth.err.tokenExchange', { suffix }), [clearOidc]);
         return true;
       }
       const tokenJson = await tokenRes.json() as { id_token?: string };
       if (!tokenJson.id_token) {
-        this.renderError(res, 502, 'Google 未返回有效的身份令牌（id_token）。', [clearOidc]);
+        this.renderError(res, 502, locale, tr('auth.err.missingIdToken'), [clearOidc]);
         return true;
       }
 
-      const profile = await this.verifyIdToken(tokenJson.id_token, nonce, discovery);
+      const profile = await this.verifyIdToken(tokenJson.id_token, nonce, discovery, locale);
       const outcome = this.store.createGoogleUser({
         sub: profile.sub,
         email: profile.email,
@@ -479,7 +506,7 @@ export class GoogleAuth {
             returnTo
           } satisfies PendingGoogleProfile);
         });
-        this.renderActivateForm(res, profile.email, undefined, {
+        this.renderActivateForm(res, locale, profile.email, undefined, {
           'Set-Cookie': [
             clearOidc,
             this.cookieHeader(this.pendingCookieName, pendingToken, oidcFlowLifetime / 1000, 'Lax')
@@ -488,14 +515,14 @@ export class GoogleAuth {
         return true;
       }
       if (outcome.status === 'admin_email_required') {
-        this.renderError(res, 403, '系统尚未初始化，仅允许 ADMIN_GOOGLE_EMAILS 指定的管理员邮箱完成首次注册。', [clearOidc]);
+        this.renderError(res, 403, locale, tr('auth.err.adminEmailRequired'), [clearOidc]);
         return true;
       }
       if (outcome.status === 'disabled') {
-        this.renderError(res, 403, '该账号已被停用，请联系管理员。', [clearOidc]);
+        this.renderError(res, 403, locale, tr('auth.err.accountDisabled'), [clearOidc]);
         return true;
       }
-      this.renderError(res, 403, '当前暂未开放新用户注册。', [clearOidc]);
+      this.renderError(res, 403, locale, tr('auth.err.registrationClosed'), [clearOidc]);
       return true;
     }
 
@@ -509,30 +536,30 @@ export class GoogleAuth {
             this.store.audit('rate_limited', { bucket: 'google_activate', route: '/auth/google/activate', ip: ipDigest(ip) });
           }
           const card = `<div class="login-card">
-      <h1>操作过于频繁</h1>
-      <p class="error" role="alert">激活尝试次数过多，请 ${status.retryAfterSec} 秒后再试。</p>
-      <p><a href="/manage" class="primary button-link">返回登录页</a></p>
+      <h1>${escapeHtml(tr('auth.rateLimitHeading'))}</h1>
+      <p class="error" role="alert">${escapeHtml(tr('auth.rateLimitBody', { seconds: status.retryAfterSec }))}</p>
+      <p><a href="/manage" class="primary button-link">${escapeHtml(tr('auth.backLoginBtn'))}</a></p>
     </div>`;
-          this.renderPage(res, 429, '请求过于频繁', '操作过于频繁', card, { 'Retry-After': String(status.retryAfterSec) });
+          this.renderPage(res, 429, locale, tr('auth.rateLimitTitle'), tr('auth.rateLimitHeading'), card, { 'Retry-After': String(status.retryAfterSec) });
           return true;
         }
       }
       const clearPending = this.cookieHeader(this.pendingCookieName, '', 0, 'Lax');
       const pendingToken = readCookie(req, this.pendingCookieName);
       if (!pendingToken) {
-        this.renderError(res, 400, '激活会话已过期，请重新点击 Google 登录。', [clearPending]);
+        this.renderError(res, 400, locale, tr('auth.err.activateExpired'), [clearPending]);
         return true;
       }
       const record = this.store.getAuth(pendingToken, 'google-pending');
       if (!record) {
-        this.renderError(res, 400, '激活会话已过期，请重新点击 Google 登录。', [clearPending]);
+        this.renderError(res, 400, locale, tr('auth.err.activateExpired'), [clearPending]);
         return true;
       }
       const pending = record.data as unknown as PendingGoogleProfile;
       const params = new URLSearchParams(await body(req, 'application/x-www-form-urlencoded', 4096));
       const inviteCode = (params.get('invite_code') ?? '').trim();
       if (!inviteCode) {
-        this.renderActivateForm(res, pending.email, '请输入有效的注册邀请码。');
+        this.renderActivateForm(res, locale, pending.email, tr('auth.err.inviteRequired'));
         return true;
       }
 
@@ -551,14 +578,14 @@ export class GoogleAuth {
         return true;
       }
       if (outcome.status === 'invalid_invite') {
-        this.renderActivateForm(res, pending.email, '邀请码无效、已用完或已过期，请核对后重试。');
+        this.renderActivateForm(res, locale, pending.email, tr('auth.err.inviteInvalid'));
         return true;
       }
       if (outcome.status === 'closed') {
-        this.renderError(res, 403, '当前站点已关闭新用户注册。', [clearPending]);
+        this.renderError(res, 403, locale, tr('auth.err.siteClosed'), [clearPending]);
         return true;
       }
-      this.renderError(res, 403, '无法完成账号激活，请联系管理员。', [clearPending]);
+      this.renderError(res, 403, locale, tr('auth.err.activateFailed'), [clearPending]);
       return true;
     }
 

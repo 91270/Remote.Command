@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="color-scheme" content="light dark">
-  <title>Remote.Command · 控制台</title>
+  <title data-i18n="console.pageTitle">Remote.Command · 控制台</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="icon" href="/icon.png" type="image/png" sizes="256x256">
   <link rel="icon" href="/favicon.ico" sizes="any">
@@ -18,33 +18,33 @@
 <body>
   <div id="auth-boot" class="auth-boot" role="status" aria-live="polite">
     <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none"><path d="M4.5 4.5 8 8l-3.5 3.5M9 11.5h3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-    <span class="auth-boot-text">正在进入控制台…</span>
+    <span class="auth-boot-text" data-i18n="console.booting">正在进入控制台…</span>
   </div>
   <section id="login-view" class="login-view" hidden>
     <div class="login-intro">
-      <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none"><path d="M4.5 4.5 8 8l-3.5 3.5M9 11.5h3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span>Remote.Command</span></a>
+      <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none"><path d="M4.5 4.5 8 8l-3.5 3.5M9 11.5h3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span data-i18n="common.brand">Remote.Command</span></a>
     </div>
     <div class="login-main">
       <div id="login-card" class="login-card">
-        <h1>登录控制台</h1>
-        <p id="login-hint">使用 Google 账号管理你的设备。</p>
-        <a id="google-login-btn" class="primary button-link" href="/auth/google/start?return_to=%2Fmanage"><svg class="google-g-icon" viewBox="0 0 18 18" width="16" height="16" aria-hidden="true"><path fill="#fff" d="M17.64 9.2c0-.64-.06-1.25-.16-1.84H9v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.92c1.7-1.57 2.68-3.88 2.68-6.62z"/><path fill="#fff" fill-opacity=".88" d="M9 18c2.43 0 4.47-.8 5.96-2.18l-2.92-2.26c-.8.54-1.84.86-3.04.86-2.34 0-4.33-1.58-5.04-3.71H.96v2.33A9 9 0 0 0 9 18z"/><path fill="#fff" fill-opacity=".75" d="M3.96 10.71A5.41 5.41 0 0 1 3.68 9c0-.59.1-1.17.28-1.71V4.96H.96A9 9 0 0 0 0 9c0 1.45.35 2.83.96 4.04l3-2.33z"/><path fill="#fff" fill-opacity=".92" d="M9 3.58c1.32 0 2.51.45 3.44 1.35l2.58-2.59C13.46.89 11.43 0 9 0A9 9 0 0 0 .96 4.96l3 2.33C4.67 5.16 6.66 3.58 9 3.58z"/></svg>使用 Google 账号继续</a>
+        <h1 data-i18n="console.loginTitle">登录控制台</h1>
+        <p id="login-hint" data-i18n="console.loginHintDefault">使用 Google 账号管理你的设备。</p>
+        <a id="google-login-btn" class="primary button-link" href="/auth/google/start?return_to=%2Fmanage"><svg class="google-g-icon" viewBox="0 0 18 18" width="16" height="16" aria-hidden="true"><path fill="#fff" d="M17.64 9.2c0-.64-.06-1.25-.16-1.84H9v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.92c1.7-1.57 2.68-3.88 2.68-6.62z"/><path fill="#fff" fill-opacity=".88" d="M9 18c2.43 0 4.47-.8 5.96-2.18l-2.92-2.26c-.8.54-1.84.86-3.04.86-2.34 0-4.33-1.58-5.04-3.71H.96v2.33A9 9 0 0 0 9 18z"/><path fill="#fff" fill-opacity=".75" d="M3.96 10.71A5.41 5.41 0 0 1 3.68 9c0-.59.1-1.17.28-1.71V4.96H.96A9 9 0 0 0 0 9c0 1.45.35 2.83.96 4.04l3-2.33z"/><path fill="#fff" fill-opacity=".92" d="M9 3.58c1.32 0 2.51.45 3.44 1.35l2.58-2.59C13.46.89 11.43 0 9 0A9 9 0 0 0 .96 4.96l3 2.33C4.67 5.16 6.66 3.58 9 3.58z"/></svg><span data-i18n="landing.heroCtaGoogle">使用 Google 账号继续</span></a>
         <p id="login-error" class="error" role="alert"></p>
-        <p class="login-footer-link"><a href="/">← 返回首页</a></p>
+        <p class="login-footer-link"><a href="/" data-i18n="common.backHome">← 返回首页</a><span aria-hidden="true"> · </span><button id="login-lang-toggle" type="button" class="text-button login-lang-btn" data-i18n="common.langToggleLabel" data-i18n-aria="common.langToggleAria">EN</button></p>
       </div>
     </div>
   </section>
 
   <div id="app-view" class="app" hidden>
     <div class="mobile-topbar">
-      <button id="mobile-menu-toggle" type="button" class="icon-button mobile-menu-btn" aria-label="打开导航菜单" aria-expanded="false" aria-controls="app-sidebar">
+      <button id="mobile-menu-toggle" type="button" class="icon-button mobile-menu-btn" aria-label="打开导航菜单" data-i18n-aria="console.openMenu" aria-expanded="false" aria-controls="app-sidebar">
         <svg viewBox="0 0 20 20" width="18" height="18" fill="none" aria-hidden="true">
           <path d="M3 5.5h14M3 10h14M3 14.5h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
         </svg>
       </button>
       <div class="mobile-brand">
         <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none"><path d="M4.5 4.5 8 8l-3.5 3.5M9 11.5h3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-        <span id="mobile-page-title">我的设备</span>
+        <span id="mobile-page-title" data-i18n="panel.devices.title">我的设备</span>
       </div>
       <div id="mobile-tools"></div>
     </div>
@@ -53,49 +53,49 @@
     <aside id="app-sidebar" class="sidebar">
       <a class="brand" href="/">
         <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none"><path d="M4.5 4.5 8 8l-3.5 3.5M9 11.5h3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-        <span>Remote.Command</span>
+        <span data-i18n="common.brand">Remote.Command</span>
       </a>
 
-      <button id="close-sidebar" class="icon-button" type="button" aria-label="关闭导航"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
-      <nav aria-label="控制台导航">
-        <button type="button" class="nav-link active" data-panel="devices" aria-current="page"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h18v13H3z M12 17v3 M8 20h8"/></svg>我的设备</button>
-        <button type="button" class="nav-link" data-panel="activity"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2 7 M3 5v6h6 M12 7v5l3 2"/></svg>操作记录</button>
-        <button type="button" class="nav-link" data-panel="usage"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4v16h16 M8 15v-4 M13 15V6 M18 15V9"/></svg>用量统计</button>
-        <button type="button" class="nav-link" data-panel="plan"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h18v14H3z M3 10h18 M7 15h3"/></svg>套餐额度</button>
-        <button type="button" class="nav-link" data-panel="settings"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 20a8 6 0 0 1 16 0 M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0"/></svg>账号设置</button>
+      <button id="close-sidebar" class="icon-button" type="button" aria-label="关闭导航" data-i18n-aria="console.closeMenu"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
+      <nav aria-label="控制台导航" data-i18n-aria="console.navAria">
+        <button type="button" class="nav-link active" data-panel="devices" aria-current="page"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h18v13H3z M12 17v3 M8 20h8"/></svg><span data-i18n="panel.devices.title">我的设备</span></button>
+        <button type="button" class="nav-link" data-panel="activity"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2 7 M3 5v6h6 M12 7v5l3 2"/></svg><span data-i18n="panel.activity.title">操作记录</span></button>
+        <button type="button" class="nav-link" data-panel="usage"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4v16h16 M8 15v-4 M13 15V6 M18 15V9"/></svg><span data-i18n="panel.usage.title">用量统计</span></button>
+        <button type="button" class="nav-link" data-panel="plan"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h18v14H3z M3 10h18 M7 15h3"/></svg><span data-i18n="panel.plan.title">套餐额度</span></button>
+        <button type="button" class="nav-link" data-panel="settings"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 20a8 6 0 0 1 16 0 M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0"/></svg><span data-i18n="panel.settings.title">账号设置</span></button>
 
         <div id="admin-nav-group" hidden>
-          <div class="nav-section-label">管理后台</div>
-          <button type="button" class="nav-link" data-panel="admin-overview"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>运行概览</button>
-          <button type="button" class="nav-link" data-panel="admin-users"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 20a7 6 0 0 1 14 0 M13 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M17 5a3 3 0 0 1 0 6 M18 15q4 1 4 5"/></svg>用户管理</button>
-          <button type="button" class="nav-link" data-panel="admin-codes"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h18v5a2 2 0 0 0 0 4v5H3v-5a2 2 0 0 0 0-4z M15 8v2 M15 14v2"/></svg>邀请兑换</button>
-          <button type="button" class="nav-link" data-panel="admin-fleet"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3h10v7H3z M11 14h10v7H11z M6 14v4h2 M18 10V6h-2"/></svg>设备监控</button>
-          <button type="button" class="nav-link" data-panel="admin-policy"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h5 M12 7h9 M3 17h9 M16 17h5 M8 5h4v4H8z M12 15h4v4h-4z"/></svg>系统设置</button>
+          <div class="nav-section-label" data-i18n="console.adminSection">管理后台</div>
+          <button type="button" class="nav-link" data-panel="admin-overview"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg><span data-i18n="panel.admin-overview.title">运行概览</span></button>
+          <button type="button" class="nav-link" data-panel="admin-users"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 20a7 6 0 0 1 14 0 M13 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M17 5a3 3 0 0 1 0 6 M18 15q4 1 4 5"/></svg><span data-i18n="panel.admin-users.title">用户管理</span></button>
+          <button type="button" class="nav-link" data-panel="admin-codes"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h18v5a2 2 0 0 0 0 4v5H3v-5a2 2 0 0 0 0-4z M15 8v2 M15 14v2"/></svg><span data-i18n="panel.admin-codes.title">邀请兑换</span></button>
+          <button type="button" class="nav-link" data-panel="admin-fleet"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3h10v7H3z M11 14h10v7H11z M6 14v4h2 M18 10V6h-2"/></svg><span data-i18n="panel.admin-fleet.title">设备监控</span></button>
+          <button type="button" class="nav-link" data-panel="admin-policy"><svg class="nav-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h5 M12 7h9 M3 17h9 M16 17h5 M8 5h4v4H8z M12 15h4v4h-4z"/></svg><span data-i18n="panel.admin-policy.title">系统设置</span></button>
         </div>
       </nav>
 
       <div class="sidebar-spacer"></div>
 
-      <div class="quota-card" aria-label="当月调用配额">
+      <div class="quota-card" aria-label="当月调用配额" data-i18n-aria="console.quotaCardAria">
         <div class="quota-head">
-          <span>工具调用</span>
+          <span data-i18n="console.quotaLabel">工具调用</span>
           <span id="sidebar-quota-pct" class="tabular">0%</span>
         </div>
         <div class="quota-bar"><div id="sidebar-quota-fill" class="quota-fill"></div></div>
-        <div id="sidebar-quota-text" class="quota-meta">0 / 10,000 本月</div>
-        <div id="sidebar-quota-reset" class="quota-meta">每月 1 日重置</div>
-        <button id="sidebar-upgrade-btn" type="button" class="secondary">升级至 Pro</button>
+        <div id="sidebar-quota-text" class="quota-meta">0 / 10,000</div>
+        <div id="sidebar-quota-reset" class="quota-meta" data-i18n="console.quotaResetShort">每月 1 日重置</div>
+        <button id="sidebar-upgrade-btn" type="button" class="secondary" data-i18n="console.upgradePro">升级至 Pro</button>
       </div>
 
       <div class="sidebar-profile">
-        <div id="profile-trigger" class="profile-chip" role="button" tabindex="0" title="打开个人设置">
+        <div id="profile-trigger" class="profile-chip" role="button" tabindex="0" title="打开个人设置" data-i18n-title="console.profileTitle">
           <span id="sidebar-avatar" class="avatar" aria-hidden="true">U</span>
           <div class="profile-text">
             <strong id="sidebar-user">—</strong>
             <small id="sidebar-role">Free</small>
           </div>
         </div>
-        <button id="logout" class="icon-button sidebar-logout-btn" type="button" aria-label="退出登录" title="退出登录">
+        <button id="logout" class="icon-button sidebar-logout-btn" type="button" aria-label="退出登录" title="退出登录" data-i18n-aria="console.logoutTitle" data-i18n-title="console.logoutTitle">
           <svg viewBox="0 0 18 18" width="16" height="16" fill="none" aria-hidden="true">
             <path d="M6.75 15.25H4a1.5 1.5 0 0 1-1.5-1.5V4.25A1.5 1.5 0 0 1 4 2.75h2.75M12 12.5 15.5 9 12 5.5M15.5 9H6.75" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
@@ -106,17 +106,17 @@
     <main id="console-main">
       <div id="quota-banner" class="quota-banner" hidden role="status">
         <span id="quota-banner-text"></span>
-        <button id="banner-upgrade-btn" type="button" class="primary">查看套餐</button>
+        <button id="banner-upgrade-btn" type="button" class="primary" data-i18n="console.viewPlans">查看套餐</button>
       </div>
 
       <header class="page-header">
         <div>
-          <h1 id="page-title" tabindex="-1">我的设备</h1>
-          <p id="page-description">管理已配对的设备及其审批方式。</p>
+          <h1 id="page-title" tabindex="-1" data-i18n="panel.devices.title">我的设备</h1>
+          <p id="page-description" data-i18n="panel.devices.desc">管理已配对的设备及其审批方式。</p>
         </div>
         <div id="desktop-tools" class="refresh-group">
           <span id="last-refresh"></span>
-          <button id="refresh-now" type="button" class="icon-button refresh-icon-btn" aria-label="立即刷新" title="立即刷新">
+          <button id="refresh-now" type="button" class="icon-button refresh-icon-btn" aria-label="立即刷新" title="立即刷新" data-i18n-aria="common.refreshNow" data-i18n-title="common.refreshNow">
             <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
               <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.67M13.5 2.5v2.75h-2.75" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
             </svg>
@@ -126,33 +126,33 @@
 
       <div id="refresh-error" class="notice error" role="alert" hidden>
         <span id="refresh-reason"></span>
-        <button id="refresh-retry" class="secondary" type="button">重新加载</button>
+        <button id="refresh-retry" class="secondary" type="button" data-i18n="common.retryLoad">重新加载</button>
       </div>
       <div id="notice" class="notice toast-floating" hidden role="status" aria-live="polite"></div>
 
       <!-- Panel 1: Devices -->
-      <section id="panel-devices" class="panel" aria-label="我的设备">
+      <section id="panel-devices" class="panel" aria-label="我的设备" data-i18n-aria="panel.devices.title">
         <div id="device-onboarding-card" class="card onboarding-card" hidden aria-live="polite"></div>
 
         <div class="card devices-section">
           <div class="card-head">
             <div>
-              <h2 class="sr-only">已配对设备</h2>
-              <p id="device-count">正在读取设备列表…</p>
+              <h2 class="sr-only" data-i18n="devices.srTitle">已配对设备</h2>
+              <p id="device-count" data-i18n="devices.loading">正在读取设备列表…</p>
             </div>
             <div class="heading-actions">
-              <button id="clear-revoked-devices" type="button" class="secondary" hidden>清理已停用</button>
-              <button id="verify-device" type="button" class="secondary">输入配对码</button>
-              <button id="new-device" type="button" class="primary">+ 添加设备</button>
+              <button id="clear-revoked-devices" type="button" class="secondary" hidden data-i18n="devices.clearRevoked">清理已停用</button>
+              <button id="verify-device" type="button" class="secondary" data-i18n="devices.enterCode">输入配对码</button>
+              <button id="new-device" type="button" class="primary" data-i18n="devices.addDevice">+ 添加设备</button>
             </div>
           </div>
           <div id="device-filters" class="filters" hidden>
-            <input id="device-search" type="search" aria-label="搜索设备" placeholder="搜索设备名称或 ID">
-            <select id="device-status" aria-label="按状态筛选">
-              <option value="">全部状态</option>
-              <option value="online">在线</option>
-              <option value="offline">离线</option>
-              <option value="revoked">已停用</option>
+            <input id="device-search" type="search" aria-label="搜索设备" data-i18n-aria="devices.searchAria" placeholder="搜索设备名称或 ID" data-i18n-placeholder="devices.searchPlaceholder">
+            <select id="device-status" aria-label="按状态筛选" data-i18n-aria="devices.statusFilterAria">
+              <option value="" data-i18n="devices.statusAll">全部状态</option>
+              <option value="online" data-i18n="devices.statusOnline">在线</option>
+              <option value="offline" data-i18n="devices.statusOffline">离线</option>
+              <option value="revoked" data-i18n="devices.statusRevoked">已停用</option>
             </select>
           </div>
           <div id="devices" class="device-list"></div>
@@ -161,59 +161,59 @@
         <div id="client-connect-card" class="card resource-section">
           <div class="card-head">
             <div>
-              <h2>连接 AI 客户端</h2>
+              <h2 data-i18n="devices.connectTitle">连接 AI 客户端</h2>
               <code id="mcp-url"></code>
             </div>
             <div class="heading-actions">
-              <button id="quick-copy-mcp" type="button" class="secondary btn-sm">复制 MCP 地址</button>
-              <button id="toggle-client-connect" type="button" class="text-button" aria-expanded="false" aria-controls="client-connect-body">展开教程</button>
+              <button id="quick-copy-mcp" type="button" class="secondary btn-sm" data-i18n="devices.copyMcpUrl">复制 MCP 地址</button>
+              <button id="toggle-client-connect" type="button" class="text-button" aria-expanded="false" aria-controls="client-connect-body" data-i18n="devices.expandGuide">展开教程</button>
             </div>
           </div>
 
           <div id="client-connect-body" hidden>
             <div class="prompt-toolbar">
-              <div class="segmented" role="tablist" aria-label="选择 AI 客户端">
+              <div class="segmented" role="tablist" aria-label="选择 AI 客户端" data-i18n-aria="devices.selectClientAria">
                 <button type="button" class="seg-btn client-tab active" role="tab" aria-selected="true" aria-controls="client-panel-chatgpt" data-client-tab="chatgpt">ChatGPT</button>
                 <button type="button" class="seg-btn client-tab" role="tab" aria-selected="false" aria-controls="client-panel-claude" data-client-tab="claude">Claude</button>
                 <button type="button" class="seg-btn client-tab" role="tab" aria-selected="false" aria-controls="client-panel-gemini" data-client-tab="gemini">Gemini</button>
-                <button type="button" class="seg-btn client-tab" role="tab" aria-selected="false" aria-controls="client-panel-other" data-client-tab="other">其他</button>
+                <button type="button" class="seg-btn client-tab" role="tab" aria-selected="false" aria-controls="client-panel-other" data-client-tab="other" data-i18n="devices.clientOther">其他</button>
               </div>
             </div>
 
             <div id="client-panel-chatgpt" class="client-drawer" role="tabpanel">
               <ol class="steps">
-                <li>在 ChatGPT 设置中新增自定义 MCP 连接，粘贴上方地址并选择 <strong>OAuth</strong> 认证，无需填写 Client ID 或 Secret。</li>
-                <li>核对账号和 AI 客户端，选择「确认授权」。</li>
-                <li>新建对话，启用 Remote.Command 后发送以下指令。</li>
+                <li data-i18n="devices.chatgptStep1">在 ChatGPT 设置中新增自定义 MCP 连接，粘贴上方地址并选择 OAuth 认证，无需填写 Client ID 或 Secret。</li>
+                <li data-i18n="devices.chatgptStep2">核对账号和 AI 客户端，选择「确认授权」。</li>
+                <li data-i18n="devices.chatgptStep3">新建对话，启用 Remote.Command 后发送以下指令。</li>
               </ol>
               <div class="prompt-chip">
-                <span id="prompt-sample-1">使用 Remote.Command 列出我当前在线的设备，不要修改任何文件。</span>
-                <button type="button" class="text-button copy-prompt" data-source="prompt-sample-1">复制</button>
+                <span id="prompt-sample-1" data-i18n="devices.sample1">使用 Remote.Command 列出我当前在线的设备，不要修改任何文件。</span>
+                <button type="button" class="text-button copy-prompt" data-source="prompt-sample-1" data-i18n="common.copy">复制</button>
               </div>
               <div class="prompt-chip">
-                <span id="prompt-sample-2">读取工作区里的文件目录结构并总结项目概况，执行任何修改前先给我方案。</span>
-                <button type="button" class="text-button copy-prompt" data-source="prompt-sample-2">复制</button>
+                <span id="prompt-sample-2" data-i18n="devices.sample2">读取工作区里的文件目录结构并总结项目概况，执行任何修改前先给我方案。</span>
+                <button type="button" class="text-button copy-prompt" data-source="prompt-sample-2" data-i18n="common.copy">复制</button>
               </div>
-              <details class="accordion-box"><summary>开发者选项</summary><a id="download-plugin-package" href="/install/plugin-package.zip" download>下载 ChatGPT 插件包（.zip）</a></details>
+              <details class="accordion-box"><summary data-i18n="devices.devOptions">开发者选项</summary><a id="download-plugin-package" href="/install/plugin-package.zip" download data-i18n="devices.downloadPluginZip">下载 ChatGPT 插件包（.zip）</a></details>
             </div>
 
             <div id="client-panel-claude" class="client-drawer" role="tabpanel" hidden>
               <ol class="steps">
-                <li>打开 Claude（网页端、桌面端或手机端）的「设置 → 连接器」，新增自定义远程 MCP 连接器。</li>
-                <li>粘贴上方 MCP 地址并选择 <strong>OAuth</strong> 认证，无需填写 Client ID 或 Secret。</li>
-                <li>确认 Google 账号授权并在对话中启用 Remote.Command 后，即可让 Claude 列出在线设备并开始操作。</li>
+                <li data-i18n="devices.claudeStep1">打开 Claude（网页端、桌面端或手机端）的「设置 → 连接器」，新增自定义远程 MCP 连接器。</li>
+                <li data-i18n="devices.claudeStep2">粘贴上方 MCP 地址并选择 OAuth 认证，无需填写 Client ID 或 Secret。</li>
+                <li data-i18n="devices.claudeStep3">确认 Google 账号授权并在对话中启用 Remote.Command 后，即可让 Claude 列出在线设备并开始操作。</li>
               </ol>
             </div>
 
             <div id="client-panel-gemini" class="client-drawer" role="tabpanel" hidden>
               <ol class="steps">
-                <li>在 Gemini（网页端或 Gemini Enterprise）的自定义 MCP 连接设置中填入上方地址，并选择 <strong>OAuth</strong> 认证。</li>
-                <li>完成授权后，在新对话中启用该连接并让 Gemini 列出在线设备即可开始使用。</li>
+                <li data-i18n="devices.geminiStep1">在 Gemini（网页端或 Gemini Enterprise）的自定义 MCP 连接设置中填入上方地址，并选择 OAuth 认证。</li>
+                <li data-i18n="devices.geminiStep2">完成授权后，在新对话中启用该连接并让 Gemini 列出在线设备即可开始使用。</li>
               </ol>
             </div>
 
             <div id="client-panel-other" class="client-drawer" role="tabpanel" hidden>
-              <p class="subtle">任何支持 MCP <strong>Streamable HTTP</strong> 与 <strong>OAuth 2.0（DCR + PKCE）</strong> 的客户端（如 Cursor、Claude Desktop 或其他工具）均可直接使用上方同一个 MCP 地址完成接入，本机回环回调（<code>127.0.0.1</code> / <code>localhost</code>）也已默认放行。</p>
+              <p class="subtle" data-i18n="devices.otherDesc">任何支持 MCP Streamable HTTP 与 OAuth 2.0（DCR + PKCE）的客户端（如 Cursor、Claude Desktop 或其他工具）均可直接使用上方同一个 MCP 地址完成接入，本机回环回调（127.0.0.1 / localhost）也已默认放行。</p>
             </div>
           </div>
         </div>
@@ -221,32 +221,32 @@
         <div id="prompt-library-card" class="card">
           <div class="card-head">
             <div>
-              <h2>常用指令模板</h2>
+              <h2 data-i18n="devices.promptLibTitle">常用指令模板</h2>
             </div>
-            <button id="toggle-prompt-library" type="button" class="text-button" aria-expanded="false" aria-controls="prompt-library-body">展开模板</button>
+            <button id="toggle-prompt-library" type="button" class="text-button" aria-expanded="false" aria-controls="prompt-library-body" data-i18n="devices.expandTemplates">展开模板</button>
           </div>
           <div id="prompt-library-body" hidden>
             <div class="prompt-toolbar">
-              <div class="segmented" role="tablist" aria-label="指令分类">
-                <button type="button" class="seg-btn prompt-cat active" role="tab" aria-selected="true" data-prompt-cat="inspect">只读检查</button>
-                <button type="button" class="seg-btn prompt-cat" role="tab" aria-selected="false" data-prompt-cat="files">文件整理</button>
-                <button type="button" class="seg-btn prompt-cat" role="tab" aria-selected="false" data-prompt-cat="debug">问题排查</button>
-                <button type="button" class="seg-btn prompt-cat" role="tab" aria-selected="false" data-prompt-cat="ops">运行状态</button>
+              <div class="segmented" role="tablist" aria-label="指令分类" data-i18n-aria="devices.promptCatAria">
+                <button type="button" class="seg-btn prompt-cat active" role="tab" aria-selected="true" data-prompt-cat="inspect" data-i18n="devices.catInspect">只读检查</button>
+                <button type="button" class="seg-btn prompt-cat" role="tab" aria-selected="false" data-prompt-cat="files" data-i18n="devices.catFiles">文件整理</button>
+                <button type="button" class="seg-btn prompt-cat" role="tab" aria-selected="false" data-prompt-cat="debug" data-i18n="devices.catDebug">问题排查</button>
+                <button type="button" class="seg-btn prompt-cat" role="tab" aria-selected="false" data-prompt-cat="ops" data-i18n="devices.catOps">运行状态</button>
               </div>
             </div>
             <div id="prompt-library" class="prompt-grid" aria-live="polite"></div>
 
             <details id="chatgpt-troubleshoot" class="accordion-box">
-              <summary>ChatGPT 没有调用工具或提示手动执行命令时如何排查？</summary>
+              <summary data-i18n="devices.troubleshootSummary">ChatGPT 没有调用工具或提示手动执行命令时如何排查？</summary>
               <ol class="steps">
-                <li>在对话首句明确指定连接器，例如：「<strong>使用 Remote.Command 工具</strong>，先查看当前在线的设备」。</li>
-                <li>新建一个对话，确认工具栏中已开启 <strong>Remote.Command</strong> 连接。</li>
-                <li>先让模型调用 <code>who_am_i</code> 和 <code>list_devices</code>，确认目标设备处于在线状态并已选中。</li>
-                <li>在 ChatGPT 的「设置 → 个性化 → 自定义指令」中，可粘贴以下推荐说明：</li>
+                <li data-i18n="devices.troubleshoot1">在对话首句明确指定连接器，例如：「使用 Remote.Command 工具，先查看当前在线的设备」。</li>
+                <li data-i18n="devices.troubleshoot2">新建一个对话，确认工具栏中已开启 Remote.Command 连接。</li>
+                <li data-i18n="devices.troubleshoot3">先让模型调用 who_am_i 和 list_devices，确认目标设备处于在线状态并已选中。</li>
+                <li data-i18n="devices.troubleshoot4">在 ChatGPT 的「设置 → 个性化 → 自定义指令」中，可粘贴以下推荐说明：</li>
               </ol>
               <div class="prompt-chip">
-                <span id="chatgpt-custom-instructions">处理本机文件、代码或日志时，请先通过 Remote.Command 核对并选择目标设备。先只读检查，给出方案后再修改。需要审批时请提醒我确认，随后查询原任务的结果，不要重复提交。</span>
-                <button type="button" class="text-button copy-prompt" data-source="chatgpt-custom-instructions">复制指令</button>
+                <span id="chatgpt-custom-instructions" data-i18n="devices.customInstructions">处理本机文件、代码或日志时，请先通过 Remote.Command 核对并选择目标设备。先只读检查，给出方案后再修改。需要审批时请提醒我确认，随后查询原任务的结果，不要重复提交。</span>
+                <button type="button" class="text-button copy-prompt" data-source="chatgpt-custom-instructions" data-i18n="devices.copyInstructions">复制指令</button>
               </div>
             </details>
           </div>
@@ -254,51 +254,51 @@
       </section>
 
       <!-- Panel 2: Usage -->
-      <section id="panel-usage" class="panel" aria-label="用量统计" hidden>
+      <section id="panel-usage" class="panel" aria-label="用量统计" data-i18n-aria="panel.usage.title" hidden>
         <div class="kpi-grid usage-kpi-grid">
           <article class="kpi-card">
-            <p class="kpi-label">本月工具调用</p>
+            <p class="kpi-label" data-i18n="usage.kpiMonthLabel">本月工具调用</p>
             <p id="usage-month-value" class="kpi-value">0 / 10,000</p>
             <div class="quota-bar"><div id="usage-quota-fill" class="quota-fill"></div></div>
-            <p id="usage-month-sub" class="kpi-sub">0% 已使用 · 每月 1 日 00:00 UTC 重置</p>
+            <p id="usage-month-sub" class="kpi-sub" data-i18n="usage.kpiMonthSubInit">0% 已使用 · 每月 1 日 00:00 UTC 重置</p>
           </article>
           <article class="kpi-card">
-            <p class="kpi-label">近 30 天调用</p>
+            <p class="kpi-label" data-i18n="usage.kpi30dLabel">近 30 天调用</p>
             <p id="usage-30d-value" class="kpi-value">0</p>
-            <p id="usage-daily-avg-sub" class="kpi-sub">本月日均 0 次/天</p>
+            <p id="usage-daily-avg-sub" class="kpi-sub" data-i18n="usage.kpiAvgInit">本月日均 0 次/天</p>
           </article>
           <article class="kpi-card">
-            <p class="kpi-label">成功率（近 30 天）</p>
+            <p class="kpi-label" data-i18n="usage.kpiSuccessLabel">成功率（近 30 天）</p>
             <p id="usage-success-rate" class="kpi-value">—</p>
-            <p id="usage-success-sub" class="kpi-sub">暂无已结束的调用</p>
+            <p id="usage-success-sub" class="kpi-sub" data-i18n="usage.kpiSuccessInit">暂无已结束的调用</p>
           </article>
           <article class="kpi-card">
-            <p class="kpi-label">平均耗时（近 30 天）</p>
+            <p class="kpi-label" data-i18n="usage.kpiDurationLabel">平均耗时（近 30 天）</p>
             <p id="usage-avg-duration" class="kpi-value">—</p>
-            <p id="usage-duration-sub" class="kpi-sub">统计已结束的调用</p>
+            <p id="usage-duration-sub" class="kpi-sub" data-i18n="usage.kpiDurationInit">统计已结束的调用</p>
           </article>
         </div>
 
         <div class="card">
           <div class="card-head">
             <div>
-              <h2>调用趋势</h2>
-              <p id="usage-trend-subtitle">近 30 天按日统计</p>
+              <h2 data-i18n="usage.trendTitle">调用趋势</h2>
+              <p id="usage-trend-subtitle" data-i18n="usage.trendSub30d">近 30 天按日统计</p>
             </div>
-            <div class="segmented" role="tablist" aria-label="统计范围">
-              <button type="button" class="seg-btn usage-range-btn active" role="tab" aria-selected="true" data-usage-range="30d">近 30 天</button>
-              <button type="button" class="seg-btn usage-range-btn" role="tab" aria-selected="false" data-usage-range="6m">近 6 个月</button>
+            <div class="segmented" role="tablist" aria-label="统计范围" data-i18n-aria="usage.rangeAria">
+              <button type="button" class="seg-btn usage-range-btn active" role="tab" aria-selected="true" data-usage-range="30d" data-i18n="usage.range30d">近 30 天</button>
+              <button type="button" class="seg-btn usage-range-btn" role="tab" aria-selected="false" data-usage-range="6m" data-i18n="usage.range6m">近 6 个月</button>
             </div>
           </div>
-          <div id="usage-chart" class="usage-chart-wrap" aria-label="调用趋势图"></div>
+          <div id="usage-chart" class="usage-chart-wrap" aria-label="调用趋势图" data-i18n-aria="usage.chartAria"></div>
         </div>
 
         <div class="usage-breakdown-grid">
           <div class="card">
             <div class="card-head">
               <div>
-                <h2>常用工具</h2>
-                <p>近 30 天调用次数前 10</p>
+                <h2 data-i18n="usage.topToolsTitle">常用工具</h2>
+                <p data-i18n="usage.topToolsSub">近 30 天调用次数前 10</p>
               </div>
             </div>
             <div id="usage-top-tools" class="usage-rank-list" aria-live="polite"></div>
@@ -307,8 +307,8 @@
           <div class="card">
             <div class="card-head">
               <div>
-                <h2>设备调用分布</h2>
-                <p>近 30 天各设备调用占比与表现</p>
+                <h2 data-i18n="usage.devicesDistTitle">设备调用分布</h2>
+                <p data-i18n="usage.devicesDistSub">近 30 天各设备调用占比与表现</p>
               </div>
             </div>
             <div id="usage-devices" class="usage-rank-list" aria-live="polite"></div>
@@ -317,21 +317,21 @@
       </section>
 
       <!-- Panel 3: Plan & billing -->
-      <section id="panel-plan" class="panel" aria-label="套餐额度" hidden>
+      <section id="panel-plan" class="panel" aria-label="套餐额度" data-i18n-aria="panel.plan.title" hidden>
         <div class="plan-grid">
           <article id="plan-card-free" class="plan-card">
             <div>
               <div class="card-head">
                 <h2>Free</h2>
-                <span id="badge-plan-free" class="pill online" hidden>当前套餐</span>
+                <span id="badge-plan-free" class="pill online" hidden data-i18n="plan.currentBadge">当前套餐</span>
               </div>
-              <p class="plan-price">$0 <span class="subtle">/ 月</span></p>
+              <p class="plan-price">$0 <span class="subtle" data-i18n="plan.perMonth">/ 月</span></p>
               <p id="plan-free-usage" class="subtle"></p>
             </div>
             <ul class="plan-features">
-              <li>每月 1 日 00:00 UTC 重置调用额度</li>
-              <li>可在电脑和手机上使用 ChatGPT</li>
-              <li>可按设备设置审批方式并查询记录</li>
+              <li data-i18n="plan.freeF1">每月 1 日 00:00 UTC 重置调用额度</li>
+              <li data-i18n="plan.freeF2">可在电脑和手机上使用 ChatGPT</li>
+              <li data-i18n="plan.freeF3">可按设备设置审批方式并查询记录</li>
             </ul>
           </article>
 
@@ -339,96 +339,96 @@
             <div>
               <div class="card-head">
                 <h2>Pro</h2>
-                <span id="badge-plan-pro" class="pill online" hidden>当前套餐</span>
+                <span id="badge-plan-pro" class="pill online" hidden data-i18n="plan.currentBadge">当前套餐</span>
               </div>
-              <p class="plan-price">不限次数</p>
+              <p class="plan-price" data-i18n="plan.unlimited">不限次数</p>
               <p id="plan-pro-expiry" class="subtle" hidden></p>
             </div>
             <ul class="plan-features">
-              <li>不受 Free 套餐月度额度限制</li>
-              <li>支持月度、季度、年度和永久兑换码</li>
+              <li data-i18n="plan.proF1">不受 Free 套餐月度额度限制</li>
+              <li data-i18n="plan.proF2">支持月度、季度、年度和永久兑换码</li>
             </ul>
-            <button id="plan-upgrade-btn" type="button" class="primary">使用兑换码启用 Pro</button>
+            <button id="plan-upgrade-btn" type="button" class="primary" data-i18n="plan.enablePro">使用兑换码启用 Pro</button>
           </article>
         </div>
 
         <div class="card">
           <div class="card-head">
             <div>
-              <h2>兑换 Pro 套餐</h2>
-              <p>输入管理员发放的 Pro 兑换码，兑换后立即生效并解除月度次数限制。</p>
+              <h2 data-i18n="plan.redeemTitle">兑换 Pro 套餐</h2>
+              <p data-i18n="plan.redeemDesc">输入管理员发放的 Pro 兑换码，兑换后立即生效并解除月度次数限制。</p>
             </div>
           </div>
           <form id="redeem-form" class="redeem-row">
-            <input id="redeem-code-input" name="code" type="text" maxlength="64" autocomplete="off" spellcheck="false" placeholder="例如：PRO-XXXXX-XXXXX-XXXXX" aria-label="Pro 兑换码" required>
-            <button id="redeem-submit-btn" type="submit" class="primary">立即兑换</button>
+            <input id="redeem-code-input" name="code" type="text" maxlength="64" autocomplete="off" spellcheck="false" placeholder="例如：PRO-XXXXX-XXXXX-XXXXX" data-i18n-placeholder="plan.redeemPlaceholder" aria-label="Pro 兑换码" data-i18n-aria="plan.redeemAria" required>
+            <button id="redeem-submit-btn" type="submit" class="primary" data-i18n="plan.redeemBtn">立即兑换</button>
           </form>
           <p id="redeem-feedback" class="subtle" role="status"></p>
           <div id="redeem-history-wrap" hidden>
-            <h3>最近兑换记录</h3>
+            <h3 data-i18n="plan.redeemHistoryTitle">最近兑换记录</h3>
             <div id="redeem-history" class="device-list" aria-live="polite"></div>
           </div>
         </div>
 
         <div class="card">
           <div class="card-head">
-            <h2>常见问题</h2>
+            <h2 data-i18n="plan.faqTitle">常见问题</h2>
           </div>
           <div class="faq-list">
             <details>
-              <summary>Free 套餐如何计次？</summary>
-              <p>每月 1 日 00:00 UTC 自动重置，用量达到 80% 时会在控制台与对话中提醒。已送达设备执行结束的调用（含成功、失败及断线重连后补传确认的结果）按 UTC 完成月份计次；拒绝、取消、超时、未恢复中断及控制工具不计次。</p>
+              <summary data-i18n="plan.faq1Q">Free 套餐如何计次？</summary>
+              <p data-i18n="plan.faq1A">每月 1 日 00:00 UTC 自动重置，用量达到 80% 时会在控制台与对话中提醒。已送达设备执行结束的调用（含成功、失败及断线重连后补传确认的结果）按 UTC 完成月份计次；拒绝、取消、超时、未恢复中断及控制工具不计次。</p>
             </details>
             <details>
-              <summary>额度用完后已连接的设备会断开吗？</summary>
-              <p>不会。设备配对关系会保留，仅暂停新的工具调用，次月重置或升级至 Pro 后即可继续使用。</p>
+              <summary data-i18n="plan.faq2Q">额度用完后已连接的设备会断开吗？</summary>
+              <p data-i18n="plan.faq2A">不会。设备配对关系会保留，仅暂停新的工具调用，次月重置或升级至 Pro 后即可继续使用。</p>
             </details>
             <details>
-              <summary>三种审批方式分别是如何工作的？</summary>
-              <p>默认的「完全访问」在工作区内外均无需控制台审批。「帮我审批」在工作区和信任目录内按风险判断，其他目录每次都需批准且无法记住规则。「请求批准」每次都需确认。本机对配置和凭据的保护始终生效。</p>
+              <summary data-i18n="plan.faq3Q">三种审批方式分别是如何工作的？</summary>
+              <p data-i18n="plan.faq3A">默认的「完全访问」在工作区内外均无需控制台审批。「帮我审批」在工作区和信任目录内按风险判断，其他目录每次都需批准且无法记住规则。「请求批准」每次都需确认。本机对配置和凭据的保护始终生效。</p>
             </details>
             <details>
-              <summary>多个 AI 客户端可以共用同一批设备吗？</summary>
-              <p>可以。使用同一个 Google 账号完成授权后，不同 AI 客户端均可访问该账号名下的在线设备。</p>
+              <summary data-i18n="plan.faq4Q">多个 AI 客户端可以共用同一批设备吗？</summary>
+              <p data-i18n="plan.faq4A">可以。使用同一个 Google 账号完成授权后，不同 AI 客户端均可访问该账号名下的在线设备。</p>
             </details>
           </div>
         </div>
       </section>
 
       <!-- Panel 4: Activity (Tasks & Audit) -->
-      <section id="panel-activity" class="panel" aria-label="操作记录" hidden>
+      <section id="panel-activity" class="panel" aria-label="操作记录" data-i18n-aria="panel.activity.title" hidden>
         <div class="card">
           <div class="card-head">
-            <div class="segmented" role="tablist" aria-label="记录视图">
-              <button type="button" class="seg-btn active" data-activity="tasks">调用记录</button>
-              <button type="button" class="seg-btn" data-activity="audit">安全日志</button>
+            <div class="segmented" role="tablist" aria-label="记录视图" data-i18n-aria="activity.viewAria">
+              <button type="button" class="seg-btn active" data-activity="tasks" data-i18n="activity.tabTasks">调用记录</button>
+              <button type="button" class="seg-btn" data-activity="audit" data-i18n="activity.tabAudit">安全日志</button>
             </div>
             <div id="activity-task-filters" class="heading-actions filters">
-              <select id="task-device" aria-label="筛选设备"><option value="">全部设备</option></select>
-              <select id="task-status" aria-label="筛选状态">
-                <option value="">全部状态</option>
-                <option value="active">进行中</option>
-                <option value="awaiting_approval">待审批</option>
-                <option value="succeeded">已完成</option>
-                <option value="failed">失败</option>
-                <option value="cancelled">已取消</option>
+              <select id="task-device" aria-label="筛选设备" data-i18n-aria="activity.deviceAria"><option value="" data-i18n="activity.allDevices">全部设备</option></select>
+              <select id="task-status" aria-label="筛选状态" data-i18n-aria="activity.statusAria">
+                <option value="" data-i18n="activity.allStatuses">全部状态</option>
+                <option value="active" data-i18n="activity.statusActive">进行中</option>
+                <option value="awaiting_approval" data-i18n="activity.statusAwaiting">待审批</option>
+                <option value="succeeded" data-i18n="activity.statusSucceeded">已完成</option>
+                <option value="failed" data-i18n="activity.statusFailed">失败</option>
+                <option value="cancelled" data-i18n="activity.statusCancelled">已取消</option>
               </select>
             </div>
             <div id="activity-audit-filters" class="heading-actions filters" hidden>
-              <input id="audit-search" type="search" aria-label="搜索日志" placeholder="搜索事件名称或 ID">
+              <input id="audit-search" type="search" aria-label="搜索日志" data-i18n-aria="activity.auditSearchAria" placeholder="搜索事件名称或 ID" data-i18n-placeholder="activity.auditSearchPlaceholder">
             </div>
           </div>
 
           <div id="activity-tasks-view" class="table-wrap">
             <table class="tasks-table">
-              <thead><tr><th scope="col">工具</th><th scope="col">设备</th><th scope="col">状态</th><th scope="col">创建时间</th><th scope="col">操作</th></tr></thead>
+              <thead><tr><th scope="col" data-i18n="activity.colTool">工具</th><th scope="col" data-i18n="activity.colDevice">设备</th><th scope="col" data-i18n="activity.colStatus">状态</th><th scope="col" data-i18n="activity.colCreated">创建时间</th><th scope="col" data-i18n="activity.colAction">操作</th></tr></thead>
               <tbody id="tasks"></tbody>
             </table>
           </div>
 
           <div id="activity-audit-view" class="table-wrap" hidden>
             <table class="audit-table">
-              <thead><tr><th scope="col">时间</th><th scope="col">事件</th><th scope="col">详细信息</th></tr></thead>
+              <thead><tr><th scope="col" data-i18n="activity.colTime">时间</th><th scope="col" data-i18n="activity.colEvent">事件</th><th scope="col" data-i18n="activity.colDetails">详细信息</th></tr></thead>
               <tbody id="audit"></tbody>
             </table>
           </div>
@@ -436,13 +436,13 @@
       </section>
 
       <!-- Panel 5: Settings -->
-      <section id="panel-settings" class="panel" aria-label="账号设置" hidden>
+      <section id="panel-settings" class="panel" aria-label="账号设置" data-i18n-aria="panel.settings.title" hidden>
         <div class="card">
           <div class="card-head">
             <div>
-              <h2>账号信息</h2>
+              <h2 data-i18n="settings.accountTitle">账号信息</h2>
             </div>
-            <button id="settings-logout" type="button" class="secondary">退出登录</button>
+            <button id="settings-logout" type="button" class="secondary" data-i18n="settings.logout">退出登录</button>
           </div>
           <div class="device-main">
             <span id="settings-avatar" class="avatar" aria-hidden="true">U</span>
@@ -456,12 +456,12 @@
         <div class="card">
           <div class="card-head">
             <div>
-              <h2>界面主题</h2>
+              <h2 data-i18n="settings.themeTitle">界面主题</h2>
             </div>
-            <div class="segmented" role="group" aria-label="主题切换">
-              <button type="button" class="seg-btn theme-opt" data-theme-choice="light"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="2.8" stroke="currentColor" stroke-width="1.4"/><path d="M8 1.75v1.4M8 12.85v1.4M1.75 8h1.4M12.85 8h1.4M3.58 3.58l1 1M11.42 11.42l1 1M12.42 3.58l-1 1M4.58 11.42l-1 1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>浅色</button>
-              <button type="button" class="seg-btn theme-opt" data-theme-choice="dark"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true"><path d="M13.2 9.8A5.4 5.4 0 0 1 6.2 2.8a5.4 5.4 0 1 0 7 7Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>深色</button>
-              <button type="button" class="seg-btn theme-opt" data-theme-choice="system"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true"><rect x="2" y="2.75" width="12" height="8.5" rx="1.4" stroke="currentColor" stroke-width="1.4"/><path d="M5.5 13.5h5M8 11.25v2.25" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>跟随系统</button>
+            <div class="segmented" role="group" aria-label="主题切换" data-i18n-aria="settings.themeAria">
+              <button type="button" class="seg-btn theme-opt" data-theme-choice="light"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="2.8" stroke="currentColor" stroke-width="1.4"/><path d="M8 1.75v1.4M8 12.85v1.4M1.75 8h1.4M12.85 8h1.4M3.58 3.58l1 1M11.42 11.42l1 1M12.42 3.58l-1 1M4.58 11.42l-1 1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg><span data-i18n="settings.themeLight">浅色</span></button>
+              <button type="button" class="seg-btn theme-opt" data-theme-choice="dark"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true"><path d="M13.2 9.8A5.4 5.4 0 0 1 6.2 2.8a5.4 5.4 0 1 0 7 7Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg><span data-i18n="settings.themeDark">深色</span></button>
+              <button type="button" class="seg-btn theme-opt" data-theme-choice="system"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true"><rect x="2" y="2.75" width="12" height="8.5" rx="1.4" stroke="currentColor" stroke-width="1.4"/><path d="M5.5 13.5h5M8 11.25v2.25" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg><span data-i18n="settings.themeSystem">跟随系统</span></button>
             </div>
           </div>
         </div>
@@ -469,45 +469,58 @@
         <div class="card">
           <div class="card-head">
             <div>
-              <h2>已授权连接</h2>
-              <p>取消授权后，AI 客户端需要重新连接。</p>
+              <h2 data-i18n="settings.langTitle">界面语言</h2>
             </div>
-            <button id="revoke-oauth" type="button" class="danger">取消全部授权</button>
+            <div class="segmented" role="group" aria-label="界面语言切换" data-i18n-aria="settings.langAria">
+              <button type="button" class="seg-btn lang-opt" data-lang-choice="zh-CN" data-i18n="settings.langZh">简体中文</button>
+              <button type="button" class="seg-btn lang-opt" data-lang-choice="en" data-i18n="settings.langEn">English</button>
+              <button type="button" class="seg-btn lang-opt" data-lang-choice="system" data-i18n="settings.langSystem">跟随系统</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 data-i18n="settings.oauthTitle">已授权连接</h2>
+              <p data-i18n="settings.oauthSub">取消授权后，AI 客户端需要重新连接。</p>
+            </div>
+            <button id="revoke-oauth" type="button" class="danger" data-i18n="settings.revokeAll">取消全部授权</button>
           </div>
           <div id="oauth-clients" class="device-list" aria-live="polite"></div>
         </div>
       </section>
 
       <!-- Admin Panel 1: Site Overview -->
-      <section id="panel-admin-overview" class="panel" aria-label="运行概览" hidden>
+      <section id="panel-admin-overview" class="panel" aria-label="运行概览" data-i18n-aria="panel.admin-overview.title" hidden>
         <div class="kpi-grid usage-kpi-grid">
           <article class="kpi-card">
-            <p class="kpi-label">注册用户</p>
+            <p class="kpi-label" data-i18n="admin.kpiUsers">注册用户</p>
             <p id="admin-kpi-users" class="kpi-value">0</p>
             <p id="admin-kpi-users-sub" class="kpi-sub">Pro 0 · Free 0</p>
           </article>
           <article class="kpi-card">
-            <p class="kpi-label">在线设备</p>
+            <p class="kpi-label" data-i18n="admin.kpiDevices">在线设备</p>
             <p id="admin-kpi-devices" class="kpi-value">0</p>
-            <p id="admin-kpi-devices-sub" class="kpi-sub">共 0 台已配对设备</p>
+            <p id="admin-kpi-devices-sub" class="kpi-sub">0</p>
           </article>
           <article class="kpi-card">
-            <p class="kpi-label">本月全站调用</p>
+            <p class="kpi-label" data-i18n="admin.kpiCalls">本月全站调用</p>
             <p id="admin-kpi-calls" class="kpi-value">0</p>
-            <p id="admin-kpi-calls-sub" class="kpi-sub">计费调用 0 次</p>
+            <p id="admin-kpi-calls-sub" class="kpi-sub">0</p>
           </article>
           <article class="kpi-card">
-            <p class="kpi-label">可用邀请与兑换码</p>
+            <p class="kpi-label" data-i18n="admin.kpiCodes">可用邀请与兑换码</p>
             <p id="admin-kpi-codes" class="kpi-value">0</p>
-            <p id="admin-kpi-codes-sub" class="kpi-sub">已使用 0 次</p>
+            <p id="admin-kpi-codes-sub" class="kpi-sub">0</p>
           </article>
         </div>
 
         <div id="admin-health-card" class="card">
           <div class="card-head">
             <div>
-              <h2>服务状态 <span id="admin-health-status" class="pill">—</span></h2>
-              <p id="admin-health-meta">汇总网关运行指标、设备客户端版本与存储状态。</p>
+              <h2><span data-i18n="admin.healthTitle">服务状态</span> <span id="admin-health-status" class="pill">—</span></h2>
+              <p id="admin-health-meta" data-i18n="panel.admin-overview.desc">关注服务状态和全站用量变化。</p>
             </div>
           </div>
           <div id="admin-health-grid" class="health-grid"></div>
@@ -516,24 +529,24 @@
       </section>
 
       <!-- Admin Panel 2: Users & Plans -->
-      <section id="panel-admin-users" class="panel" aria-label="用户管理" hidden>
+      <section id="panel-admin-users" class="panel" aria-label="用户管理" data-i18n-aria="panel.admin-users.title" hidden>
         <div class="card">
           <div class="card-head">
             <div>
-              <h2>用户列表</h2>
-              <p>停用账号后，该用户将立即退出控制台，已授权的连接也会断开。</p>
+              <h2 data-i18n="admin.usersTitle">用户列表</h2>
+              <p data-i18n="admin.usersSub">停用账号后，该用户将立即退出控制台，已授权的连接也会断开。</p>
             </div>
             <div class="heading-actions filters">
-              <input id="admin-user-search" type="search" aria-label="搜索用户" placeholder="搜索邮箱、姓名或 ID">
-              <select id="admin-user-plan" aria-label="按套餐筛选">
-                <option value="">全部套餐</option>
+              <input id="admin-user-search" type="search" aria-label="搜索用户" data-i18n-aria="admin.usersSearchAria" placeholder="搜索邮箱、姓名或 ID" data-i18n-placeholder="admin.usersSearchPlaceholder">
+              <select id="admin-user-plan" aria-label="按套餐筛选" data-i18n-aria="admin.usersPlanAria">
+                <option value="" data-i18n="admin.usersAllPlans">全部套餐</option>
                 <option value="free">Free</option>
                 <option value="pro">Pro</option>
               </select>
-              <select id="admin-user-status" aria-label="按状态筛选">
-                <option value="">全部状态</option>
-                <option value="active">正常</option>
-                <option value="disabled">已停用</option>
+              <select id="admin-user-status" aria-label="按状态筛选" data-i18n-aria="admin.usersStatusAria">
+                <option value="" data-i18n="devices.statusAll">全部状态</option>
+                <option value="active" data-i18n="audit.val.active">正常</option>
+                <option value="disabled" data-i18n="devices.statusRevoked">已停用</option>
               </select>
             </div>
           </div>
@@ -542,27 +555,27 @@
       </section>
 
       <!-- Admin Panel 3: Invites & Redeem Codes -->
-      <section id="panel-admin-codes" class="panel" aria-label="邀请兑换" hidden>
+      <section id="panel-admin-codes" class="panel" aria-label="邀请兑换" data-i18n-aria="panel.admin-codes.title" hidden>
         <div class="card">
           <div class="card-head">
-            <div class="segmented" role="tablist" aria-label="代码类型">
-              <button type="button" class="seg-btn active" data-admin-codes="invites">注册邀请码</button>
-              <button type="button" class="seg-btn" data-admin-codes="redeem">Pro 兑换码</button>
+            <div class="segmented" role="tablist" aria-label="代码类型" data-i18n-aria="admin.codesAria">
+              <button type="button" class="seg-btn active" data-admin-codes="invites" data-i18n="admin.tabInvites">注册邀请码</button>
+              <button type="button" class="seg-btn" data-admin-codes="redeem" data-i18n="admin.tabRedeem">Pro 兑换码</button>
             </div>
           </div>
 
           <div id="admin-invites-view">
             <form id="admin-invite-form" class="admin-form-grid">
-              <label>备注<input id="admin-invite-note" type="text" maxlength="120" placeholder="例如：团队新成员"></label>
-              <label>可用次数<input id="admin-invite-uses" type="number" min="1" max="1000" value="1" required></label>
-              <label>有效天数（留空长期有效）<input id="admin-invite-days" type="number" min="1" max="365" placeholder="例如：7"></label>
-              <div class="admin-form-submit"><button type="submit" class="primary">生成邀请码</button></div>
+              <label><span data-i18n="admin.noteLabel">备注</span><input id="admin-invite-note" type="text" maxlength="120" placeholder="例如：团队新成员" data-i18n-placeholder="admin.inviteNotePlaceholder"></label>
+              <label><span data-i18n="admin.maxUsesLabel">可用次数</span><input id="admin-invite-uses" type="number" min="1" max="1000" value="1" required></label>
+              <label><span data-i18n="admin.validDaysLabel">有效天数（留空长期有效）</span><input id="admin-invite-days" type="number" min="1" max="365" placeholder="例如：7" data-i18n-placeholder="admin.inviteDaysPlaceholder"></label>
+              <div class="admin-form-submit"><button type="submit" class="primary" data-i18n="admin.createInvite">生成邀请码</button></div>
             </form>
             <div id="admin-invite-created" class="admin-created-box" hidden>
-              <strong>新生成的注册邀请码（仅展示一次，请及时保存）</strong>
+              <strong data-i18n="admin.inviteCreatedTitle">新生成的注册邀请码（仅展示一次，请及时保存）</strong>
               <div class="copy-field">
                 <code id="admin-invite-code-value"></code>
-                <button id="copy-admin-invite" type="button" class="secondary">复制</button>
+                <button id="copy-admin-invite" type="button" class="secondary" data-i18n="common.copy">复制</button>
               </div>
             </div>
             <div id="admin-invites-list" class="device-list" aria-live="polite"></div>
@@ -570,28 +583,28 @@
 
           <div id="admin-redeem-view" hidden>
             <form id="admin-redeem-form" class="admin-form-grid">
-              <label>套餐时长
+              <label><span data-i18n="admin.redeemTierLabel">套餐时长</span>
                 <select id="admin-redeem-tier">
-                  <option value="monthly">Pro 月度套餐（30 天）</option>
-                  <option value="quarterly">Pro 季度套餐（90 天）</option>
-                  <option value="yearly">Pro 年度套餐（365 天）</option>
-                  <option value="lifetime">Pro 永久版</option>
+                  <option value="monthly" data-i18n="tier.monthly">Pro 月度套餐（30 天）</option>
+                  <option value="quarterly" data-i18n="tier.quarterly">Pro 季度套餐（90 天）</option>
+                  <option value="yearly" data-i18n="tier.yearly">Pro 年度套餐（365 天）</option>
+                  <option value="lifetime" data-i18n="tier.lifetime">Pro 永久版</option>
                 </select>
               </label>
-              <label>生成数量<input id="admin-redeem-count" type="number" min="1" max="20" value="1" required></label>
-              <label>单码可用次数<input id="admin-redeem-uses" type="number" min="1" max="10000" value="1" required></label>
-              <label>有效天数（留空长期有效）<input id="admin-redeem-days" type="number" min="1" max="3650" placeholder="例如：90"></label>
-              <label>备注<input id="admin-redeem-note" type="text" maxlength="120" placeholder="例如：内测用户"></label>
-              <div class="admin-form-submit"><button type="submit" class="primary">生成兑换码</button></div>
+              <label><span data-i18n="admin.redeemCountLabel">生成数量</span><input id="admin-redeem-count" type="number" min="1" max="20" value="1" required></label>
+              <label><span data-i18n="admin.redeemPerUsesLabel">单码可用次数</span><input id="admin-redeem-uses" type="number" min="1" max="10000" value="1" required></label>
+              <label><span data-i18n="admin.validDaysLabel">有效天数（留空长期有效）</span><input id="admin-redeem-days" type="number" min="1" max="3650" placeholder="例如：90" data-i18n-placeholder="admin.redeemDaysPlaceholder"></label>
+              <label><span data-i18n="admin.noteLabel">备注</span><input id="admin-redeem-note" type="text" maxlength="120" placeholder="例如：内测用户" data-i18n-placeholder="admin.redeemNotePlaceholder"></label>
+              <div class="admin-form-submit"><button type="submit" class="primary" data-i18n="admin.createRedeem">生成兑换码</button></div>
             </form>
             <div id="admin-redeem-created" class="admin-created-box" hidden>
-              <strong>新生成的 Pro 兑换码（仅展示一次，请立即复制保存）</strong>
+              <strong data-i18n="admin.redeemCreatedTitle">新生成的 Pro 兑换码（仅展示一次，请立即复制保存）</strong>
               <pre id="admin-redeem-codes-output" class="output"></pre>
-              <div class="heading-actions"><button id="copy-admin-redeem-codes" type="button" class="secondary">复制全部</button></div>
+              <div class="heading-actions"><button id="copy-admin-redeem-codes" type="button" class="secondary" data-i18n="admin.copyAll">复制全部</button></div>
             </div>
             <div id="admin-redeem-codes-list" class="device-list" aria-live="polite"></div>
             <div id="admin-redemptions-wrap" class="admin-sub-section">
-              <h3>最近兑换记录</h3>
+              <h3 data-i18n="plan.redeemHistoryTitle">最近兑换记录</h3>
               <div id="admin-redemptions-list" class="device-list" aria-live="polite"></div>
             </div>
           </div>
@@ -599,24 +612,24 @@
       </section>
 
       <!-- Admin Panel 4: Fleet Devices & Global Audit -->
-      <section id="panel-admin-fleet" class="panel" aria-label="设备监控" hidden>
+      <section id="panel-admin-fleet" class="panel" aria-label="设备监控" data-i18n-aria="panel.admin-fleet.title" hidden>
         <div class="card">
           <div class="card-head">
-            <div class="segmented" role="tablist" aria-label="设备监控视图">
-              <button type="button" class="seg-btn active" data-admin-fleet="devices">全部设备</button>
-              <button type="button" class="seg-btn" data-admin-fleet="audit">全站日志</button>
+            <div class="segmented" role="tablist" aria-label="设备监控视图" data-i18n-aria="admin.fleetAria">
+              <button type="button" class="seg-btn active" data-admin-fleet="devices" data-i18n="admin.tabFleetDevices">全部设备</button>
+              <button type="button" class="seg-btn" data-admin-fleet="audit" data-i18n="admin.tabFleetAudit">全站日志</button>
             </div>
             <div id="admin-fleet-device-filters" class="heading-actions filters">
-              <input id="admin-device-search" type="search" aria-label="搜索全部设备" placeholder="搜索设备名、ID 或归属邮箱">
-              <select id="admin-device-status" aria-label="按设备状态筛选">
-                <option value="">全部状态</option>
-                <option value="online">在线</option>
-                <option value="offline">离线</option>
-                <option value="revoked">已停用</option>
+              <input id="admin-device-search" type="search" aria-label="搜索全部设备" data-i18n-aria="admin.fleetSearchAria" placeholder="搜索设备名、ID 或归属邮箱" data-i18n-placeholder="admin.fleetSearchPlaceholder">
+              <select id="admin-device-status" aria-label="按设备状态筛选" data-i18n-aria="admin.fleetStatusAria">
+                <option value="" data-i18n="devices.statusAll">全部状态</option>
+                <option value="online" data-i18n="devices.statusOnline">在线</option>
+                <option value="offline" data-i18n="devices.statusOffline">离线</option>
+                <option value="revoked" data-i18n="devices.statusRevoked">已停用</option>
               </select>
             </div>
             <div id="admin-fleet-audit-filters" class="heading-actions filters" hidden>
-              <input id="admin-audit-search" type="search" aria-label="搜索全站日志" placeholder="搜索事件、用户邮箱或详情">
+              <input id="admin-audit-search" type="search" aria-label="搜索全站日志" data-i18n-aria="admin.fleetAuditSearchAria" placeholder="搜索事件、用户邮箱或详情" data-i18n-placeholder="admin.fleetAuditSearchPlaceholder">
             </div>
           </div>
 
@@ -626,7 +639,7 @@
 
           <div id="admin-fleet-audit-view" class="table-wrap" hidden>
             <table class="audit-table">
-              <thead><tr><th scope="col">时间</th><th scope="col">事件</th><th scope="col">详细信息（含操作账号）</th></tr></thead>
+              <thead><tr><th scope="col" data-i18n="activity.colTime">时间</th><th scope="col" data-i18n="activity.colEvent">事件</th><th scope="col" data-i18n="activity.colDetailsAdmin">详细信息（含操作账号）</th></tr></thead>
               <tbody id="admin-audit-tbody"></tbody>
             </table>
           </div>
@@ -634,41 +647,41 @@
       </section>
 
       <!-- Admin Panel 5: System Policy -->
-      <section id="panel-admin-policy" class="panel" aria-label="系统设置" hidden>
+      <section id="panel-admin-policy" class="panel" aria-label="系统设置" data-i18n-aria="panel.admin-policy.title" hidden>
         <div class="card">
           <div class="card-head">
             <div>
-              <h2>全局运行设置</h2>
-              <p>保存后立即生效，结果保留时长会在下次定期清理时同步应用。</p>
+              <h2 data-i18n="admin.policyTitle">全局运行设置</h2>
+              <p data-i18n="admin.policySub">保存后立即生效，结果保留时长会在下次定期清理时同步应用。</p>
             </div>
             <div class="policy-head-actions">
-              <span id="admin-policy-state" class="form-state-pill idle" aria-live="polite">已保存</span>
+              <span id="admin-policy-state" class="form-state-pill idle" aria-live="polite" data-i18n="admin.policyStateIdle">已保存</span>
             </div>
           </div>
           <div class="admin-policy-layout">
             <form id="admin-policy-form" class="admin-policy-form">
-              <label for="policy-reg-mode">新用户注册方式</label>
+              <label for="policy-reg-mode" data-i18n="admin.policyRegLabel">新用户注册方式</label>
               <select id="policy-reg-mode">
-                <option value="invite_only">仅凭邀请码注册</option>
-                <option value="open">开放 Google 账号直接注册</option>
-                <option value="closed">暂停新用户注册</option>
+                <option value="invite_only" data-i18n="admin.policyRegInvite">仅凭邀请码注册</option>
+                <option value="open" data-i18n="admin.policyRegOpen">开放 Google 账号直接注册</option>
+                <option value="closed" data-i18n="admin.policyRegClosed">暂停新用户注册</option>
               </select>
-              <label for="policy-free-quota">Free 套餐默认月度额度（次/月）</label>
+              <label for="policy-free-quota" data-i18n="admin.policyQuotaLabel">Free 套餐默认月度额度（次/月）</label>
               <input id="policy-free-quota" type="number" min="1" max="10000000" required>
-              <label for="policy-result-ttl">调用结果正文保留时长（分钟，设为 0 关闭自动清理）</label>
+              <label for="policy-result-ttl" data-i18n="admin.policyTtlLabel">调用结果正文保留时长（分钟，设为 0 关闭自动清理）</label>
               <input id="policy-result-ttl" type="number" min="0" max="525600" required>
               <p id="admin-policy-feedback" class="subtle" role="status"></p>
               <div class="form-actions">
-                <button id="admin-policy-reset" type="button" class="secondary" hidden>还原</button>
-                <button id="admin-policy-submit" type="submit" class="primary">保存设置</button>
+                <button id="admin-policy-reset" type="button" class="secondary" hidden data-i18n="admin.policyResetBtn">还原</button>
+                <button id="admin-policy-submit" type="submit" class="primary" data-i18n="admin.policySubmitBtn">保存设置</button>
               </div>
             </form>
             <aside class="policy-aside-note">
-              <h3>生效范围说明</h3>
+              <h3 data-i18n="admin.policyAsideTitle">生效范围说明</h3>
               <ul>
-                <li><strong>注册方式</strong>：保存后立即应用于新的 Google 登录流程，不影响已激活账号。</li>
-                <li><strong>默认额度</strong>：对所有未设置自定义额度的 Free 用户生效；Pro 用户不限次数。</li>
-                <li><strong>结果保留</strong>：原始调用参数在任务结束时立即清空；此处仅控制结果正文的定期清理周期（设为 0 则关闭自动清理，随调用摘要保留），操作摘要、用量统计与安全日志不受影响。</li>
+                <li><strong data-i18n="admin.policyAside1Label">注册方式：</strong><span data-i18n="admin.policyAside1Body">保存后立即应用于新的 Google 登录流程，不影响已激活账号。</span></li>
+                <li><strong data-i18n="admin.policyAside2Label">默认额度：</strong><span data-i18n="admin.policyAside2Body">对所有未设置自定义额度的 Free 用户生效；Pro 用户不限次数。</span></li>
+                <li><strong data-i18n="admin.policyAside3Label">结果保留：</strong><span data-i18n="admin.policyAside3Body">原始调用参数在任务结束时立即清空；此处仅控制结果正文的定期清理周期（设为 0 则关闭自动清理，随调用摘要保留），操作摘要、用量统计与安全日志不受影响。</span></li>
               </ul>
             </aside>
           </div>
@@ -680,21 +693,21 @@
   <!-- 3-Step Add Device / 2-Step Reconnect Dialog -->
   <dialog id="start-device-dialog" aria-labelledby="start-device-title">
     <div class="dialog-heading">
-      <h2 id="start-device-title">连接新设备</h2>
-      <button type="button" data-close class="icon-button" aria-label="关闭"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
+      <h2 id="start-device-title" data-i18n="dlg.start.titleAdd">连接新设备</h2>
+      <button type="button" data-close class="icon-button" aria-label="关闭" data-i18n-aria="common.close"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
     </div>
 
-    <div class="stepper" aria-label="连接步骤">
-      <span id="step-1" class="step-item active"><span class="step-dot"></span>1. 选系统</span>
+    <div class="stepper" aria-label="连接步骤" data-i18n-aria="dlg.start.stepsAria">
+      <span id="step-1" class="step-item active"><span class="step-dot"></span><span data-i18n="dlg.start.step1">1. 选系统</span></span>
       <span class="step-sep"></span>
-      <span id="step-2" class="step-item"><span class="step-dot"></span>2. 运行命令</span>
+      <span id="step-2" class="step-item"><span class="step-dot"></span><span data-i18n="dlg.start.step2">2. 运行命令</span></span>
       <span id="step-3-sep" class="step-sep"></span>
-      <span id="step-3" class="step-item"><span class="step-dot"></span>3. 确认配对</span>
+      <span id="step-3" class="step-item"><span class="step-dot"></span><span data-i18n="dlg.start.step3">3. 确认配对</span></span>
     </div>
 
-    <p id="start-device-sub" class="subtle">选择目标电脑的操作系统，复制命令在终端运行即可自动配置环境并连接。</p>
+    <p id="start-device-sub" class="subtle" data-i18n="dlg.start.subAdd">选择电脑系统，在这台电脑上运行安装命令。</p>
 
-    <div class="segmented" role="group" aria-label="操作系统选择">
+    <div class="segmented" role="group" aria-label="操作系统选择" data-i18n-aria="dlg.start.osAria">
       <button type="button" class="seg-btn os-tab" data-os="macos">macOS</button>
       <button type="button" class="seg-btn os-tab" data-os="windows">Windows</button>
       <button type="button" class="seg-btn os-tab" data-os="linux">Linux</button>
@@ -703,103 +716,103 @@
     <label class="service-toggle-row" for="device-install-service">
       <input id="device-install-service" type="checkbox">
       <span class="service-toggle-text">
-        <strong>注册为后台常驻服务</strong>
-        <small>关闭终端后保持在线，重启电脑后自动重连。</small>
+        <strong data-i18n="dlg.start.serviceTitle">注册为后台常驻服务</strong>
+        <small data-i18n="dlg.start.serviceDesc">关闭终端后保持在线，重启电脑后自动重连。</small>
       </span>
     </label>
 
     <div id="os-panel-unix" class="method-box">
-      <strong>在终端运行</strong>
-      <p class="subtle">安装程序会检查运行环境，必要时下载 Node.js。</p>
+      <strong data-i18n="dlg.start.unixTitle">在终端运行</strong>
+      <p class="subtle" data-i18n="dlg.start.unixDesc">安装程序会检查运行环境，必要时下载 Node.js。</p>
       <div class="copy-field">
         <code id="device-start-sh"></code>
-        <button id="copy-device-sh" type="button" class="primary">复制命令</button>
+        <button id="copy-device-sh" type="button" class="primary" data-i18n="dlg.start.copyCmd">复制命令</button>
       </div>
     </div>
 
     <div id="os-panel-windows" class="method-box" hidden>
-      <strong>下载 Windows 启动器</strong>
-      <p class="subtle">无需手动打开 PowerShell，下载后双击即可自动安装便携版 Node.js 24、创建桌面快捷方式并连接。</p>
+      <strong data-i18n="dlg.start.winTitle">下载 Windows 启动器</strong>
+      <p class="subtle" data-i18n="dlg.start.winDesc">无需手动打开 PowerShell，下载后双击即可自动安装便携版 Node.js 24、创建桌面快捷方式并连接。</p>
       <div class="win-launcher-row">
-        <a id="download-device-cmd" class="primary button-link" href="/install/remote-windows.cmd" download="remote-windows.cmd">下载启动器 (.cmd)</a>
+        <a id="download-device-cmd" class="primary button-link" href="/install/remote-windows.cmd" download="remote-windows.cmd" data-i18n="dlg.start.winDownload">下载启动器 (.cmd)</a>
       </div>
       <div class="win-method-divider">
-        <span class="subtle">或在 PowerShell 中运行</span>
+        <span class="subtle" data-i18n="dlg.start.winOrPs">或在 PowerShell 中运行</span>
       </div>
       <div class="copy-field">
         <code id="device-start-ps"></code>
-        <button id="copy-device-ps" type="button" class="secondary">复制命令</button>
+        <button id="copy-device-ps" type="button" class="secondary" data-i18n="dlg.start.copyCmd">复制命令</button>
       </div>
     </div>
 
-    <p id="step-2-hint" class="subtle" hidden>命令已复制。请在目标电脑终端或 PowerShell 中粘贴并运行，完成后保持窗口开启。</p>
+    <p id="step-2-hint" class="subtle" hidden data-i18n="dlg.start.step2Copied">命令已复制。请在目标电脑终端或 PowerShell 中粘贴并运行，完成后保持窗口开启。</p>
 
     <div id="add-device-watch-status" class="onboarding-watch-status" hidden aria-live="polite"></div>
 
     <div id="reconnect-live-pill" class="live-wait-pill" hidden>
       <span class="status-dot online"></span>
-      <span>正在等待设备上线，连接成功后窗口会自动关闭</span>
+      <span data-i18n="dlg.start.reconnectWait">正在等待设备上线，连接成功后窗口会自动关闭</span>
     </div>
 
     <details id="other-connect-ways" class="accordion-box">
-      <summary>其他连接方式</summary>
-      <p class="subtle">在无桌面或 SSH 环境中，可在命令末尾加上 <code>--no-browser</code>，再点击下方「输入配对码」完成绑定。</p>
-      <button id="pair-with-invite" type="button" class="text-button">改用一次性配对令牌 →</button>
+      <summary data-i18n="dlg.start.otherWays">其他连接方式</summary>
+      <p class="subtle"><span data-i18n="dlg.start.otherWaysPrefix">在无桌面或 SSH 环境中，可在命令末尾加上 </span><code>--no-browser</code><span data-i18n="dlg.start.otherWaysSuffix">，再点击下方「输入配对码」完成绑定。</span></p>
+      <button id="pair-with-invite" type="button" class="text-button" data-i18n="dlg.start.useToken">改用一次性配对令牌 →</button>
     </details>
 
     <div class="dialog-actions">
-      <button type="button" data-close class="secondary">关闭</button>
-      <button id="start-enter-code" type="button" class="secondary">输入配对码</button>
+      <button type="button" data-close class="secondary" data-i18n="common.close">关闭</button>
+      <button id="start-enter-code" type="button" class="secondary" data-i18n="devices.enterCode">输入配对码</button>
     </div>
   </dialog>
 
   <!-- One-time Invite Token Dialog -->
   <dialog id="pair-dialog" class="pairing-dialog" aria-labelledby="pair-title">
     <form id="pair-form">
-      <div class="dialog-heading"><h2 id="pair-title">生成一次性配对令牌</h2><button type="button" data-close class="icon-button" aria-label="关闭"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></div>
-      <p class="dialog-sub">生成一个 10 分钟内有效的一次性令牌，适合在无浏览器环境中完成配对。</p>
-      <label for="device-name">设备名称</label><input id="device-name" name="name" type="text" maxlength="80" placeholder="例如：MacBook-Pro" required>
-      <p class="subtle">默认选择「完全访问」，配对后可随时在设备列表更改审批方式。</p>
-      <fieldset class="cap-group"><legend>审批方式</legend>
+      <div class="dialog-heading"><h2 id="pair-title" data-i18n="dlg.pair.title">生成一次性配对令牌</h2><button type="button" data-close class="icon-button" aria-label="关闭" data-i18n-aria="common.close"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></div>
+      <p class="dialog-sub" data-i18n="dlg.pair.sub">生成一个 10 分钟内有效的一次性令牌，适合在无浏览器环境中完成配对。</p>
+      <label for="device-name" data-i18n="dlg.pair.deviceName">设备名称</label><input id="device-name" name="name" type="text" maxlength="80" placeholder="例如：MacBook-Pro" data-i18n-placeholder="dlg.pair.deviceNamePlaceholder" required>
+      <p class="subtle" data-i18n="dlg.pair.defaultNote">默认选择「完全访问」，配对后可随时在设备列表更改审批方式。</p>
+      <fieldset class="cap-group"><legend data-i18n="dlg.pair.approvalLegend">审批方式</legend>
         <div class="cap-list">
           <label class="cap-option">
             <input type="radio" name="remoteApprovalMode" value="full" checked>
-            <span class="cap-text"><strong>完全访问</strong><small>工作区内外均无需控制台审批</small></span>
-            <span class="cap-badge recommended">推荐</span>
+            <span class="cap-text"><strong data-i18n="mode.full.label">完全访问</strong><small data-i18n="mode.full.desc">工作区内外均无需控制台审批</small></span>
+            <span class="cap-badge recommended" data-i18n="dlg.pair.recommended">推荐</span>
           </label>
           <label class="cap-option">
             <input type="radio" name="remoteApprovalMode" value="smart">
-            <span class="cap-text"><strong>帮我审批</strong><small>工作区和信任目录内按风险判断，其他目录每次都需批准</small></span>
+            <span class="cap-text"><strong data-i18n="mode.smart.label">帮我审批</strong><small data-i18n="mode.smart.desc">工作区和信任目录内按风险判断，其他目录每次都需批准</small></span>
           </label>
           <label class="cap-option">
             <input type="radio" name="remoteApprovalMode" value="ask">
-            <span class="cap-text"><strong>请求批准</strong><small>每次操作都需你批准</small></span>
+            <span class="cap-text"><strong data-i18n="mode.ask.label">请求批准</strong><small data-i18n="mode.ask.desc">每次操作都需你批准</small></span>
           </label>
         </div>
       </fieldset>
-      <div class="dialog-actions"><button type="button" data-close class="secondary">取消</button><button class="primary" type="submit">生成令牌</button></div>
+      <div class="dialog-actions"><button type="button" data-close class="secondary" data-i18n="common.cancel">取消</button><button class="primary" type="submit" data-i18n="dlg.pair.submit">生成令牌</button></div>
     </form>
     <div id="pair-result" hidden>
-      <div class="dialog-heading"><h2>在设备上完成配对</h2><button type="button" data-close class="icon-button" aria-label="关闭"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></div>
-      <p class="subtle">在目标设备终端运行下方命令，并按提示输入一次性令牌：</p>
+      <div class="dialog-heading"><h2 data-i18n="dlg.pair.doneTitle">在设备上完成配对</h2><button type="button" data-close class="icon-button" aria-label="关闭" data-i18n-aria="common.close"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></div>
+      <p class="subtle" data-i18n="dlg.pair.doneDesc">在目标设备终端运行下方命令，并按提示输入一次性令牌：</p>
       <pre class="output">remote-command agent pair</pre>
-      <div class="copy-field"><code id="pair-token"></code><button id="copy-token" type="button" class="secondary">复制令牌</button></div>
+      <div class="copy-field"><code id="pair-token"></code><button id="copy-token" type="button" class="secondary" data-i18n="dlg.pair.copyToken">复制令牌</button></div>
       <p id="pair-expiry" class="subtle"></p>
-      <div class="dialog-actions"><button id="pair-done" type="button" class="primary">完成</button></div>
+      <div class="dialog-actions"><button id="pair-done" type="button" class="primary" data-i18n="dlg.pair.done">完成</button></div>
     </div>
   </dialog>
 
   <!-- Device Code Verification Dialog -->
   <dialog id="verify-dialog" class="pairing-dialog" aria-labelledby="verify-title">
     <form id="verify-form">
-      <div class="dialog-heading"><h2 id="verify-title">确认设备配对</h2><button type="button" data-close class="icon-button" aria-label="关闭"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></div>
-      <p class="dialog-sub">输入 10 位配对码，核对设备后选择审批方式。</p>
+      <div class="dialog-heading"><h2 id="verify-title" data-i18n="dlg.verify.title">确认设备配对</h2><button type="button" data-close class="icon-button" aria-label="关闭" data-i18n-aria="common.close"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></div>
+      <p class="dialog-sub" data-i18n="dlg.verify.sub">输入 10 位配对码，核对设备后选择审批方式。</p>
       <div class="code-field-head">
-        <label for="verify-code-0">终端显示的配对码</label>
-        <button id="lookup-device" type="button" class="text-button">核对设备</button>
+        <label for="verify-code-0" data-i18n="dlg.verify.codeLabel">终端显示的配对码</label>
+        <button id="lookup-device" type="button" class="text-button" data-i18n="dlg.verify.lookup">核对设备</button>
       </div>
       <input id="verify-code" name="user_code" type="hidden">
-      <div id="verify-code-slots" class="code-slots" role="group" aria-label="10 位设备配对码">
+      <div id="verify-code-slots" class="code-slots" role="group" aria-label="10 位设备配对码" data-i18n-aria="dlg.verify.slotsAria">
         <input id="verify-code-0" class="code-slot" type="text" maxlength="2" autocomplete="off" inputmode="text" autocapitalize="characters" spellcheck="false" aria-label="配对码第 1 位">
         <input id="verify-code-1" class="code-slot" type="text" maxlength="2" autocomplete="off" inputmode="text" autocapitalize="characters" spellcheck="false" aria-label="配对码第 2 位">
         <input id="verify-code-2" class="code-slot" type="text" maxlength="2" autocomplete="off" inputmode="text" autocapitalize="characters" spellcheck="false" aria-label="配对码第 3 位">
@@ -815,63 +828,63 @@
       <div id="verify-details" hidden>
         <div class="pairing-preview">
           <div class="pairing-preview-main">
-            <span class="subtle">请求配对的设备</span>
+            <span class="subtle" data-i18n="dlg.verify.previewLabel">请求配对的设备</span>
             <strong id="verify-host"></strong>
             <small id="verify-workspace" class="subtle" hidden></small>
             <small id="verify-expiry" class="subtle"></small>
           </div>
-          <span class="pill">待配对</span>
+          <span class="pill" data-i18n="dlg.verify.pendingBadge">待配对</span>
         </div>
-        <p class="subtle">默认选择「完全访问」，配对后可随时在设备列表更改审批方式。</p>
-        <fieldset class="cap-group"><legend>审批方式</legend>
+        <p class="subtle" data-i18n="dlg.pair.defaultNote">默认选择「完全访问」，配对后可随时在设备列表更改审批方式。</p>
+        <fieldset class="cap-group"><legend data-i18n="dlg.pair.approvalLegend">审批方式</legend>
           <div class="cap-list">
             <label class="cap-option">
               <input type="radio" name="remoteApprovalMode" value="full" checked>
-              <span class="cap-text"><strong>完全访问</strong><small>工作区内外均无需控制台审批</small></span>
-              <span class="cap-badge recommended">推荐</span>
+              <span class="cap-text"><strong data-i18n="mode.full.label">完全访问</strong><small data-i18n="mode.full.desc">工作区内外均无需控制台审批</small></span>
+              <span class="cap-badge recommended" data-i18n="dlg.pair.recommended">推荐</span>
             </label>
             <label class="cap-option">
               <input type="radio" name="remoteApprovalMode" value="smart">
-              <span class="cap-text"><strong>帮我审批</strong><small>工作区和信任目录内按风险判断，其他目录每次都需批准</small></span>
+              <span class="cap-text"><strong data-i18n="mode.smart.label">帮我审批</strong><small data-i18n="mode.smart.desc">工作区和信任目录内按风险判断，其他目录每次都需批准</small></span>
             </label>
             <label class="cap-option">
               <input type="radio" name="remoteApprovalMode" value="ask">
-              <span class="cap-text"><strong>请求批准</strong><small>每次操作都需你批准</small></span>
+              <span class="cap-text"><strong data-i18n="mode.ask.label">请求批准</strong><small data-i18n="mode.ask.desc">每次操作都需你批准</small></span>
             </label>
           </div>
         </fieldset>
       </div>
       <p id="verify-error" class="error" role="alert"></p>
-      <div id="verify-actions" class="dialog-actions" hidden><button id="deny-device" type="button" class="danger">拒绝</button><button type="submit" class="primary">授权设备</button></div>
+      <div id="verify-actions" class="dialog-actions" hidden><button id="deny-device" type="button" class="danger" data-i18n="dlg.verify.deny">拒绝</button><button type="submit" class="primary" data-i18n="dlg.verify.approve">授权设备</button></div>
     </form>
   </dialog>
 
   <!-- Task Details Dialog -->
   <dialog id="task-dialog" class="wide-dialog" aria-labelledby="task-title">
-    <div class="dialog-heading"><h2 id="task-title">调用详情</h2><button type="button" data-close class="icon-button" aria-label="关闭"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></div>
+    <div class="dialog-heading"><h2 id="task-title" data-i18n="task.dlgTitle">调用详情</h2><button type="button" data-close class="icon-button" aria-label="关闭" data-i18n-aria="common.close"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></div>
     <div class="device-main"><span id="task-detail-status"></span><p id="task-meta" class="subtle"></p></div>
     <p id="task-detail-sync" class="subtle task-sync-note" role="status"></p>
-    <p id="task-approval" class="notice" hidden>此操作正在等待批准。</p>
+    <p id="task-approval" class="notice" hidden data-i18n="task.awaitingRemote">此操作正在等待批准。</p>
     <p id="task-outcome-notice" class="notice" hidden></p>
     <p id="task-purged-notice" class="notice" hidden></p>
     <div id="task-result">
-      <h3>执行结果</h3>
+      <h3 data-i18n="task.resultTitle">执行结果</h3>
       <pre id="task-output" class="output"></pre>
     </div>
     <details class="accordion-box" id="task-reference">
-      <summary>记录 ID</summary>
-      <div class="copy-field"><code id="task-id"></code><button id="copy-task-id" type="button" class="secondary">复制记录 ID</button></div>
+      <summary data-i18n="task.recordId">记录 ID</summary>
+      <div class="copy-field"><code id="task-id"></code><button id="copy-task-id" type="button" class="secondary" data-i18n="task.copyId">复制记录 ID</button></div>
     </details>
-    <div class="dialog-actions"><button id="open-task-approval" type="button" class="primary" hidden>前往审批</button><button id="refresh-task-detail" type="button" class="secondary">刷新</button><button id="cancel-task" type="button" class="danger">取消任务</button></div>
+    <div class="dialog-actions"><button id="open-task-approval" type="button" class="primary" hidden data-i18n="task.openApproval">前往审批</button><button id="refresh-task-detail" type="button" class="secondary" data-i18n="common.refresh">刷新</button><button id="cancel-task" type="button" class="danger" data-i18n="task.cancelTask">取消任务</button></div>
   </dialog>
 
   <!-- Remote One-Click Approval Dialog -->
   <dialog id="remote-approval-dialog" class="wide-dialog" aria-labelledby="remote-approval-title">
-    <div class="dialog-heading"><h2 id="remote-approval-title">确认操作</h2><button type="button" data-close class="icon-button" aria-label="关闭"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></div>
+    <div class="dialog-heading"><h2 id="remote-approval-title" data-i18n="approval.dlgTitle">确认操作</h2><button type="button" data-close class="icon-button" aria-label="关闭" data-i18n-aria="common.close"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></div>
     <div class="approval-content">
       <div class="pairing-preview">
         <div class="pairing-preview-main">
-          <span class="subtle">执行设备</span>
+          <span class="subtle" data-i18n="approval.deviceLabel">执行设备</span>
           <strong id="remote-approval-device"></strong>
           <small id="remote-approval-workspace" class="subtle" hidden></small>
           <small id="remote-approval-expires" class="subtle"></small>
@@ -882,10 +895,10 @@
         </div>
       </div>
       <p id="remote-approval-outside" class="notice warning" hidden></p>
-      <p class="subtle">批准前请核对设备和以下参数。</p>
-      <h3>调用参数</h3>
+      <p class="subtle" data-i18n="approval.checkHint">批准前请核对设备和以下参数。</p>
+      <h3 data-i18n="approval.argsTitle">调用参数</h3>
       <pre id="remote-approval-args" class="output"></pre>
-      <details class="accordion-box"><summary>参数摘要</summary><code id="remote-approval-digest"></code></details>
+      <details class="accordion-box"><summary data-i18n="approval.digestTitle">参数摘要</summary><code id="remote-approval-digest"></code></details>
       <label id="remote-approval-remember-wrap" class="checkbox-row" hidden>
         <input id="remote-approval-remember" type="checkbox">
         <span id="remote-approval-remember-label"></span>
@@ -893,48 +906,48 @@
     </div>
     <p id="remote-approval-error" class="error" role="alert"></p>
     <div class="dialog-actions">
-      <button type="button" data-close class="secondary">稍后处理</button>
-      <button id="remote-approval-deny" type="button" class="danger">拒绝执行</button>
-      <button id="remote-approval-approve" type="button" class="primary">批准执行</button>
+      <button type="button" data-close class="secondary" data-i18n="approval.later">稍后处理</button>
+      <button id="remote-approval-deny" type="button" class="danger" data-i18n="approval.deny">拒绝执行</button>
+      <button id="remote-approval-approve" type="button" class="primary" data-i18n="approval.approve">批准执行</button>
     </div>
   </dialog>
 
   <!-- Admin User Plan Dialog -->
   <dialog id="admin-plan-dialog" aria-labelledby="admin-plan-title">
     <form id="admin-plan-form">
-      <div class="dialog-heading"><h2 id="admin-plan-title">调整用户套餐与额度</h2><button type="button" data-close class="icon-button" aria-label="关闭"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></div>
+      <div class="dialog-heading"><h2 id="admin-plan-title" data-i18n="admin.planDlgTitle">调整用户套餐与额度</h2><button type="button" data-close class="icon-button" aria-label="关闭" data-i18n-aria="common.close"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></div>
       <p id="admin-plan-user-label" class="dialog-sub"></p>
-      <label for="admin-plan-select">套餐类型</label>
+      <label for="admin-plan-select" data-i18n="admin.planTypeLabel">套餐类型</label>
       <select id="admin-plan-select">
-        <option value="free">Free（每月限额）</option>
-        <option value="pro">Pro（不限次数）</option>
+        <option value="free" data-i18n="admin.planOptFree">Free（每月限额）</option>
+        <option value="pro" data-i18n="admin.planOptPro">Pro（不限次数）</option>
       </select>
       <div id="admin-plan-duration-wrap">
-        <label for="admin-plan-duration">Pro 有效期</label>
+        <label for="admin-plan-duration" data-i18n="admin.planDurLabel">Pro 有效期</label>
         <select id="admin-plan-duration" required>
-          <option value="" disabled>请选择有效期</option>
-          <option value="permanent">永久有效</option>
-          <option value="30">增加 30 天</option>
-          <option value="90">增加 90 天</option>
-          <option value="365">增加 365 天</option>
+          <option value="" disabled data-i18n="admin.planDurPlaceholder">请选择有效期</option>
+          <option value="permanent" data-i18n="admin.planDurPerm">永久有效</option>
+          <option value="30" data-i18n="admin.planDur30">增加 30 天</option>
+          <option value="90" data-i18n="admin.planDur90">增加 90 天</option>
+          <option value="365" data-i18n="admin.planDur365">增加 365 天</option>
         </select>
       </div>
       <div id="admin-plan-quota-wrap">
-        <label for="admin-plan-custom-quota">每月调用次数</label>
-        <input id="admin-plan-custom-quota" type="number" min="1" max="10000000" placeholder="留空使用系统默认额度">
+        <label for="admin-plan-custom-quota" data-i18n="admin.planCustomLabel">每月调用次数</label>
+        <input id="admin-plan-custom-quota" type="number" min="1" max="10000000" placeholder="留空使用系统默认额度" data-i18n-placeholder="admin.planCustomPlaceholder">
       </div>
       <p id="admin-plan-feedback" class="subtle" role="status" hidden></p>
-      <div class="dialog-actions"><button type="button" data-close class="secondary">取消</button><button id="admin-plan-submit" type="submit" class="primary">保存更改</button></div>
+      <div class="dialog-actions"><button type="button" data-close class="secondary" data-i18n="common.cancel">取消</button><button id="admin-plan-submit" type="submit" class="primary" data-i18n="common.save">保存更改</button></div>
     </form>
   </dialog>
 
   <!-- Generic Confirm / Rename Dialog -->
   <dialog id="confirm-dialog" aria-labelledby="confirm-title">
     <form method="dialog">
-      <div class="dialog-heading"><h2 id="confirm-title"></h2><button value="cancel" class="icon-button" aria-label="关闭"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></div>
+      <div class="dialog-heading"><h2 id="confirm-title"></h2><button value="cancel" class="icon-button" aria-label="关闭" data-i18n-aria="common.close"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></div>
       <p id="confirm-description" class="subtle"></p>
-      <label id="rename-label" for="rename-value" hidden>设备名称</label><input id="rename-value" type="text" maxlength="80" hidden>
-      <div class="dialog-actions"><button value="cancel" class="secondary">取消</button><button id="confirm-submit" value="confirm" class="primary">确认</button></div>
+      <label id="rename-label" for="rename-value" hidden data-i18n="dlg.pair.deviceName">设备名称</label><input id="rename-value" type="text" maxlength="80" hidden>
+      <div class="dialog-actions"><button value="cancel" class="secondary" data-i18n="common.cancel">取消</button><button id="confirm-submit" value="confirm" class="primary" data-i18n="common.confirm">确认</button></div>
     </form>
   </dialog>
 </body>

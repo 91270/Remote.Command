@@ -60,7 +60,48 @@ export function extractManualCommand(toolName: string, args: Record<string, unkn
   return null;
 }
 
-export function guidanceForReview(source: BlockSource, cap: Capability, hasManualCommand: boolean): string[] {
+export function guidanceForReview(
+  source: BlockSource,
+  cap: Capability,
+  hasManualCommand: boolean,
+  locale: 'zh-CN' | 'en' = 'zh-CN'
+): string[] {
+  if (locale === 'en') {
+    switch (source) {
+      case 'local_command_policy':
+        return [
+          'This call was blocked by local Remote.Command blockedCommands policy (not OpenAI safety checks) and did not run on the device.',
+          'If needed, review or update your security config under ~/.remote-command on the device, or run the command manually in a local terminal.'
+        ];
+      case 'local_path_policy':
+        return [
+          'This call was blocked by local workspace / allowedDirectories boundaries (not OpenAI safety checks); no target path was read or written.',
+          'Move the target path inside the configured workspace directory, or update allowedDirectories locally on the device and retry.'
+        ];
+      case 'local_capability':
+        return [
+          'The target device does not currently have write / exec permissions authorized for this operation.',
+          'Re-pair the device in the Web console and grant the required capability (read / write / exec).'
+        ];
+      case 'host_safety': {
+        const steps = [
+          'This call was blocked by ChatGPT / OpenAI safety checks before reaching your device; nothing ran locally.',
+          'Explain your intent and context clearly to the AI, or break complex operations into smaller single steps and retry.',
+          'Never pass passwords, API keys, or tokens inline in command arguments, and do not try to encode or obfuscate commands to bypass checks.'
+        ];
+        if (hasManualCommand) {
+          steps.push('If this step is still required and keeps getting blocked, copy the terminal command below, run it locally, and paste the output back into the chat.');
+        }
+        return steps;
+      }
+      case 'none':
+        if (cap === 'read') {
+          return ['This call is read-only and executes only within allowed directories inside the local device workspace.'];
+        }
+        return ['This call modifies files, configuration, or runs commands and still requires manual confirmation on the target device terminal when triggered.'];
+    }
+  }
+
   switch (source) {
     case 'local_command_policy':
       return [
@@ -96,7 +137,11 @@ export function guidanceForReview(source: BlockSource, cap: Capability, hasManua
   }
 }
 
-export function buildCallReviewPreview(input: CallReviewInput, deviceId: string | null): CallReviewPreview {
+export function buildCallReviewPreview(
+  input: CallReviewInput,
+  deviceId: string | null,
+  locale: 'zh-CN' | 'en' = 'zh-CN'
+): CallReviewPreview {
   let cap: Capability = 'exec';
   try {
     cap = dcCapability(input.tool_name, input.arguments);
@@ -105,7 +150,7 @@ export function buildCallReviewPreview(input: CallReviewInput, deviceId: string 
   }
   const blockSource = classifyBlockSource(input.client_error, input.likely_reason);
   const manualCommand = extractManualCommand(input.tool_name, input.arguments);
-  const guidance = guidanceForReview(blockSource, cap, !!manualCommand);
+  const guidance = guidanceForReview(blockSource, cap, !!manualCommand, locale);
 
   return {
     status: 'awaiting_user',

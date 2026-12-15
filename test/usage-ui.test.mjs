@@ -38,7 +38,12 @@ const neededIds = [
 ];
 for (const id of neededIds) elements.set(id, new FakeEl(id));
 
-globalThis.localStorage = { getItem: () => null, setItem: () => {} };
+const store = new Map([['rcm_lang', 'zh-CN']]);
+globalThis.localStorage = {
+  getItem: k => (store.has(k) ? store.get(k) : null),
+  setItem: (k, v) => { store.set(k, String(v)); },
+  removeItem: k => { store.delete(k); }
+};
 globalThis.document = {
   documentElement: new FakeEl('html'),
   getElementById: id => elements.get(id) ?? null,
@@ -47,6 +52,7 @@ globalThis.document = {
   createTextNode: text => ({ textContent: String(text) })
 };
 
+const { setLocalePreference } = await import('../web/i18n.js');
 const { state } = await import('../web/dashboard/state.js');
 const { renderQuotaAndUsage } = await import('../web/dashboard/usage.js');
 
@@ -117,4 +123,29 @@ test('usage.js prevents premature exhaustion banner at 9,950/10,000 and keeps Fr
   });
   assert.equal(el('quota-banner').className, 'quota-banner full');
   assert.match(el('quota-banner-text').textContent, /已用完/);
+});
+
+test('usage.js renders localized English quota labels when locale switches to en', () => {
+  setLocalePreference('en');
+  state.currentSession = { role: 'admin', plan: 'free', planExpiresAt: null };
+  state.usageData = { summary: { monthCalls: 8000 } };
+
+  renderQuotaAndUsage(8000, null, {
+    plan: 'free',
+    planExpiresAt: null,
+    used: 8000,
+    limit: 10000,
+    remaining: 2000,
+    percent: 80,
+    status: 'warning',
+    warning: true,
+    exceeded: false
+  });
+  assert.equal(el('sidebar-role').textContent, 'Free · Administrator');
+  assert.equal(el('sidebar-quota-text').textContent, '8,000 / 10,000 mo');
+  assert.match(el('usage-month-sub').textContent, /80% used/);
+  assert.match(el('quota-banner-text').textContent, /Monthly Free quota is at 80% \(8,000 \/ 10,000\)/);
+  assert.match(el('plan-free-usage').textContent, /Used this month: 8,000 \/ 10,000 \(80%\)/);
+
+  setLocalePreference('zh-CN');
 });

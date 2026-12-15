@@ -5,6 +5,7 @@ import {
   buildCallReviewPreview,
   classifyBlockSource,
   extractManualCommand,
+  guidanceForReview,
   renderCallReviewHtml
 } from '../dist/call-review.js';
 
@@ -71,4 +72,33 @@ test('classifyBlockSource and buildCallReviewPreview handle all 5 review scenari
   assert.equal(localPathBlocked.capability, 'write');
   assert.equal(localPathBlocked.manual_command, null);
   assert.equal(extractManualCommand('write_file', { path: '/etc/hosts' }), null);
+
+  // 4. English guidance localization across review scenarios
+  const hostBlockedEn = buildCallReviewPreview({
+    tool_name: 'start_process',
+    arguments: { command: 'ls -la', timeout_ms: 5000 },
+    summary: 'List directory contents',
+    client_error: 'Blocked by safety checks'
+  }, null, 'en');
+  assert.ok(hostBlockedEn.guidance.some(g => g.includes('ChatGPT / OpenAI safety checks')));
+  assert.ok(hostBlockedEn.guidance.some(g => g.includes('copy the terminal command below')));
+  assert.equal(hostBlockedEn.guidance.some(g => /[\u4e00-\u9fa5]/.test(g)), false);
+
+  for (const [src, cap, hasManual] of [
+    ['local_command_policy', 'exec', true],
+    ['local_path_policy', 'write', false],
+    ['local_capability', 'exec', true],
+    ['none', 'read', false],
+    ['none', 'write', false]
+  ]) {
+    const enTips = guidanceForReview(src, cap, hasManual, 'en');
+    assert.ok(enTips.length >= 1);
+    assert.equal(enTips.some(g => /[\u4e00-\u9fa5]/.test(g)), false, `en guidance for ${src}/${cap} contains CJK`);
+  }
+});
+
+test('web/call-review.html localizes host guidance for English clients', async () => {
+  const html = await readFile(new URL('../web/call-review.html', import.meta.url), 'utf8');
+  assert.match(html, /guidanceFor\(/);
+  assert.match(html, /ChatGPT \/ OpenAI safety checks/);
 });

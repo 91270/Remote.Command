@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Remote.Command · 操作审批</title>
+<title id="card-doc-title">Remote.Command · 操作审批</title>
 <style>
   /* __RCM_TOKENS__ */
   :root { font: var(--body)/1.5 var(--font); overflow-wrap: anywhere; }
@@ -194,11 +194,11 @@
   </div>
 
   <details id="details-wrap" class="details-lite">
-    <summary>详情与参数</summary>
+    <summary id="details-summary">详情与参数</summary>
     <div class="details-body">
       <div id="workspace" class="meta" hidden></div>
       <pre id="args-detail-pre"></pre>
-      <div class="digest">参数摘要：<code id="digest-detail"></code></div>
+      <div class="digest"><span id="digest-label">参数摘要：</span><code id="digest-detail"></code></div>
     </div>
   </details>
 
@@ -246,19 +246,171 @@
   const denyBtn = byId('deny-btn');
   const approveBtn = byId('approve-btn');
 
-  const capLabels = { read: '只读', write: '写入', exec: '执行命令' };
-  const statusLabels = {
-    awaiting_approval: ['等待审批', 'pill warn'],
-    queued: ['已批准·排队中', 'pill accent'],
-    dispatched: ['已批准·执行中', 'pill accent'],
-    running: ['已批准·执行中', 'pill accent'],
-    succeeded: ['已完成', 'pill ok'],
-    failed: ['执行失败', 'pill danger'],
-    denied: ['已拒绝执行', 'pill danger'],
-    cancelled: ['已取消', 'pill'],
-    timed_out: ['已过期', 'pill danger'],
-    interrupted: ['已中断', 'pill danger']
+  const capLabelsZh = { read: '只读', write: '写入', exec: '执行命令' };
+  const capLabelsEn = { read: 'Read', write: 'Write', exec: 'Command' };
+  const I18N = {
+    'zh-CN': {
+      docTitle: 'Remote.Command · 操作审批',
+      loadingDevice: '等待加载详情…',
+      loadingStatus: '等待中',
+      detailsSummary: '详情与参数',
+      digestLabel: '参数摘要：',
+      openBrowser: '浏览器打开',
+      denyBtn: '拒绝执行',
+      approveBtn: '批准执行',
+      unknownDevice: '未知设备',
+      unknownStatus: '状态待核实',
+      workspacePrefix: '默认工作目录：',
+      outsidePaths: p => `此操作涉及默认工作区以外的路径（${p.join('、')}），本次批准不会生成放行规则。`,
+      outsideGeneric: '此操作将访问默认工作区以外的路径，本次批准不会生成放行规则。',
+      rememberLabel: l => `在「帮我审批」模式下记住本设备的「${l}」`,
+      openInBrowserMsg: '当前环境不支持卡片内直接操作，请点击「浏览器打开」完成审批。',
+      unknownMsg: '暂时无法确认结果。请在操作记录中核对原请求，避免重复执行。',
+      submittingApprove: '正在提交批准并唤醒设备执行…',
+      submittingDeny: '正在提交拒绝决定…',
+      submitError: '审批提交失败',
+      submitRetryMsg: '未能提交审批，请核对请求后再试。',
+      continuationSent: '已通知对话继续处理。',
+      continuationFallback: '已完成操作，如对话未自动继续请回复「继续」。',
+      countdownMin: (m, s) => `剩余 ${m}:${String(s).padStart(2, '0')}`,
+      countdownSec: s => `剩余 ${s} 秒`,
+      status: {
+        awaiting_approval: ['等待审批', 'pill warn'],
+        queued: ['已批准·排队中', 'pill accent'],
+        dispatched: ['已批准·执行中', 'pill accent'],
+        running: ['已批准·执行中', 'pill accent'],
+        succeeded: ['已完成', 'pill ok'],
+        failed: ['执行失败', 'pill danger'],
+        denied: ['已拒绝执行', 'pill danger'],
+        cancelled: ['已取消', 'pill'],
+        timed_out: ['已过期', 'pill danger'],
+        interrupted: ['已中断', 'pill danger']
+      },
+      fbQueueExternal: '已检测到网页批准，设备正在执行，正在继续对话。',
+      fbQueueInline: '已批准执行，正在等待设备运行并返回结果。',
+      fbState: l => `当前状态：${l}`,
+      fbSucceededExternal: '已在网页批准并执行完成，正在继续对话。',
+      fbSucceeded: '该操作已完成执行。',
+      fbFailedExternal: '操作已执行但返回失败，正在通知对话获取详细结果。',
+      fbFailed: '该操作执行失败，请查看返回结果。',
+      fbDeniedExternal: '已在网页拒绝执行该操作。',
+      fbDeniedInline: '已拒绝执行，该操作未在设备上运行。',
+      fbDenied: '该操作已拒绝执行。',
+      fbCancelled: '该操作已取消，未继续执行。',
+      fbTimedOut: '审批已过期，请在操作记录中核对结果。',
+      fbInterruptedExternal: '操作执行已中断，状态不确定，正在通知对话核对设备状态。',
+      fbInterrupted: '该操作已中断，状态不确定，请核对设备状态。',
+      contDenied: id => `已拒绝调用 ${id}，请勿重试该操作并说明下一步建议。`,
+      contCancelled: id => `已取消调用 ${id}，请勿重试该操作并说明下一步建议。`,
+      contTimedOut: id => `调用 ${id} 的审批已过期，请核对原任务，不要重复提交。`,
+      contFailed: id => `调用 ${id} 已执行失败，请调用 get_tool_result 查看失败原因并继续。`,
+      contInterrupted: id => `调用 ${id} 执行已中断，请调用 get_tool_result 确认状态，不要自动重试有副作用的操作。`,
+      contApproved: id => `已批准调用 ${id}，请调用 get_tool_result 获取执行结果并继续。`
+    },
+    en: {
+      docTitle: 'Remote.Command · Approval',
+      loadingDevice: 'Loading details…',
+      loadingStatus: 'Pending',
+      detailsSummary: 'Details & arguments',
+      digestLabel: 'Digest: ',
+      openBrowser: 'Open in Browser',
+      denyBtn: 'Deny',
+      approveBtn: 'Approve',
+      unknownDevice: 'Unknown device',
+      unknownStatus: 'Status unconfirmed',
+      workspacePrefix: 'Default workspace: ',
+      outsidePaths: p => `This call accesses path(s) outside the default workspace (${p.join(', ')}). Approving will not save an allow rule.`,
+      outsideGeneric: 'This call accesses a path outside the default workspace. Approving will not save an allow rule.',
+      rememberLabel: l => `Remember "${l}" for this device in Smart Approval`,
+      openInBrowserMsg: 'Inline actions are unavailable in this client. Click "Open in Browser" to review.',
+      unknownMsg: 'Unable to confirm the result. Check Activity in the console before retrying.',
+      submittingApprove: 'Submitting approval and waking device…',
+      submittingDeny: 'Submitting denial…',
+      submitError: 'Failed to submit decision',
+      submitRetryMsg: 'Unable to submit decision. Review the request and try again.',
+      continuationSent: 'Notified chat to continue.',
+      continuationFallback: 'Action completed. Reply "Continue" if chat does not resume automatically.',
+      countdownMin: (m, s) => `${m}:${String(s).padStart(2, '0')} left`,
+      countdownSec: s => `${s}s left`,
+      status: {
+        awaiting_approval: ['Awaiting Approval', 'pill warn'],
+        queued: ['Approved · Queued', 'pill accent'],
+        dispatched: ['Approved · Running', 'pill accent'],
+        running: ['Approved · Running', 'pill accent'],
+        succeeded: ['Succeeded', 'pill ok'],
+        failed: ['Failed', 'pill danger'],
+        denied: ['Denied', 'pill danger'],
+        cancelled: ['Cancelled', 'pill'],
+        timed_out: ['Expired', 'pill danger'],
+        interrupted: ['Interrupted', 'pill danger']
+      },
+      fbQueueExternal: 'Approved in browser. Device is running and chat is resuming.',
+      fbQueueInline: 'Approved. Waiting for the device to finish and return output.',
+      fbState: l => `Status: ${l}`,
+      fbSucceededExternal: 'Approved in browser and completed. Resuming chat.',
+      fbSucceeded: 'Execution completed.',
+      fbFailedExternal: 'Executed with an error. Notifying chat to fetch details.',
+      fbFailed: 'Execution failed. Check output for details.',
+      fbDeniedExternal: 'Denied in browser.',
+      fbDeniedInline: 'Denied. The operation did not run on the device.',
+      fbDenied: 'Denied.',
+      fbCancelled: 'Cancelled. Execution did not continue.',
+      fbTimedOut: 'Approval expired. Check Activity in the console.',
+      fbInterruptedExternal: 'Interrupted with uncertain state. Notifying chat to verify device state.',
+      fbInterrupted: 'Interrupted with uncertain state. Verify device state.',
+      contDenied: id => `Call ${id} was denied. Do not retry this operation and suggest next steps.`,
+      contCancelled: id => `Call ${id} was cancelled. Do not retry this operation and suggest next steps.`,
+      contTimedOut: id => `Approval for call ${id} expired. Inspect the original task and do not resubmit.`,
+      contFailed: id => `Call ${id} failed. Call get_tool_result to inspect the error and continue.`,
+      contInterrupted: id => `Call ${id} was interrupted. Call get_tool_result to check status and do not auto-retry side-effecting calls.`,
+      contApproved: id => `Call ${id} was approved. Call get_tool_result to fetch the result and continue.`
+    }
   };
+
+  let hostLocale = null;
+  function normalizeHostLocale(raw) {
+    if (typeof raw !== 'string') return null;
+    const v = raw.trim().toLowerCase();
+    if (!v) return null;
+    return v.startsWith('zh') ? 'zh-CN' : 'en';
+  }
+  function detectLocale() {
+    const oai = normalizeHostLocale(window.openai?.locale);
+    if (oai) return oai;
+    const ctx = normalizeHostLocale(hostLocale);
+    if (ctx) return ctx;
+    if (typeof navigator !== 'undefined') {
+      const langs = Array.isArray(navigator.languages) && navigator.languages.length
+        ? navigator.languages
+        : [navigator.language];
+      for (const candidate of langs) {
+        const norm = normalizeHostLocale(candidate);
+        if (norm) return norm;
+      }
+    }
+    return 'zh-CN';
+  }
+  function msg() { return I18N[detectLocale()]; }
+  function capLabel(cap) {
+    return (detectLocale() === 'en' ? capLabelsEn : capLabelsZh)[cap];
+  }
+  function applyChromeLocale() {
+    const loc = detectLocale();
+    const m = I18N[loc];
+    if (document.documentElement) document.documentElement.lang = loc;
+    document.title = m.docTitle;
+    const summaryEl = byId('details-summary');
+    if (summaryEl) summaryEl.textContent = m.detailsSummary;
+    const digestLbl = byId('digest-label');
+    if (digestLbl) digestLbl.textContent = m.digestLabel;
+    openLinkBtn.textContent = m.openBrowser;
+    denyBtn.textContent = m.denyBtn;
+    approveBtn.textContent = m.approveBtn;
+    if (!current) {
+      deviceNameEl.textContent = m.loadingDevice;
+      statusPill.textContent = m.loadingStatus;
+    }
+  }
 
   let hostOrigin = '*', initialized = false, canCall = false;
   let current = null, decided = false, continuationSent = false;
@@ -371,7 +523,7 @@
   }
 
   function setStatus(status) {
-    const [label, cls] = statusLabels[status] || [status || '未知状态', 'pill'];
+    const [label, cls] = msg().status[status] || [status || msg().unknownStatus, 'pill'];
     statusPill.textContent = label;
     statusPill.className = cls;
   }
@@ -414,8 +566,8 @@
     const mins = Math.floor(totalSec / 60);
     const secs = totalSec % 60;
     countdownEl.textContent = mins > 0
-      ? `剩余 ${mins}:${String(secs).padStart(2, '0')}`
-      : `剩余 ${secs} 秒`;
+      ? msg().countdownMin(mins, secs)
+      : msg().countdownSec(secs);
     countdownEl.classList.toggle('expiring', diffMs <= 60_000);
   }
 
@@ -425,12 +577,12 @@
     try {
       if (typeof window.openai?.sendFollowUpMessage === 'function') {
         await window.openai.sendFollowUpMessage({ prompt: decisionText });
-        setMessage('已通知对话继续处理。');
+        setMessage(msg().continuationSent);
         return;
       }
     } catch (error) {
       if (!isHelperUnavailableError(error) && window.parent === window) {
-        setMessage('已完成操作，如对话未自动继续请回复「继续」。');
+        setMessage(msg().continuationFallback);
         return;
       }
     }
@@ -440,59 +592,51 @@
           role: 'user',
           content: [{ type: 'text', text: decisionText }]
         });
-        setMessage('已通知对话继续处理。');
+        setMessage(msg().continuationSent);
         return;
       }
     } catch { /* fallback below */ }
-    setMessage('已完成操作，如对话未自动继续请回复「继续」。');
+    setMessage(msg().continuationFallback);
   }
 
   function feedbackForStatus(status, source) {
+    const m = msg();
     if (status === 'queued' || status === 'dispatched' || status === 'running') {
-      if (source === 'external') return ['已检测到网页批准，设备正在执行，正在继续对话。', 'banner ok'];
-      if (source === 'inline') return ['已批准执行，正在等待设备运行并返回结果。', 'banner ok'];
-      return [`当前状态：${statusLabels[status]?.[0] || status}`, 'banner info'];
+      if (source === 'external') return [m.fbQueueExternal, 'banner ok'];
+      if (source === 'inline') return [m.fbQueueInline, 'banner ok'];
+      return [m.fbState(m.status[status]?.[0] || status), 'banner info'];
     }
     if (status === 'succeeded') {
-      return [source === 'external' ? '已在网页批准并执行完成，正在继续对话。' : '该操作已完成执行。', 'banner ok'];
+      return [source === 'external' ? m.fbSucceededExternal : m.fbSucceeded, 'banner ok'];
     }
     if (status === 'failed') {
-      return [source === 'external' ? '操作已执行但返回失败，正在通知对话获取详细结果。' : '该操作执行失败，请查看返回结果。', 'banner warn'];
+      return [source === 'external' ? m.fbFailedExternal : m.fbFailed, 'banner warn'];
     }
     if (status === 'denied') {
-      if (source === 'external') return ['已在网页拒绝执行该操作。', 'banner warn'];
-      if (source === 'inline') return ['已拒绝执行，该操作未在设备上运行。', 'banner warn'];
-      return ['该操作已拒绝执行。', 'banner warn'];
+      if (source === 'external') return [m.fbDeniedExternal, 'banner warn'];
+      if (source === 'inline') return [m.fbDeniedInline, 'banner warn'];
+      return [m.fbDenied, 'banner warn'];
     }
     if (status === 'cancelled') {
-      return ['该操作已取消，未继续执行。', 'banner info'];
+      return [m.fbCancelled, 'banner info'];
     }
     if (status === 'timed_out') {
-      return ['审批已过期，请在操作记录中核对结果。', 'banner warn'];
+      return [m.fbTimedOut, 'banner warn'];
     }
     if (status === 'interrupted') {
-      return [source === 'external' ? '操作执行已中断，状态不确定，正在通知对话核对设备状态。' : '该操作已中断，状态不确定，请核对设备状态。', 'banner warn'];
+      return [source === 'external' ? m.fbInterruptedExternal : m.fbInterrupted, 'banner warn'];
     }
-    return [`当前状态：${statusLabels[status]?.[0] || status}`, 'banner info'];
+    return [m.fbState(m.status[status]?.[0] || status), 'banner info'];
   }
 
   function continuationPromptForStatus(status, callId) {
-    if (status === 'denied') {
-      return `已拒绝调用 ${callId}，请勿重试该操作并说明下一步建议。`;
-    }
-    if (status === 'cancelled') {
-      return `已取消调用 ${callId}，请勿重试该操作并说明下一步建议。`;
-    }
-    if (status === 'timed_out') {
-      return `调用 ${callId} 的审批已过期，请核对原任务，不要重复提交。`;
-    }
-    if (status === 'failed') {
-      return `调用 ${callId} 已执行失败，请调用 get_tool_result 查看失败原因并继续。`;
-    }
-    if (status === 'interrupted') {
-      return `调用 ${callId} 执行已中断，请调用 get_tool_result 确认状态，不要自动重试有副作用的操作。`;
-    }
-    return `已批准调用 ${callId}，请调用 get_tool_result 获取执行结果并继续。`;
+    const m = msg();
+    if (status === 'denied') return m.contDenied(callId);
+    if (status === 'cancelled') return m.contCancelled(callId);
+    if (status === 'timed_out') return m.contTimedOut(callId);
+    if (status === 'failed') return m.contFailed(callId);
+    if (status === 'interrupted') return m.contInterrupted(callId);
+    return m.contApproved(callId);
   }
 
   function classifyPollResponse(res) {
@@ -542,14 +686,16 @@
 
   function showCard(value) {
     if (!value || typeof value !== 'object' || !value.call_id) return;
+    applyChromeLocale();
+    const m = msg();
     const displayStatus = normalizeDisplayStatus(value.status, value.outcome_reason ?? value.outcome?.reason ?? null);
     const normalizedValue = displayStatus === value.status ? value : { ...value, status: displayStatus };
     current = normalizedValue;
     setStatus(displayStatus);
 
-    deviceNameEl.textContent = value.device_name || value.device_id || '未知设备';
+    deviceNameEl.textContent = value.device_name || value.device_id || m.unknownDevice;
     if (value.workspace) {
-      workspaceEl.textContent = '默认工作目录：' + value.workspace;
+      workspaceEl.textContent = m.workspacePrefix + value.workspace;
       workspaceEl.hidden = false;
     } else {
       workspaceEl.hidden = true;
@@ -562,8 +708,8 @@
       toolPill.hidden = true;
     }
 
-    if (value.capability && capLabels[value.capability]) {
-      capPill.textContent = capLabels[value.capability];
+    if (value.capability && capLabel(value.capability)) {
+      capPill.textContent = capLabel(value.capability);
       capPill.className = 'pill ' + (value.capability === 'read' ? 'ok' : 'warn');
       capPill.hidden = false;
     } else {
@@ -573,8 +719,8 @@
     if (value.outside_workspace) {
       const paths = Array.isArray(value.approval_paths) ? value.approval_paths.filter(Boolean) : [];
       outsideBanner.textContent = paths.length
-        ? `此操作涉及默认工作区以外的路径（${paths.join('、')}），本次批准不会生成放行规则。`
-        : '此操作将访问默认工作区以外的路径，本次批准不会生成放行规则。';
+        ? m.outsidePaths(paths)
+        : m.outsideGeneric;
       outsideBanner.hidden = false;
     } else {
       outsideBanner.hidden = true;
@@ -609,7 +755,7 @@
     if (canAct && !normalizedValue.outside_workspace && normalizedValue.remember_candidate?.label) {
       rememberWrap.hidden = false;
       rememberCheck.checked = false;
-      rememberLabel.textContent = `在「帮我审批」模式下记住本设备的「${normalizedValue.remember_candidate.label}」`;
+      rememberLabel.textContent = m.rememberLabel(normalizedValue.remember_candidate.label);
     } else {
       rememberWrap.hidden = true;
       rememberCheck.checked = false;
@@ -630,7 +776,7 @@
       setTerminalCollapsed(false);
       feedbackEl.hidden = true;
       if (!bridgeReady && normalizedValue.approval_url) {
-        setMessage('当前环境不支持卡片内直接操作，请点击「浏览器打开」完成审批。');
+        setMessage(m.openInBrowserMsg);
       } else {
         setMessage('');
       }
@@ -642,10 +788,10 @@
   }
 
   function markUnknown() {
-    statusPill.textContent = '状态待核实';
+    statusPill.textContent = msg().unknownStatus;
     statusPill.className = 'pill warn';
     setButtonsDisabled(true);
-    setMessage('暂时无法确认结果。请在操作记录中核对原请求，避免重复执行。');
+    setMessage(msg().unknownMsg);
   }
 
   async function checkOriginalCall(required = false) {
@@ -659,7 +805,7 @@
       const res = await callHostTool('get_tool_result', { call_id: callId });
       if (decided || submitting || current?.call_id !== callId) return;
       const classified = classifyPollResponse(res);
-      if (classified.kind === 'transient_error' || !Object.hasOwn(statusLabels, classified.status)) {
+      if (classified.kind === 'transient_error' || !Object.hasOwn(msg().status, classified.status)) {
         if (required || Date.parse(current.expires_at) <= Date.now()) markUnknown();
         return;
       }
@@ -716,7 +862,7 @@
     if (Date.parse(current.expires_at) <= Date.now()) return checkOriginalCall(true);
     submitting = true;
     setButtonsDisabled(true);
-    setMessage(decision === 'approve' ? '正在提交批准并唤醒设备执行…' : '正在提交拒绝决定…');
+    setMessage(decision === 'approve' ? msg().submittingApprove : msg().submittingDeny);
 
     const remember = decision === 'approve' && Boolean(rememberCheck.checked);
     try {
@@ -728,7 +874,7 @@
       });
       if (res?.isError) {
         const errObj = extractToolPayload(res);
-        throw new Error(errObj?.error || res?.content?.[0]?.text || '审批提交失败');
+        throw new Error(errObj?.error || res?.content?.[0]?.text || msg().submitError);
       }
       const updated = extractToolPayload(res) || {};
       decided = true;
@@ -750,13 +896,14 @@
     } catch {
       submitting = false;
       await checkOriginalCall(true);
-      if (!decided && !approveBtn.disabled) setMessage('未能提交审批，请核对请求后再试。');
+      if (!decided && !approveBtn.disabled) setMessage(msg().submitRetryMsg);
     } finally {
       submitting = false;
     }
   }
 
   function syncOpenAiGlobals() {
+    applyChromeLocale();
     const payload = extractToolPayload(window.openai?.toolOutput);
     if (payload && (!current || current.call_id !== payload.call_id)) {
       showCard(payload);
@@ -796,8 +943,10 @@
     if (!initialized) {
       if (data.id !== 1 || !data.result) return;
       hostOrigin = event.origin && event.origin !== 'null' ? event.origin : '*';
+      hostLocale = data.result.hostContext?.locale ?? null;
       canCall = !!data.result.hostCapabilities?.serverTools;
       initialized = true;
+      applyChromeLocale();
       notify('ui/notifications/initialized');
       if (current && !decided) showCard(current);
       reportSize();
@@ -820,6 +969,7 @@
     }
   });
 
+  applyChromeLocale();
   syncOpenAiGlobals();
 
   if (typeof ResizeObserver === 'function' && sectionEl) {

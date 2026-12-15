@@ -1,246 +1,140 @@
+import { t } from '../i18n.js';
+
 export const THEME_KEY = 'rcm_theme';
 export const ONBOARDING_STORAGE_KEY = 'rcm_device_onboarding_v1';
 export const FREE_QUOTA = 10000;
 
 export const terminalStates = new Set(['succeeded', 'failed', 'denied', 'cancelled', 'timed_out', 'interrupted']);
 
-export const labels = {
-  queued: '排队中', dispatched: '已派发', awaiting_approval: '待审批', running: '运行中',
-  succeeded: '已完成', failed: '失败', denied: '已拒绝', cancelled: '已取消', timed_out: '已超时', interrupted: '已中断'
-};
+export function getTaskStatusLabel(status) {
+  return status ? t(`taskStatus.${status}`, {}, undefined) || status : '';
+}
 
-export const capabilityNames = { read: '读取', write: '写入', exec: '命令' };
+function createTranslatedProxy(prefix, knownKeys) {
+  const keys = Array.isArray(knownKeys) ? knownKeys : [];
+  return new Proxy({}, {
+    get(_target, prop) {
+      if (typeof prop !== 'string') return undefined;
+      const fullKey = `${prefix}.${prop}`;
+      const translated = t(fullKey);
+      return translated === fullKey && !keys.includes(prop) ? undefined : translated;
+    },
+    has(_target, prop) {
+      if (typeof prop !== 'string') return false;
+      const fullKey = `${prefix}.${prop}`;
+      return t(fullKey) !== fullKey || keys.includes(prop);
+    }
+  });
+}
 
-export const remoteApprovalModeOptions = [
-  {
-    value: 'full',
-    label: '完全访问',
-    description: '工作区内外均无需控制台审批'
-  },
-  {
-    value: 'smart',
-    label: '帮我审批',
-    description: '工作区和信任目录内按风险判断，其他目录每次都需批准'
-  },
-  {
-    value: 'ask',
-    label: '请求批准',
-    description: '每次操作都需你批准'
+const taskStatusKeys = ['queued', 'dispatched', 'awaiting_approval', 'running', 'succeeded', 'failed', 'denied', 'cancelled', 'timed_out', 'interrupted'];
+export const labels = new Proxy({}, {
+  get(_target, prop) {
+    if (typeof prop !== 'string') return undefined;
+    return taskStatusKeys.includes(prop) ? t(`taskStatus.${prop}`) : undefined;
   }
-];
+});
 
-export const remoteApprovalModeLabels = {
-  full: '完全访问',
-  smart: '帮我审批',
-  ask: '请求批准'
-};
+const capKeys = ['read', 'write', 'exec'];
+export function getCapabilityName(cap) {
+  return capKeys.includes(cap) ? t(`cap.${cap}`) : cap;
+}
+export const capabilityNames = createTranslatedProxy('cap', capKeys);
+
+export function getRemoteApprovalModeOptions() {
+  return ['full', 'smart', 'ask'].map(value => ({
+    value,
+    label: t(`mode.${value}.label`),
+    description: t(`mode.${value}.desc`)
+  }));
+}
+export const remoteApprovalModeOptions = getRemoteApprovalModeOptions();
+
+export function getRemoteApprovalModeLabel(mode) {
+  return mode === 'full' || mode === 'smart' || mode === 'ask' ? t(`mode.${mode}.label`) : mode;
+}
+
+export const remoteApprovalModeLabels = new Proxy({}, {
+  get(_target, prop) {
+    return prop === 'full' || prop === 'smart' || prop === 'ask' ? t(`mode.${prop}.label`) : undefined;
+  }
+});
 
 export const platformNames = { darwin: 'macOS', win32: 'Windows', linux: 'Linux', android: 'Android' };
 
-export const panels = {
-  devices: ['我的设备', '管理已配对的设备及其审批方式。'],
-  usage: ['用量统计', '了解调用趋势和本月额度使用情况。'],
-  plan: ['套餐额度', '核对剩余额度，或使用兑换码升级。'],
-  activity: ['操作记录', '处理待审批请求，追踪调用结果。'],
-  settings: ['账号设置', '更改界面外观或取消客户端授权。'],
-  'admin-overview': ['运行概览', '关注服务状态和全站用量变化。'],
-  'admin-users': ['用户管理', '调整用户的访问权限和月度额度。'],
-  'admin-codes': ['邀请兑换', '发放注册邀请码和套餐兑换码。'],
-  'admin-fleet': ['设备监控', '排查设备连接问题和异常操作。'],
-  'admin-policy': ['系统设置', '设置注册方式、默认额度和结果保留时间。']
-};
+const panelIds = ['devices', 'usage', 'plan', 'activity', 'settings', 'admin-overview', 'admin-users', 'admin-codes', 'admin-fleet', 'admin-policy'];
+export function getPanelMeta(panelId) {
+  if (!panelIds.includes(panelId)) return null;
+  return [t(`panel.${panelId}.title`), t(`panel.${panelId}.desc`)];
+}
+export const panels = new Proxy({}, {
+  get(_target, prop) {
+    return typeof prop === 'string' && panelIds.includes(prop)
+      ? [t(`panel.${prop}.title`), t(`panel.${prop}.desc`)]
+      : undefined;
+  }
+});
 
-export const tierLabels = {
-  monthly: 'Pro 月度套餐（30 天）',
-  quarterly: 'Pro 季度套餐（90 天）',
-  yearly: 'Pro 年度套餐（365 天）',
-  lifetime: 'Pro 永久版'
-};
+const tierKeys = ['monthly', 'quarterly', 'yearly', 'lifetime'];
+export function getTierLabel(tier) {
+  return tierKeys.includes(tier) ? t(`tier.${tier}`) : tier;
+}
+export const tierLabels = createTranslatedProxy('tier', tierKeys);
 
-export const auditEventLabels = {
-  dashboard_login_google: '登录控制台',
-  dashboard_logout: '退出控制台',
-  first_admin_claimed: '成为首位管理员',
-  user_registered_google: '完成 Google 注册',
-  device_paired: '设备配对成功',
-  device_pairing_approved: '批准设备配对',
-  device_pairing_denied: '拒绝设备配对',
-  device_renamed: '重命名设备',
-  device_revoked: '停用设备',
-  devices_revoked_all: '停用全部设备',
-  device_deleted: '删除设备记录',
-  devices_revoked_cleared: '清理已停用设备',
-  device_offline: '设备离线',
-  device_policy_updated: '更新设备策略',
-  device_remote_approval_mode_updated: '切换审批方式',
-  device_approval_mode_updated: '更新审批策略',
-  device_approval_rule_deleted: '移除放行规则',
-  invite_created: '创建配对令牌',
-  task_submitted: '发起工具调用',
-  task_queued: '调用进入队列',
-  task_dispatched: '下发调用到设备',
-  task_running: '正在执行调用',
-  task_awaiting_remote_approval: '等待控制台审批',
-  task_remote_approved: '批准设备调用',
-  task_remote_denied: '拒绝设备调用',
-  task_cancel_requested: '请求取消调用',
-  task_result_recovered: '恢复断线调用结果',
-  task_succeeded: '调用执行完成',
-  task_failed: '调用执行失败',
-  task_denied: '调用已被拒绝',
-  task_cancelled: '调用已取消',
-  task_timed_out: '调用执行超时',
-  task_interrupted: '调用异常中断',
-  task_uncertain: '调用结果未确认',
-  oauth_authorized: '授权 AI 客户端',
-  oauth_denied: '拒绝 AI 客户端授权',
-  oauth_client_registered: '注册 OAuth 客户端',
-  oauth_token_issued: '签发 OAuth 令牌',
-  oauth_token_refreshed: '刷新 OAuth 令牌',
-  oauth_client_revoked: '撤销客户端授权',
-  oauth_revoked_all: '撤销全部客户端授权',
-  plan_updated: '套餐状态变更',
-  plan_expired_downgraded: 'Pro 到期降级',
-  redeem_code_created: '生成 Pro 兑换码',
-  redeem_code_revoked: '作废 Pro 兑换码',
-  redeem_code_redeemed: '兑换 Pro 套餐',
-  registration_invite_created: '生成注册邀请码',
-  registration_invite_revoked: '作废注册邀请码',
-  admin_user_status_updated: '调整用户状态',
-  admin_user_force_logout: '强制断开用户会话',
-  admin_user_plan_updated: '调整用户套餐额度',
-  admin_device_revoked: '管理员停用设备',
-  admin_system_policies_updated: '更新系统运行设置',
-  system_setting_updated: '更新系统配置',
-  rate_limited: '触发频率限制',
-  database_restored: '恢复系统数据'
-};
+export function getAuditEventLabel(event) {
+  if (!event) return '';
+  const key = `audit.ev.${event}`;
+  const val = t(key);
+  return val === key ? event : val;
+}
 
-export const auditDetailKeyLabels = {
-  actor: '操作账号',
-  email: '账号',
-  username: '账号',
-  role: '角色',
-  device: '设备',
-  name: '名称',
-  remoteApprovalMode: '审批方式',
-  approvalMode: '审批策略',
-  remoteMode: '审批方式',
-  clientId: '客户端 ID',
-  clientName: '客户端',
-  op: '操作',
-  id: '记录 ID',
-  status: '状态',
-  tier: '套餐',
-  prefix: '前缀',
-  maxUses: '可用次数',
-  durationDays: '有效天数',
-  bucket: '限流分组',
-  route: '接口',
-  scope: '范围',
-  deletedDevices: '清理数量',
-  revokedDevices: '停用设备数',
-  invalidatedPairings: '失效令牌数',
-  rememberedRule: '记住规则',
-  escalated: '升级确认',
-  registrationMode: '注册方式',
-  freeMonthlyQuota: '默认月额度',
-  resultTtlMinutes: '结果保留(分)',
-  customMonthlyQuota: '自定义额度',
-  expiresAt: '到期时间',
-  targetEmail: '目标账号',
-  targetUserId: '目标用户'
-};
+export function getAuditDetailKeyLabel(key) {
+  if (!key) return '';
+  const full = `audit.key.${key}`;
+  const val = t(full);
+  return val === full ? key : val;
+}
 
-export const auditValueLabels = {
-  client: '无需额外确认',
-  'exec-only': '执行命令前确认',
-  strict: '写入和执行命令前确认',
-  full: '完全访问',
-  smart: '帮我审批',
-  ask: '请求批准',
-  open: '开放注册',
-  invite_only: '仅邀请码',
-  closed: '暂停注册',
-  active: '正常',
-  disabled: '已停用',
-  user: '当前账号',
-  global: '全局',
-  admin: '管理员',
-  free: 'Free',
-  pro: 'Pro',
-  succeeded: '已完成',
-  failed: '失败',
-  denied: '已拒绝',
-  cancelled: '已取消',
-  timed_out: '已超时',
-  interrupted: '已中断'
-};
+export function getAuditValueLabel(val) {
+  if (typeof val !== 'string') return val;
+  const full = `audit.val.${val}`;
+  const out = t(full);
+  return out === full ? val : out;
+}
 
-export const promptTemplates = {
+export const auditEventLabels = createTranslatedProxy('audit.ev', []);
+export const auditDetailKeyLabels = createTranslatedProxy('audit.key', []);
+export const auditValueLabels = createTranslatedProxy('audit.val', []);
+
+const promptCategorySpecs = {
   inspect: [
-    {
-      title: '检查在线设备与权限',
-      safety: '只读',
-      readOnly: true,
-      prompt: '请调用 Remote.Command 的 who_am_i 和 list_devices，列出当前账号、在线设备及工作区与权限设置，不要修改任何文件或执行命令。'
-    },
-    {
-      title: '扫描工作区并总结结构',
-      safety: '只读',
-      readOnly: true,
-      prompt: '使用 Remote.Command 先选定我的在线设备，再读取工作区目录结构并总结项目技术栈与核心文件，保持只读，不要做任何修改。'
-    },
-    {
-      title: '全文检索关键词或 TODO',
-      safety: '只读',
-      readOnly: true,
-      prompt: '使用 Remote.Command 的搜索工具在工作区中查找所有 "TODO" 或 "FIXME"，按文件和行号汇总成清单，不要改动代码。'
-    }
+    { id: 1, readOnly: true },
+    { id: 2, readOnly: true },
+    { id: 3, readOnly: true }
   ],
   files: [
-    {
-      title: '排查大文件与清理清单',
-      safety: '先出方案',
-      readOnly: false,
-      prompt: '使用 Remote.Command 检查工作区目录大小和占用较高的临时文件，先整理可清理清单和风险说明等我确认，未确认前不要删除或移动文件。'
-    },
-    {
-      title: '梳理文件命名与目录规范',
-      safety: '先出方案',
-      readOnly: false,
-      prompt: '使用 Remote.Command 只读浏览工作区文件名和目录层级，先输出重命名对照表与整理方案供我确认，不要直接修改文件。'
-    }
+    { id: 1, readOnly: false },
+    { id: 2, readOnly: false }
   ],
   debug: [
-    {
-      title: '日志与源码联动排错',
-      safety: '先出方案',
-      readOnly: false,
-      prompt: '使用 Remote.Command 读取工作区最近的报错日志和相关源码，定位原因后先解释问题并给出最小修复方案，先不要修改文件。'
-    },
-    {
-      title: '对比两份配置文件差异',
-      safety: '只读',
-      readOnly: true,
-      prompt: '使用 Remote.Command 读取两份配置文件并逐项对比差异与潜在风险，只输出对比结果，不要写入任何配置。'
-    }
+    { id: 1, readOnly: false },
+    { id: 2, readOnly: true }
   ],
   ops: [
-    {
-      title: '检查磁盘、内存与进程状态',
-      safety: '只读',
-      readOnly: true,
-      prompt: '使用 Remote.Command 只读查看这台设备的磁盘剩余空间、内存占用与当前运行进程，汇总异常情况，不要执行重启或终止操作。'
-    },
-    {
-      title: '排查最近日志尾部报错',
-      safety: '只读',
-      readOnly: true,
-      prompt: '使用 Remote.Command 读取工作区日志目录中最新日志文件的最后 100 行，归纳报错和告警原因，不要更改任何服务配置。'
-    }
+    { id: 1, readOnly: true },
+    { id: 2, readOnly: true }
   ]
 };
+
+export function getPromptTemplates(cat) {
+  const specs = promptCategorySpecs[cat] || [];
+  return specs.map(spec => ({
+    title: t(`prompt.${cat}.${spec.id}.title`),
+    safety: t(`prompt.${cat}.${spec.id}.safety`),
+    readOnly: spec.readOnly,
+    prompt: t(`prompt.${cat}.${spec.id}.body`)
+  }));
+}
 
 export const state = {
   csrf: '',

@@ -55,16 +55,16 @@ export async function handleAdminApi(
       try {
         result = store.adminSetUserStatus(targetId, input.status, actorId);
       } catch (err) {
-        throw new HttpError(400, err instanceof Error ? err.message : 'Unable to update user status.');
+        throw new HttpError(400, err instanceof Error ? err.message : 'Unable to update user status.', 'admin_status_update_failed');
       }
-      if (!result) throw new HttpError(404, 'User not found.');
+      if (!result) throw new HttpError(404, 'User not found.', 'user_not_found');
       json(res, 200, { ok: true, user: result.user, revokedSessions: result.revokedSessions });
       return true;
     }
     if (action === 'force-logout') {
       z.strictObject({}).parse(await readJson(req, 4096));
       const result = store.adminForceLogoutUser(targetId, actorId);
-      if (!result) throw new HttpError(404, 'User not found.');
+      if (!result) throw new HttpError(404, 'User not found.', 'user_not_found');
       json(res, 200, { ok: true, revokedSessions: result.revokedSessions });
       return true;
     }
@@ -74,7 +74,7 @@ export async function handleAdminApi(
       customMonthlyQuota: z.number().int().min(1).max(10_000_000).nullable().optional()
     }).parse(await readJson(req, 4096));
     const planQuota = store.adminUpdateUserPlan(targetId, input, actorId);
-    if (!planQuota) throw new HttpError(404, 'User not found.');
+    if (!planQuota) throw new HttpError(404, 'User not found.', 'user_not_found');
     json(res, 200, { ok: true, planQuota });
     return true;
   }
@@ -104,7 +104,7 @@ export async function handleAdminApi(
     const hashParam = codeHashParam.parse(inviteRevoke[1]);
     z.strictObject({}).parse(await readJson(req, 4096));
     if (!store.revokeRegistrationInvite(hashParam, actorId)) {
-      throw new HttpError(404, 'Registration invite not found or already revoked.');
+      throw new HttpError(404, 'Registration invite not found or already revoked.', 'invite_not_found');
     }
     json(res, 200, { ok: true });
     return true;
@@ -145,7 +145,7 @@ export async function handleAdminApi(
     const hashParam = codeHashParam.parse(redeemRevoke[1]);
     z.strictObject({}).parse(await readJson(req, 4096));
     if (!store.revokeRedeemCode(hashParam, actorId)) {
-      throw new HttpError(404, 'Redeem code not found or already revoked.');
+      throw new HttpError(404, 'Redeem code not found or already revoked.', 'redeem_code_not_found');
     }
     json(res, 200, { ok: true });
     return true;
@@ -163,7 +163,7 @@ export async function handleAdminApi(
     const deviceId = uuid.parse(deviceRevoke[1]);
     z.strictObject({}).parse(await readJson(req, 4096));
     if (!store.adminRevokeDevice(deviceId, actorId)) {
-      throw new HttpError(404, 'Device is unknown or already revoked.');
+      throw new HttpError(404, 'Device is unknown or already revoked.', 'device_not_found');
     }
     json(res, 200, { ok: true });
     return true;

@@ -8,7 +8,7 @@ import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 import { Dashboard } from '../dist/dashboard.js';
-import { sanitizeReturnTo } from '../dist/google-auth.js';
+import { GoogleAuth, sanitizeReturnTo } from '../dist/google-auth.js';
 import { OAuth } from '../dist/oauth.js';
 import { RateLimiter } from '../dist/rate-limit.js';
 import { Store } from '../dist/store.js';
@@ -82,7 +82,7 @@ test('management dashboard Google session auth, CSRF, pairing, rename, tasks, au
     const page = await request('');
     assert.equal(page.status, 200);
     const html = await page.text();
-    assert.match(html, /<title>Remote\.Command · 控制台<\/title>/);
+    assert.match(html, /<title[^>]*>Remote\.Command · 控制台<\/title>/);
     assert.match(html, /<link rel="icon" href="\/favicon\.svg"/);
     assert.match(html, /<link rel="icon" href="\/icon\.png"/);
     assert.match(html, /id="google-login-btn"/);
@@ -136,6 +136,9 @@ test('management dashboard Google session auth, CSRF, pairing, rename, tasks, au
     assert.equal(themeInitRes.status, 200);
     assert.match(themeInitRes.headers.get('content-type') || '', /javascript/);
     const jsPaths = [
+      '/assets/i18n.js',
+      '/assets/locales/zh-CN.js',
+      '/assets/locales/en.js',
       '/assets/dashboard.js',
       '/assets/dashboard/state.js',
       '/assets/dashboard/core.js',
@@ -188,6 +191,12 @@ test('management dashboard Google session auth, CSRF, pairing, rename, tasks, au
     assert.equal(overview.devices.length, 0);
     assert.equal(overview.totalCalls, 0);
     assert.equal(overview.gatewayVersion, projectVersion);
+    const redeemErrEn = await request('/api/plan/redeem', { code: 'NONEXISTENT-CODE' }, { Cookie: `${cookie}; rcm_lang=en` });
+    assert.equal(redeemErrEn.status, 400);
+    assert.deepEqual(await redeemErrEn.json(), { error: 'Invalid redeem code. Check the code and try again.', code: 'invalid' });
+    const redeemErrZh = await request('/api/plan/redeem', { code: 'NONEXISTENT-CODE' }, { Cookie: `${cookie}; rcm_lang=zh-CN` });
+    assert.equal(redeemErrZh.status, 400);
+    assert.deepEqual(await redeemErrZh.json(), { error: '兑换码无效，请核对后重试。', code: 'invalid' });
     const inviteData = { name: 'Laptop', capabilities: ['read', 'write'] };
     assert.equal((await request('/api/invites', inviteData, { 'X-CSRF-Token': secret() })).status, 403);
     assert.equal((await request('/api/invites', { ...inviteData, capabilities: ['read', 'read'] })).status, 400);
@@ -1265,13 +1274,15 @@ test('dashboard tasks API and web assets distinguish known, recovered, and uncer
     assert.equal(detailUncertain.outcome.certainty, 'uncertain');
     assert.match(detailUncertain.outcome.advisory, /Check the target file/i);
 
-    const [indexHtml, dashJs, tasksJs, dashCss] = await Promise.all([
+    const [indexHtml, dashJs, tasksJs, i18nJs, zhLocaleJs, dashCss] = await Promise.all([
       readFile('web/index.html', 'utf8'),
       readFile('web/dashboard.js', 'utf8'),
       readFile('web/dashboard/tasks.js', 'utf8'),
+      readFile('web/i18n.js', 'utf8'),
+      readFile('web/locales/zh-CN.js', 'utf8'),
       readFile('web/dashboard.css', 'utf8')
     ]);
-    const combinedTaskUiJs = dashJs + '\n' + tasksJs;
+    const combinedTaskUiJs = dashJs + '\n' + tasksJs + '\n' + i18nJs + '\n' + zhLocaleJs;
     assert.match(indexHtml, /id="task-outcome-notice"/);
     assert.match(indexHtml, /id="refresh-task-detail"/);
     assert.match(indexHtml, /id="remote-approval-dialog"/);
@@ -1676,6 +1687,102 @@ test('dashboard /manage/api/tasks filters by status before pagination and reject
 
     const badRes = await fetch(`${origin}/manage/api/tasks?status=not_a_real_status`, { headers: { Cookie: `rcm_dashboard=${tok}` } });
     assert.equal(badRes.status, 400);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    store.db.close();
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('OAuth and GoogleAuth render bilingual HTML honoring ?lang= > rcm_lang > Accept-Language > en', async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'rcm-server-i18n-'));
+  const store = new Store(join(temp, 'gateway.sqlite'));
+  const uRes = store.createGoogleUser({ sub: 'sub-i18n-1', email: 'i18n@example.com', displayName: 'I18n', avatarUrl: null, adminEmails: new Set() });
+  assert.equal(uRes.status, 'ok');
+  const sessionToken = secret();
+  store.putAuth(sessionToken, 'dashboard', 3600_000, {
+    csrf: secret(),
+    userId: uRes.user.id,
+    username: uRes.user.email,
+    role: uRes.user.role
+  });
+
+  let origin = '';
+  let oauth;
+  let googleAuth;
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url, origin);
+    if (await googleAuth.route(req, res, url)) return;
+    if (await oauth.route(req, res, url)) return;
+    res.writeHead(404).end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  origin = 'http://127.0.0.1:' + server.address().port;
+  oauth = new OAuth(store, { origin, ownerKey: secret(), googleEnabled: true });
+  googleAuth = new GoogleAuth(store, { origin, clientId: 'cid-i18n', clientSecret: 'sec-i18n' });
+
+  try {
+    const reg = await (await fetch(origin + '/oauth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        client_name: 'ChatGPT Bilingual Test',
+        redirect_uris: ['https://chatgpt.com/connector_platform_oauth_redirect']
+      })
+    })).json();
+    const qs = new URLSearchParams({
+      client_id: reg.client_id,
+      redirect_uri: 'https://chatgpt.com/connector_platform_oauth_redirect',
+      response_type: 'code',
+      code_challenge: hash(secret() + secret()),
+      code_challenge_method: 'S256',
+      state: 'st-bilingual',
+      resource: origin + '/mcp',
+      scope: 'remote:use'
+    });
+
+    // 1. Unsupported / absent Accept-Language defaults to en
+    const resEn = await fetch(`${origin}/oauth/authorize?${qs.toString()}`, {
+      headers: { Cookie: `rcm_dashboard=${sessionToken}`, 'Accept-Language': 'fr-FR,ja;q=0.8' }
+    });
+    assert.equal(resEn.status, 200);
+    const htmlEn = await resEn.text();
+    assert.match(htmlEn, /<html lang="en">/);
+    assert.match(htmlEn, /Authorize AI Client/);
+
+    // 2. Accept-Language zh-CN renders Chinese
+    const resZhAccept = await fetch(`${origin}/oauth/authorize?${qs.toString()}`, {
+      headers: { Cookie: `rcm_dashboard=${sessionToken}`, 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8' }
+    });
+    assert.match(await resZhAccept.text(), /<html lang="zh-CN">[\s\S]*授权 AI 客户端/);
+
+    // 3. rcm_lang cookie overrides Accept-Language
+    const resZhCookie = await fetch(`${origin}/oauth/authorize?${qs.toString()}`, {
+      headers: { Cookie: `rcm_dashboard=${sessionToken}; rcm_lang=zh-CN`, 'Accept-Language': 'en-US' }
+    });
+    assert.match(await resZhCookie.text(), /<html lang="zh-CN">[\s\S]*授权 AI 客户端/);
+
+    // 4. ?lang=en overrides rcm_lang=zh-CN cookie and sets Set-Cookie: rcm_lang=en
+    const resQueryEn = await fetch(`${origin}/oauth/authorize?${qs.toString()}&lang=en`, {
+      headers: { Cookie: `rcm_dashboard=${sessionToken}; rcm_lang=zh-CN`, 'Accept-Language': 'zh-CN' }
+    });
+    assert.equal(resQueryEn.status, 200);
+    assert.match(resQueryEn.headers.get('set-cookie') || '', /rcm_lang=en/);
+    assert.match(await resQueryEn.text(), /<html lang="en">[\s\S]*Authorize AI Client/);
+
+    // 5. GoogleAuth error pages respect Accept-Language / rcm_lang cookie
+    const gEn = await fetch(`${origin}/auth/google/callback?error=access_denied`, {
+      headers: { 'Accept-Language': 'en-US' }
+    });
+    assert.equal(gEn.status, 400);
+    assert.match(await gEn.text(), /<html lang="en">[\s\S]*Unable to Sign In[\s\S]*access_denied/);
+
+    const gZh = await fetch(`${origin}/auth/google/callback?error=access_denied`, {
+      headers: { Cookie: 'rcm_lang=zh-CN', 'Accept-Language': 'en-US' }
+    });
+    assert.equal(gZh.status, 400);
+    assert.match(await gZh.text(), /<html lang="zh-CN">[\s\S]*无法完成登录[\s\S]*access_denied/);
   } finally {
     await new Promise(resolve => server.close(resolve));
     store.db.close();

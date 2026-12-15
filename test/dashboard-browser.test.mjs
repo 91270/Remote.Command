@@ -10,6 +10,7 @@ import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { Dashboard } from '../dist/dashboard.js';
 import { DeviceFlow } from '../dist/device-flow.js';
+import { OAuth } from '../dist/oauth.js';
 import { Store } from '../dist/store.js';
 import { hash, secret } from '../dist/protocol.js';
 
@@ -333,6 +334,13 @@ test('dashboard browser behavior: preserve edits across polls, recover failed sa
       value: sessionToken,
       httpOnly: true,
       sameSite: 'Strict'
+    });
+    await cdp.send('Network.setCookie', {
+      url: origin,
+      name: 'rcm_lang',
+      value: 'zh-CN',
+      path: '/',
+      sameSite: 'Lax'
     });
     await cdp.send('Page.navigate', { url: origin + '/manage' });
 
@@ -832,6 +840,13 @@ test('dashboard browser behavior (#36): isolate new device B from online device 
       httpOnly: true,
       sameSite: 'Strict'
     });
+    await cdp.send('Network.setCookie', {
+      url: origin,
+      name: 'rcm_lang',
+      value: 'zh-CN',
+      path: '/',
+      sameSite: 'Lax'
+    });
     await cdp.send('Page.navigate', { url: `${origin}/manage` });
     await cdp.waitFor(
       '!document.getElementById("app-view").hidden && document.getElementById("devices").textContent.includes("Device A")',
@@ -949,6 +964,184 @@ test('dashboard browser behavior (#36): isolate new device B from online device 
     await cdp.send('Page.reload', { ignoreCache: true });
     await cdp.waitFor('!document.getElementById("app-view").hidden && document.getElementById("devices").textContent.includes("New Device B")', 'reloaded after dismiss');
     assert.equal(await cdp.evalJs('document.getElementById("device-onboarding-card").hidden'), true);
+
+    assert.deepEqual(cdp.getPageErrors(), []);
+  } finally {
+    await cdp.close();
+    server.closeAllConnections?.();
+    await new Promise(resolve => server.close(resolve));
+    store.db.close();
+    await rm(temp, { recursive: true, force: true }).catch(() => {});
+  }
+});
+
+test('dashboard browser bilingual flow: auto-detects en, switches live zh-CN <-> en, persists across reload, covers /approve and /oauth/authorize, and verifies layout invariants', { timeout: 75_000 }, async t => {
+  const cdp = await launchChromeCdp();
+  if (!cdp) {
+    t.skip('Chrome/Chromium binary not installed in this environment.');
+    return;
+  }
+
+  const temp = await mkdtemp(join(tmpdir(), 'rcm-dash-bilingual-'));
+  const store = new Store(join(temp, 'gateway.sqlite'));
+  const adminCreated = store.createGoogleUser({
+    sub: 'sub-bilingual-admin',
+    email: 'bilingual-admin@example.com',
+    displayName: 'Bilingual Admin',
+    avatarUrl: null,
+    adminEmails: new Set()
+  });
+  assert.equal(adminCreated.status, 'ok');
+  const admin = adminCreated.user;
+
+  const sessionToken = secret();
+  store.putAuth(sessionToken, 'dashboard', 3600_000, {
+    csrf: secret(),
+    userId: admin.id,
+    username: admin.email,
+    role: admin.role
+  });
+
+  const devOnline = store.pair(store.invite('MacBook Pro Work', ['read', 'write', 'exec'], admin.id, 'client', 'full'), secret());
+  store.sync(devOnline.id, randomUUID(), 'darwin', [], { agentVersion: '1.0.0' }, true, undefined, '1.0.0', 1);
+
+  const devAsk = store.pair(store.invite('Linux Workstation', ['read', 'write', 'exec'], admin.id, 'client', 'ask'), secret());
+  const askBoot = randomUUID();
+  store.sync(devAsk.id, askBoot, 'linux', [], { agentVersion: '1.0.0' }, true, undefined, '1.0.0', 1);
+  const pendingTask = store.submit(devAsk.id, 'dc_call', { tool: 'write_file', arguments: { path: 'notes.txt', content: 'hi' } }, admin.id);
+  store.sync(devAsk.id, askBoot, 'linux', []);
+
+  let origin = '';
+  let dashboard;
+  let oauth;
+  const server = createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url, origin);
+      if (await oauth.route(req, res, url)) return;
+      if (!await dashboard.route(req, res, url)) res.writeHead(404).end();
+    } catch {
+      res.writeHead(500).end('Internal failure');
+    }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  origin = 'http://127.0.0.1:' + server.address().port;
+  dashboard = new Dashboard(store, { origin });
+  oauth = new OAuth(store, { origin, ownerKey: secret(), googleEnabled: true });
+
+  try {
+    const reg = await (await fetch(origin + '/oauth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        client_name: 'ChatGPT Browser Test',
+        redirect_uris: ['https://chatgpt.com/connector_platform_oauth_redirect']
+      })
+    })).json();
+    // Emulate an en-US browser deterministically regardless of host OS locale
+    await cdp.send('Network.setExtraHTTPHeaders', { headers: { 'Accept-Language': 'en-US,en;q=0.9' } });
+    await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `(() => {
+        Object.defineProperty(navigator, 'language', { configurable: true, get: () => 'en-US' });
+        Object.defineProperty(navigator, 'languages', { configurable: true, get: () => ['en-US', 'en'] });
+      })();`
+    });
+
+    // 1. Fresh Chrome (en-US): landing page auto-detects English and toggles cleanly
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await cdp.send('Page.navigate', { url: origin + '/' });
+    await cdp.waitFor('document.documentElement.lang === "en" && document.querySelector(".hero h1")?.textContent.includes("ChatGPT")', 'landing defaults to English');
+    const landingH1En = await cdp.evalJs('document.querySelector(".hero h1").textContent');
+    assert.match(landingH1En, /Access your computer from ChatGPT/);
+    assert.equal(await cdp.evalJs('document.documentElement.scrollWidth <= window.innerWidth + 1'), true);
+
+    await cdp.evalJs('document.getElementById("lang-toggle").click()');
+    await cdp.waitFor('document.documentElement.lang === "zh-CN"', 'landing toggled to zh-CN');
+    assert.match(await cdp.evalJs('document.querySelector(".hero h1").textContent'), /用 ChatGPT 访问你的电脑/);
+
+    // Reset back to system/auto via clearing storage + cookies before console test
+    await cdp.evalJs('(() => { localStorage.removeItem("rcm_lang"); document.cookie = "rcm_lang=; Path=/; Max-Age=0"; })()');
+    await cdp.send('Network.setCookie', {
+      url: origin,
+      name: 'rcm_dashboard',
+      value: sessionToken,
+      httpOnly: true,
+      sameSite: 'Strict'
+    });
+
+    // 2. Console auto-detects English, renders aligned 3-column device buttons & zero overflow across 1440/390/320
+    await cdp.send('Page.navigate', { url: origin + '/manage' });
+    await cdp.waitFor('!document.getElementById("app-view").hidden && document.getElementById("page-title").textContent === "My Devices"', 'console auto-detects English');
+
+    const deviceRowLayout = await cdp.evalJs(`(() => {
+      const item = Array.from(document.querySelectorAll('#devices .device-item')).find(el => el.textContent.includes('MacBook Pro Work'));
+      const trig = item.querySelector('.approval-trigger').getBoundingClientRect();
+      const setBtn = item.querySelector('.device-settings-btn').getBoundingClientRect();
+      const recBtn = item.querySelector('.device-reconnect-btn').getBoundingClientRect();
+      return {
+        fullOverflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+        modeLabel: item.querySelector('.approval-trigger-label').textContent,
+        settingsLabel: item.querySelector('.device-settings-btn').textContent,
+        reconnectLabel: item.querySelector('.device-reconnect-btn').textContent,
+        reconnectDisabled: item.querySelector('.device-reconnect-btn').disabled,
+        reconnectHasSvg: Boolean(item.querySelector('.device-reconnect-btn svg')),
+        alignedY: Math.abs(trig.top - setBtn.top) <= 2 && Math.abs(setBtn.top - recBtn.top) <= 2
+      };
+    })()`);
+    assert.equal(deviceRowLayout.fullOverflow, false);
+    assert.equal(deviceRowLayout.modeLabel, 'Full Access');
+    assert.equal(deviceRowLayout.settingsLabel, 'Settings');
+    assert.equal(deviceRowLayout.reconnectLabel, 'Reconnect');
+    assert.equal(deviceRowLayout.reconnectDisabled, true);
+    assert.equal(deviceRowLayout.reconnectHasSvg, false);
+    assert.equal(deviceRowLayout.alignedY, true);
+
+    for (const width of [390, 320]) {
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: true });
+      const overflow = await cdp.evalJs('document.documentElement.scrollWidth > window.innerWidth + 1');
+      assert.equal(overflow, false, `English console should have zero horizontal overflow at ${width}px`);
+    }
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+
+    // 3. Live switch in Settings: en -> zh-CN -> en, persisted across reload
+    await cdp.evalJs('document.querySelector(\'.nav-link[data-panel="settings"]\').click()');
+    await cdp.waitFor('document.getElementById("page-title").textContent === "Settings"', 'opened Settings in English');
+    await cdp.evalJs('document.querySelector(\'[data-lang-choice="zh-CN"]\').click()');
+    await cdp.waitFor('document.documentElement.lang === "zh-CN" && document.getElementById("page-title").textContent === "账号设置"', 'live switch to zh-CN');
+    assert.equal(await cdp.evalJs('localStorage.getItem("rcm_lang")'), 'zh-CN');
+
+    await cdp.evalJs('document.querySelector(\'[data-lang-choice="en"]\').click()');
+    await cdp.waitFor('document.documentElement.lang === "en" && document.getElementById("page-title").textContent === "Settings"', 'live switch back to en');
+    assert.equal(await cdp.evalJs('localStorage.getItem("rcm_lang")'), 'en');
+    assert.match(await cdp.evalJs('document.cookie'), /rcm_lang=en/);
+
+    await cdp.send('Page.reload', { ignoreCache: true });
+    await cdp.waitFor('document.documentElement.lang === "en" && document.getElementById("page-title").textContent === "My Devices"', 'en persists after reload');
+
+    // 4. Standalone /approve/<uuid> renders English and toggles live
+    await cdp.send('Page.navigate', { url: `${origin}/approve/${pendingTask.id}` });
+    await cdp.waitFor('!document.getElementById("approve-card").hidden && document.getElementById("approve-confirm-btn").textContent === "Approve"', 'standalone approve renders in English');
+    assert.equal(await cdp.evalJs('document.getElementById("approve-deny-btn").textContent'), 'Deny');
+    await cdp.evalJs('document.getElementById("approve-lang-toggle").click()');
+    await cdp.waitFor('document.documentElement.lang === "zh-CN" && document.getElementById("approve-confirm-btn").textContent === "批准执行"', 'approve toggles to zh-CN');
+    await cdp.evalJs('document.getElementById("approve-lang-toggle").click()');
+    await cdp.waitFor('document.documentElement.lang === "en" && document.getElementById("approve-confirm-btn").textContent === "Approve"', 'approve toggles back to en');
+
+    // 5. Server-rendered /oauth/authorize respects rcm_lang=en and toggles via ?lang=zh-CN link
+    const oauthParams = new URLSearchParams({
+      client_id: reg.client_id,
+      redirect_uri: 'https://chatgpt.com/connector_platform_oauth_redirect',
+      response_type: 'code',
+      code_challenge: hash(secret() + secret()),
+      code_challenge_method: 'S256',
+      state: 'st-e2e-lang',
+      resource: origin + '/mcp',
+      scope: 'remote:use'
+    });
+    await cdp.send('Page.navigate', { url: `${origin}/oauth/authorize?${oauthParams.toString()}` });
+    await cdp.waitFor('document.documentElement.lang === "en" && document.querySelector(".login-card h1")?.textContent === "Authorize AI Client"', 'OAuth consent renders in English');
+    await cdp.evalJs('document.querySelector(".login-footer-link a[href*=\\"lang=zh-CN\\"]").click()');
+    await cdp.waitFor('document.documentElement.lang === "zh-CN" && document.querySelector(".login-card h1")?.textContent === "授权 AI 客户端"', 'OAuth consent toggles to zh-CN');
 
     assert.deepEqual(cdp.getPageErrors(), []);
   } finally {

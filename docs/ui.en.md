@@ -11,16 +11,16 @@ Static markup lives in `web/` and dynamic console content lives in `web/dashboar
 | Surface | Files | Interaction and hierarchy |
 | --- | --- | --- |
 | Home | `landing.html`, `landing.css`, `landing.js` | Show a concrete task, then explain setup, access and quotas |
-| Sign-in, activation and OAuth consent | `index.html`, `src/google-auth.ts`, `src/oauth.ts` | Identify the account and AI client before asking for consent |
+| Sign-in, activation and OAuth consent | `index.html`, `src/google-auth.ts`, `src/oauth.ts`, `src/web-i18n.ts` | Identify the account and AI client before asking for consent |
 | Navigation and refresh | `index.html`, `dashboard.js`, `dashboard.css` | Use a sidebar on wide screens and a drawer on narrow screens. Keep existing content and offer retry when refresh fails |
 | My devices | `devices.js` | Separate adding a device, entering a pairing code and connecting an AI client. Preserve expanded instructions and device settings during refresh |
 | Activity and device monitoring | `tasks.js`, `admin.js`, `core.js` | Show pending approvals first. Both logs share a row renderer. Translate enum values by field and preserve literal names |
 | Call details and console approval | `index.html`, `tasks.js` | Separate results from sync status. Reveal the record ID and argument digest on demand |
 | Usage and plans | `usage.js` | Separate monthly limits from recent trends. Hide the quota bar for unlimited plans and leave the success rate unset when no calls have finished |
-| Account settings | `index.html`, `dashboard.js` | Group appearance and account actions together |
+| Account settings | `index.html`, `dashboard.js`, `web/i18n.js` | Group appearance, language (`简体中文` / `English` / `Follow system`) and account actions together |
 | Administration | `admin.js`, `dashboard.js` | Separate overview, users, invitations and redemptions, monitoring and settings. Show only fields that apply to the selected plan |
 | Standalone approval | `approve.html`, `approve.css`, `approve.js` | Check the device, operation, expiry and arguments. Disable decisions and offer a status check when the outcome is unknown |
-| Embedded AI client views | `approval-card.html`, `call-review.html`, `src/call-review.ts` | Offer actions supported by the client. Both views share theme variables |
+| Embedded AI client views | `approval-card.html`, `call-review.html`, `src/call-review.ts` | Offer actions supported by the client and auto-adapt language from host `locale` or browser settings. Both views share theme variables |
 
 ## Component inventory and rationale
 
@@ -54,6 +54,7 @@ Before editing, locate the component above and check its static template and dyn
 ## States and access
 
 - Distinguish initial loading, empty data, unmatched filters and read errors. Offer a filter reset when nothing matches. Keep input after save failures and block duplicate submissions.
+- Bilingual support is powered by `web/i18n.js` (loading standalone locale packs `web/locales/zh-CN.js` and `web/locales/en.js` for client templates, console modules, and structured `api.err.*` error codes) and `src/web-i18n.ts` (loading `src/locales/web-zh-CN.ts` and `src/locales/web-en.ts` for server-rendered auth/consent HTML and API errors), persisted in `localStorage` and the `rcm_lang` cookie (`?lang=` query > `rcm_lang` cookie > `Accept-Language` / browser locale, where `zh*` selects `zh-CN` and everything else falls back to `en`). Keep 100% key and `{placeholder}` parity across both locale packs.
 - Use consistent terminology for devices, AI clients, approval modes, online, offline, disabled and unlimited usage. Use four Chinese characters for top-level Chinese navigation. Keep user input, system enums and operational details distinct.
 - Full access skips console approval. Smart approval assesses risk in the workspace and trusted directories. Other directories require approval each time and cannot use remembered rules. Ask requires confirmation for every operation. Local protections and existing pairing restrictions remain in effect.
 - Pairing only asks for an approval mode. Keep trusted directories, command restrictions, legacy pairing limits and client diagnostics read-only under advanced settings. After expiry, resume or a submission conflict, check the original task before allowing another decision.
@@ -64,11 +65,11 @@ Build and run the UI regression tests, then run the full suite. Browser tests ne
 
 ```sh
 npm run build
-node --test test/dashboard-browser.test.mjs test/dashboard.test.mjs test/approval-card.test.mjs test/call-review.test.mjs test/usage-ui.test.mjs
+node --test test/web-i18n.test.mjs test/dashboard-browser.test.mjs test/dashboard.test.mjs test/approval-card.test.mjs test/call-review.test.mjs test/usage-ui.test.mjs
 npm test
 ```
 
-- Use an isolated account to check light, dark and system themes. Capture key pages at widths of 320, 375, 390, 430, 768, 1024, 1280, 1440 and 1920 px. Inspect full pages and viewport captures for sticky bars, form focus, bottom actions and safe areas.
+- Use an isolated account to check light, dark and system themes as well as both Simplified Chinese and English views. Capture key pages at widths of 320, 375, 390, 430, 768, 1024, 1280, 1440 and 1920 px. Inspect full pages and viewport captures for sticky bars, form focus, bottom actions and safe areas.
 - Use the keyboard to open and close navigation and check focus restoration. Use arrow keys to switch tabs and chart points. Tap for details. Enter a long device name and check that states and actions remain visible when tables become lists.
 - Simulate slow responses, offline periods, failed saves, expired approvals and decisions on other clients. Check recovery, duplicate submission prevention and draft persistence during refresh. Use test fixtures for shared screenshots and exclude real accounts, pairing codes and tokens.
 - Chrome viewport emulation helps reproduce layout issues. Also verify changes involving native keyboards, display cutouts or embedded browsers on target devices.

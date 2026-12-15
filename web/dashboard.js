@@ -1,4 +1,8 @@
-import { THEME_KEY, panels, tierLabels, promptTemplates, state } from './dashboard/state.js';
+import {
+  applyI18n, currentIntlLocale, getLocalePreference, onLocaleChange,
+  resolveLocale, setLocalePreference, t
+} from './i18n.js';
+import { THEME_KEY, getPanelMeta, getPromptTemplates, getTierLabel, state } from './dashboard/state.js';
 import {
   byId, applyTheme, getTheme, node, button, clearNoticeTimer, notice,
   setUnauthorizedHandler, api, act, formatTime, relativeActivityTime,
@@ -6,12 +10,12 @@ import {
 } from './dashboard/core.js';
 import { renderQuotaAndUsage, renderRedemptions, refreshPlan, renderUsagePanel, refreshUsage } from './dashboard/usage.js';
 import {
-  renderDevices, updateDeviceStartCommands, setDialogOS, setDialogStep,
+  renderDevices, renderOnboardingCard, updateDeviceStartCommands, setDialogOS, setDialogStep,
   stopOnlineWatch, openDeviceDialog, getCodeSlots, normalizeUserCode,
   syncCodeValue, fillCodeSlots, resetVerificationPreview, openVerification,
   lookupDeviceCode, submitDeviceDecision, setDevicesRefreshHandler,
   setDevicesTaskHandlers, loadOnboardingTracker, clearOnboardingMemory,
-  applyOverviewDevicesState, setClientGuide
+  applyOverviewDevicesState, setClientGuide, syncVerifyCodeSlotLabels
 } from './dashboard/devices.js';
 import {
   refreshTasks, renderAudit, openTask, updateTask, closeTaskDetail, syncOpenTaskDetail,
@@ -21,10 +25,43 @@ import {
   setAdminRefreshHandler, handlePolicyInputChange, resetAdminPolicyDraft,
   submitAdminPolicy, submitAdminPlan, updateAdminPlanFields, resetAdminFormStates,
   refreshAdminOverview, refreshAdminUsers, refreshAdminCodes,
-  refreshAdminFleet, refreshAdminPolicy
+  refreshAdminFleet, refreshAdminPolicy, rerenderAdminHealthIfLoaded, updatePolicyLocaleUi
 } from './dashboard/admin.js';
 
 const narrowScreen = matchMedia('(max-width: 860px)');
+let loginHintKey = 'console.loginHintDefault';
+let bootErrorKey = null;
+let lastRefreshAt = null;
+let lastRefreshErrorKind = null;
+
+function syncLangButtons() {
+  const pref = getLocalePreference();
+  document.querySelectorAll('[data-lang-choice]').forEach(btn => {
+    const active = btn.dataset.langChoice === pref;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  });
+}
+
+function renderLastRefresh() {
+  const el = byId('last-refresh');
+  if (!el) return;
+  el.textContent = lastRefreshAt
+    ? t('console.updatedAt', { time: lastRefreshAt.toLocaleTimeString(currentIntlLocale(), { hour12: false }) })
+    : '';
+}
+
+function renderPanelChrome(name) {
+  const meta = getPanelMeta(name);
+  if (!meta) return;
+  const heading = byId('page-title');
+  if (heading) heading.textContent = meta[0];
+  document.title = t('console.docTitle', { title: meta[0] });
+  const desc = byId('page-description');
+  if (desc) desc.textContent = meta[1];
+  const mobileTitle = byId('mobile-page-title');
+  if (mobileTitle) mobileTitle.textContent = meta[0];
+}
 
 function setMobileSidebarOpen(open) {
   const sidebar = byId('app-sidebar');
@@ -58,7 +95,9 @@ function showLogin() {
   state.expandedPolicyDevices.clear();
   state.clientConnectUserToggled = false;
   byId('refresh-error').hidden = true;
-  byId('last-refresh').textContent = '';
+  lastRefreshAt = null;
+  lastRefreshErrorKind = null;
+  renderLastRefresh();
   state.csrf = '';
   state.activePanel = 'devices';
   state.currentSession = null;
@@ -70,14 +109,18 @@ function showLogin() {
   const redCreated = byId('admin-redeem-created');
   if (redCreated) redCreated.hidden = true;
   byId('notice').hidden = true;
+  bootErrorKey = null;
   byId('login-error').textContent = '';
   const boot = byId('auth-boot');
   if (boot) boot.hidden = true;
   byId('app-view').hidden = true;
   byId('login-view').hidden = false;
+  document.title = t('console.pageTitle');
   document.querySelectorAll('dialog[open]').forEach(d => d.close());
   const googleBtn = byId('google-login-btn');
   const loginHint = byId('login-hint');
+  loginHintKey = 'console.loginHintDefault';
+  if (loginHint) loginHint.textContent = t(loginHintKey);
   if (googleBtn) {
     const returnTo = location.pathname + (location.search || '');
     googleBtn.href = '/auth/google/start?return_to=' + encodeURIComponent(returnTo);
@@ -87,21 +130,35 @@ function showLogin() {
     .then(cfg => {
       if (!cfg || !loginHint) return;
       if (!cfg.initialized) {
-        loginHint.textContent = '使用 Google 账号登录，全新部署的首个登录账号将自动设为管理员。';
+        loginHintKey = 'console.loginHintFirstAdmin';
       } else if (cfg.registrationMode === 'closed') {
-        loginHint.textContent = '请使用已授权的 Google 账号登录（当前暂停新用户注册）。';
+        loginHintKey = 'console.loginHintClosed';
       } else if (cfg.registrationMode === 'invite_only') {
-        loginHint.textContent = '使用 Google 账号登录，新用户需凭邀请码完成注册。';
+        loginHintKey = 'console.loginHintInvite';
       } else {
-        loginHint.textContent = '使用 Google 账号登录或创建账号。';
+        loginHintKey = 'console.loginHintOpen';
       }
+      loginHint.textContent = t(loginHintKey);
     })
     .catch(() => {});
+}
+
+function renderSessionLabels(session) {
+  if (!session) return;
+  byId('sidebar-role').textContent = (session.plan === 'pro' ? 'Pro' : 'Free') + (session.role === 'admin' ? ` · ${t('settings.roleAdmin')}` : '');
+  const planDesc = session.plan === 'pro'
+    ? t('settings.planProUnlimited')
+    : t('settings.planFreeLimit', { limit: Number(10000).toLocaleString(currentIntlLocale()) });
+  byId('settings-meta').textContent = t('settings.metaLine', {
+    role: session.role === 'admin' ? t('settings.roleAdmin') : t('settings.roleUser'),
+    plan: planDesc
+  });
 }
 
 async function showApp(session) {
   state.csrf = session.csrf;
   state.currentSession = session;
+  bootErrorKey = null;
   const boot = byId('auth-boot');
   if (boot) boot.hidden = true;
   byId('login-view').hidden = true;
@@ -111,10 +168,9 @@ async function showApp(session) {
   const initials = displayName.replace(/[^A-Za-z0-9\u4e00-\u9fa5]/g, '').slice(0, 2).toUpperCase() || 'U';
   byId('sidebar-avatar').textContent = initials;
   byId('sidebar-user').textContent = session.email || session.username || displayName;
-  byId('sidebar-role').textContent = (session.plan === 'pro' ? 'Pro' : 'Free') + (session.role === 'admin' ? ' · 管理员' : '');
   byId('settings-avatar').textContent = initials;
   byId('settings-email').textContent = session.email || session.username || displayName;
-  byId('settings-meta').textContent = `角色：${session.role === 'admin' ? '管理员' : '普通用户'} · 当前套餐：${session.plan === 'pro' ? 'Pro（不限次数）' : 'Free（10,000 次/月）'}`;
+  renderSessionLabels(session);
   byId('admin-nav-group').hidden = session.role !== 'admin';
 
   switchPanel('devices');
@@ -147,18 +203,12 @@ async function showApp(session) {
 }
 
 function switchPanel(name) {
-  if (!panels[name]) return;
+  if (!getPanelMeta(name)) return;
   if (name.startsWith('admin-') && state.currentSession?.role !== 'admin') return;
   state.activePanel = name;
   setMobileSidebarOpen(false);
-  const heading = byId('page-title');
-  heading.textContent = panels[name][0];
-  document.title = panels[name][0] + ' · Remote.Command';
+  renderPanelChrome(name);
   window.scrollTo(0, 0);
-
-  byId('page-description').textContent = panels[name][1];
-  const mobileTitle = byId('mobile-page-title');
-  if (mobileTitle) mobileTitle.textContent = panels[name][0];
   document.querySelectorAll('.panel').forEach(panel => {
     panel.hidden = panel.id !== 'panel-' + name;
   });
@@ -176,7 +226,7 @@ function renderOAuthClients() {
   container.replaceChildren();
 
   if (!state.oauthClients.length) {
-    container.appendChild(node('div', 'empty-state', '尚未授权任何 AI 客户端。'));
+    container.appendChild(node('div', 'empty-state', t('settings.oauthEmpty')));
     return;
   }
 
@@ -189,29 +239,31 @@ function renderOAuthClients() {
     const info = node('div', 'device-info');
     const title = node('div', 'device-name');
     title.appendChild(node('span', '', label));
-    title.appendChild(node('span', 'pill online', `${client.activeSessions || 1} 个活跃会话`));
+    title.appendChild(node('span', 'pill online', t('settings.activeSessions', { count: client.activeSessions || 1 })));
     info.appendChild(title);
 
     const origins = Array.isArray(client.redirectOrigins) ? client.redirectOrigins : [];
     const hostLabels = origins.slice(0, 2).map(origin => {
       try { return new URL(origin).host || origin; } catch { return origin; }
     });
-    if (origins.length > 2) hostLabels.push(`+${origins.length - 2} 个域名`);
-    const authLabel = client.authorizedAt ? formatTime(client.authorizedAt) : '未知';
+    if (origins.length > 2) hostLabels.push(t('settings.extraOrigins', { count: origins.length - 2 }));
+    const authLabel = client.authorizedAt ? formatTime(client.authorizedAt) : t('common.unknown');
     const activeLabel = relativeActivityTime(client.lastActiveAt);
-    const metaParts = [...hostLabels, `首次授权 ${authLabel}`, `最近活跃 ${activeLabel}`];
-    const meta = node('div', 'device-meta', metaParts.join(' · '));
+    const metaText = hostLabels.length
+      ? t('settings.oauthMetaWithHosts', { hosts: hostLabels.join(' · '), auth: authLabel, active: activeLabel })
+      : t('settings.oauthMeta', { auth: authLabel, active: activeLabel });
+    const meta = node('div', 'device-meta', metaText);
     if (client.lastActiveAt) {
-      meta.title = '最近活跃时间：' + formatTime(client.lastActiveAt);
+      meta.title = t('settings.lastActiveTitle', { time: formatTime(client.lastActiveAt) });
     }
     info.appendChild(meta);
     main.appendChild(info);
 
     const actions = node('div', 'device-actions');
-    actions.appendChild(button('取消授权', 'danger', async () => {
-      if (!await confirmAction('取消客户端授权', `确认取消「${label}」的授权？取消后该客户端需要重新完成 OAuth 登录，不会影响其他客户端。`)) return;
+    actions.appendChild(button(t('settings.revokeClient'), 'danger', async () => {
+      if (!await confirmAction(t('settings.revokeClientTitle'), t('settings.revokeClientDesc', { label }))) return;
       await api('oauth/clients/' + encodeURIComponent(client.clientId) + '/revoke', {});
-      notice(`已取消「${label}」的授权。`);
+      notice(t('settings.revokeClientDone', { label }));
       await refreshOAuthClients();
     }));
 
@@ -231,7 +283,7 @@ function renderPromptLibrary() {
   if (!container) return;
   container.replaceChildren();
 
-  const items = promptTemplates[state.activePromptCat] || [];
+  const items = getPromptTemplates(state.activePromptCat);
   for (const item of items) {
     const card = node('article', 'prompt-card');
     const head = node('div', 'prompt-card-head');
@@ -241,7 +293,7 @@ function renderPromptLibrary() {
     );
     const text = node('p', 'prompt-card-text', item.prompt);
     const foot = node('div', 'prompt-card-foot');
-    foot.appendChild(button('复制', 'secondary', () => copyText(item.prompt, `已复制「${item.title}」。`)));
+    foot.appendChild(button(t('common.copy'), 'secondary', () => copyText(item.prompt, t('devices.promptCopied', { title: item.title }))));
     card.append(head, text, foot);
     container.appendChild(card);
   }
@@ -293,16 +345,17 @@ async function refresh() {
     if (!syncedTaskDialog && byId('task-dialog')?.open && state.currentTask) {
       await syncOpenTaskDetail();
     }
-    byId('last-refresh').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false });
+    lastRefreshAt = new Date();
+    lastRefreshErrorKind = null;
+    renderLastRefresh();
     byId('refresh-error').hidden = true;
   } catch (error) {
     if (!state.csrf) return;
     if (error instanceof TypeError || error instanceof ReferenceError) throw error;
-    byId('refresh-reason').textContent = byId('last-refresh').textContent
-      ? '更新失败，当前显示的是上次加载的数据。'
-      : '暂时无法加载数据，请检查网络连接。';
+    lastRefreshErrorKind = lastRefreshAt ? 'stale' : 'empty';
+    byId('refresh-reason').textContent = t(lastRefreshAt ? 'console.refreshFailedStale' : 'console.refreshFailedEmpty');
     byId('refresh-error').hidden = false;
-    if (!byId('last-refresh').textContent) byId('device-count').textContent = '设备列表暂不可用';
+    if (!lastRefreshAt) byId('device-count').textContent = t('console.devicesUnavailable');
   } finally {
     state.refreshing = false;
     byId('refresh-retry').disabled = false;
@@ -372,9 +425,19 @@ document.querySelectorAll('.nav-link').forEach(link => {
 document.querySelectorAll('.theme-opt').forEach(btn => {
   btn.addEventListener('click', () => {
     const mode = btn.dataset.themeChoice;
-    try { localStorage.setItem(THEME_KEY, mode); } catch { notice('当前浏览器无法保存主题设置。', true); }
+    try { localStorage.setItem(THEME_KEY, mode); } catch { notice(t('settings.themeSaveError'), true); }
     applyTheme(mode);
   });
+});
+
+document.querySelectorAll('[data-lang-choice]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    setLocalePreference(btn.dataset.langChoice || 'system');
+  });
+});
+
+byId('login-lang-toggle')?.addEventListener('click', () => {
+  setLocalePreference(resolveLocale() === 'zh-CN' ? 'en' : 'zh-CN');
 });
 
 const clientTabs = [...document.querySelectorAll('.client-tab')];
@@ -391,7 +454,7 @@ clientTabs.forEach(tab => {
   });
 });
 
-byId('quick-copy-mcp')?.addEventListener('click', () => act(() => copyElement('mcp-url', '已复制连接地址。')));
+byId('quick-copy-mcp')?.addEventListener('click', () => act(() => copyElement('mcp-url', t('devices.mcpUrlCopied'))));
 byId('toggle-client-connect')?.addEventListener('click', () => {
   setClientGuide(byId('client-connect-body').hidden);
 });
@@ -400,14 +463,14 @@ byId('toggle-prompt-library')?.addEventListener('click', () => {
   const btn = byId('toggle-prompt-library');
   if (!body || !btn) return;
   body.hidden = !body.hidden;
-  btn.textContent = body.hidden ? '展开模板' : '收起模板';
+  btn.textContent = t(body.hidden ? 'devices.expandTemplates' : 'devices.collapseTemplates');
   btn.setAttribute('aria-expanded', body.hidden ? 'false' : 'true');
 });
 
 document.querySelectorAll('.copy-prompt').forEach(btn => {
   btn.addEventListener('click', () => act(() => copyElement(
     btn.dataset.source,
-    btn.dataset.source === 'chatgpt-custom-instructions' ? '已复制推荐自定义指令。' : '已复制指令示例。'
+    t(btn.dataset.source === 'chatgpt-custom-instructions' ? 'devices.customInstrCopied' : 'devices.sampleCopied')
   )));
 });
 
@@ -457,16 +520,16 @@ byId('start-device-dialog').addEventListener('close', stopOnlineWatch);
 byId('verify-device').addEventListener('click', () => openVerification(''));
 byId('start-enter-code').addEventListener('click', () => { byId('start-device-dialog').close(); openVerification(''); });
 byId('copy-device-sh').addEventListener('click', () => act(async () => {
-  await copyElement('device-start-sh', '已复制 macOS / Linux 安装启动命令。');
+  await copyElement('device-start-sh', t('dlg.start.unixCopied'));
   setDialogStep(2);
 }));
 byId('device-install-service')?.addEventListener('change', updateDeviceStartCommands);
 byId('download-device-cmd')?.addEventListener('click', () => {
-  notice('已开始下载 remote-windows.cmd，双击运行即可自动安装并连接。');
+  notice(t('dlg.start.winDownloaded'));
   setDialogStep(2);
 });
 byId('copy-device-ps').addEventListener('click', () => act(async () => {
-  await copyElement('device-start-ps', '已复制 Windows PowerShell 安装启动命令。');
+  await copyElement('device-start-ps', t('dlg.start.winPsCopied'));
   setDialogStep(2);
 }));
 
@@ -490,7 +553,7 @@ byId('pair-form').addEventListener('submit', event => {
       remoteApprovalMode: ['full', 'smart', 'ask'].includes(remoteMode) ? remoteMode : 'full'
     });
     byId('pair-token').textContent = reply.token;
-    byId('pair-expiry').textContent = '有效期至 ' + formatTime(reply.expiresAt);
+    byId('pair-expiry').textContent = t('dlg.pair.expiry', { time: formatTime(reply.expiresAt) });
     byId('pair-form').hidden = true;
     byId('pair-result').hidden = false;
   });
@@ -553,8 +616,8 @@ getCodeSlots().forEach((slot, idx, slots) => {
 byId('verify-form').addEventListener('submit', event => { event.preventDefault(); act(() => submitDeviceDecision(true)); });
 byId('deny-device').addEventListener('click', () => act(() => submitDeviceDecision(false)));
 
-byId('copy-token').addEventListener('click', () => act(() => copyElement('pair-token', '已复制一次性令牌。')));
-byId('copy-task-id').addEventListener('click', () => act(() => copyElement('task-id', '已复制任务 ID。')));
+byId('copy-token').addEventListener('click', () => act(() => copyElement('pair-token', t('dlg.pair.tokenCopied'))));
+byId('copy-task-id').addEventListener('click', () => act(() => copyElement('task-id', t('task.idCopied'))));
 
 byId('sidebar-upgrade-btn').addEventListener('click', () => { switchPanel('plan'); act(refresh); });
 byId('banner-upgrade-btn').addEventListener('click', () => { switchPanel('plan'); act(refresh); });
@@ -575,16 +638,16 @@ byId('redeem-form').addEventListener('submit', event => {
   act(async () => {
     submitBtn.disabled = true;
     feedback.className = 'subtle';
-    feedback.textContent = '正在验证兑换码…';
+    feedback.textContent = t('plan.redeemChecking');
     try {
       const res = await api('plan/redeem', { code });
       if (input) input.value = '';
       if (res.planQuota) renderQuotaAndUsage(res.planQuota.used ?? 0, null, res.planQuota);
       renderRedemptions(res.redemptions || []);
-      const tierText = tierLabels[res.tier] || 'Pro';
+      const tierText = getTierLabel(res.tier) || 'Pro';
       const msg = res.planQuota?.planExpiresAt
-        ? `已启用 ${tierText}，有效期至 ${formatTime(res.planQuota.planExpiresAt)}。`
-        : `已启用 ${tierText}，已解除月度调用次数限制。`;
+        ? t('plan.redeemSuccessExpiry', { tier: tierText, time: formatTime(res.planQuota.planExpiresAt) })
+        : t('plan.redeemSuccessUnlimited', { tier: tierText });
       feedback.className = 'subtle';
       feedback.textContent = msg;
       notice(msg);
@@ -621,16 +684,16 @@ byId('cancel-task').addEventListener('click', () => act(async () => {
 }));
 
 byId('revoke-oauth').addEventListener('click', () => act(async () => {
-  if (!await confirmAction('取消全部授权', '所有已授权的 ChatGPT 及其他远程连接都需要重新授权才能继续访问。')) return;
+  if (!await confirmAction(t('settings.revokeAllTitle'), t('settings.revokeAllDesc'))) return;
   await api('oauth/revoke', {});
-  notice('已取消全部授权。');
+  notice(t('settings.revokeAllDone'));
   await refreshOAuthClients();
 }));
 
 byId('clear-revoked-devices').addEventListener('click', () => act(async () => {
-  if (!await confirmAction('清理已停用设备', '确认清理列表中的所有已停用设备记录？在线或离线设备与历史记录不会受影响。')) return;
+  if (!await confirmAction(t('devices.clearRevokedTitle'), t('devices.clearRevokedDesc'))) return;
   const { deletedDevices } = await api('devices/clear-revoked', {});
-  notice(`已清理 ${deletedDevices} 条已停用设备记录。`);
+  notice(t('devices.clearRevokedDone', { count: deletedDevices }));
   await refresh();
 }));
 
@@ -703,11 +766,11 @@ byId('admin-invite-form').addEventListener('submit', event => {
     byId('admin-invite-created').hidden = false;
     byId('admin-invite-form').reset();
     byId('admin-invite-uses').value = '1';
-    notice('已生成新的注册邀请码。');
+    notice(t('admin.inviteCreatedNotice'));
     await refreshAdminCodes();
   });
 });
-byId('copy-admin-invite').addEventListener('click', () => act(() => copyElement('admin-invite-code-value', '已复制注册邀请码。')));
+byId('copy-admin-invite').addEventListener('click', () => act(() => copyElement('admin-invite-code-value', t('admin.inviteCopied'))));
 
 byId('admin-redeem-form').addEventListener('submit', event => {
   event.preventDefault();
@@ -730,11 +793,11 @@ byId('admin-redeem-form').addEventListener('submit', event => {
     byId('admin-redeem-form').reset();
     byId('admin-redeem-count').value = '1';
     byId('admin-redeem-uses').value = '1';
-    notice(`已生成 ${codes.length} 个 Pro 兑换码。`);
+    notice(t('admin.redeemCreatedNotice', { count: codes.length }));
     await refreshAdminCodes();
   });
 });
-byId('copy-admin-redeem-codes').addEventListener('click', () => act(() => copyElement('admin-redeem-codes-output', '已复制全部 Pro 兑换码。')));
+byId('copy-admin-redeem-codes').addEventListener('click', () => act(() => copyElement('admin-redeem-codes-output', t('admin.redeemAllCopied'))));
 
 for (const id of ['policy-reg-mode', 'policy-free-quota', 'policy-result-ttl']) {
   const el = byId(id);
@@ -772,18 +835,75 @@ for (const group of document.querySelectorAll('[role="tablist"]')) {
   });
 }
 
+applyI18n(document);
+syncLangButtons();
+syncVerifyCodeSlotLabels();
 renderPromptLibrary();
+
+onLocaleChange(() => {
+  applyI18n(document);
+  syncLangButtons();
+  syncVerifyCodeSlotLabels();
+  if (!state.csrf) {
+    document.title = t('console.pageTitle');
+    const hint = byId('login-hint');
+    if (hint) hint.textContent = t(loginHintKey);
+    const err = byId('login-error');
+    if (err && bootErrorKey) err.textContent = t(bootErrorKey);
+    return;
+  }
+
+  renderPanelChrome(state.activePanel);
+  renderLastRefresh();
+  if (!byId('refresh-error').hidden && lastRefreshErrorKind) {
+    byId('refresh-reason').textContent = t(lastRefreshErrorKind === 'stale' ? 'console.refreshFailedStale' : 'console.refreshFailedEmpty');
+  }
+  const clientBody = byId('client-connect-body');
+  const clientToggle = byId('toggle-client-connect');
+  if (clientBody && clientToggle) {
+    clientToggle.textContent = t(clientBody.hidden ? 'devices.expandGuide' : 'devices.collapseGuide');
+  }
+  const promptBody = byId('prompt-library-body');
+  const promptToggle = byId('toggle-prompt-library');
+  if (promptBody && promptToggle) {
+    promptToggle.textContent = t(promptBody.hidden ? 'devices.expandTemplates' : 'devices.collapseTemplates');
+  }
+  updateDeviceStartCommands();
+  renderDevices();
+  renderOnboardingCard();
+  renderPromptLibrary();
+  renderOAuthClients();
+  renderAudit();
+  rerenderAdminHealthIfLoaded();
+  updatePolicyLocaleUi();
+  if (state.currentPlanQuota) {
+    renderQuotaAndUsage(state.currentPlanQuota.used ?? 0, null, state.currentPlanQuota);
+  } else {
+    renderSessionLabels(state.currentSession);
+  }
+  if (state.activePanel === 'usage') {
+    if (state.usageData) renderUsagePanel(state.usageData);
+    else act(refreshUsage);
+  } else if (state.activePanel === 'plan') {
+    act(refreshPlan);
+  } else if (state.activePanel === 'activity' && state.activeActivity === 'tasks') {
+    act(refreshTasks);
+  } else if (['admin-overview', 'admin-users', 'admin-codes', 'admin-fleet'].includes(state.activePanel)) {
+    act(refresh);
+  }
+});
 
 act(async () => {
   try {
     const res = await fetch('/manage/api/session', { credentials: 'same-origin' });
     if (res.status === 401) { showLogin(); return; }
-    if (!res.ok) throw new Error('无法加载账号。');
+    if (!res.ok) throw new Error(t('core.errBadResponse'));
     await showApp(await res.json());
   } catch (error) {
     if (state.csrf) throw error;
     showLogin();
-    byId('login-error').textContent = '暂时无法连接服务，请检查网络后刷新页面。';
+    bootErrorKey = 'console.loginNetError';
+    byId('login-error').textContent = t(bootErrorKey);
   }
 });
 

@@ -1,15 +1,26 @@
-import { FREE_QUOTA, tierLabels, state } from './state.js';
+import { currentIntlLocale, t } from '../i18n.js';
+import { FREE_QUOTA, getTierLabel, state } from './state.js';
 import { byId, node, api, formatTime, nextMonthResetLabel, formatDuration, formatPercent } from './core.js';
+
+function formatNum(value) {
+  return Number(value ?? 0).toLocaleString(currentIntlLocale());
+}
 
 export function syncSessionPlanBadges(planQuota) {
   if (!state.currentSession || !planQuota) return;
   state.currentSession.plan = planQuota.plan;
   state.currentSession.planExpiresAt = planQuota.planExpiresAt || null;
-  byId('sidebar-role').textContent = (planQuota.plan === 'pro' ? 'Pro' : 'Free') + (state.currentSession.role === 'admin' ? ' · 管理员' : '');
+  byId('sidebar-role').textContent = (planQuota.plan === 'pro' ? 'Pro' : 'Free')
+    + (state.currentSession.role === 'admin' ? ` · ${t('settings.roleAdmin')}` : '');
   const planDesc = planQuota.plan === 'pro'
-    ? (planQuota.planExpiresAt ? `Pro（有效期至 ${formatTime(planQuota.planExpiresAt)}）` : 'Pro（不限次数）')
-    : `Free（${(planQuota.limit || FREE_QUOTA).toLocaleString()} 次/月）`;
-  byId('settings-meta').textContent = `角色：${state.currentSession.role === 'admin' ? '管理员' : '普通用户'} · 当前套餐：${planDesc}`;
+    ? (planQuota.planExpiresAt
+      ? t('settings.planProExpiry', { time: formatTime(planQuota.planExpiresAt) })
+      : t('settings.planProUnlimited'))
+    : t('settings.planFreeLimit', { limit: formatNum(planQuota.limit || FREE_QUOTA) });
+  byId('settings-meta').textContent = t('settings.metaLine', {
+    role: state.currentSession.role === 'admin' ? t('settings.roleAdmin') : t('settings.roleUser'),
+    plan: planDesc
+  });
 }
 
 export function renderQuotaAndUsage(monthlyCalls, softQuota = null, planQuota = state.currentPlanQuota) {
@@ -51,40 +62,50 @@ export function renderQuotaAndUsage(monthlyCalls, softQuota = null, planQuota = 
     : 'quota-fill' + (planExceeded ? ' full' : planWarning ? ' warn' : '');
 
   // Sidebar quota card
-  byId('sidebar-quota-pct').textContent = useSoftForPrimary ? `${softPct}%` : (isPro ? 'Pro' : `${planPct}%`);
+  byId('sidebar-quota-pct').textContent = useSoftForPrimary ? `${softPct}%` : (isPro ? t('usage.sidebarPro') : `${planPct}%`);
   const sFill = byId('sidebar-quota-fill');
   if (sFill.parentElement) sFill.parentElement.hidden = isPro && !hasSoft;
   sFill.style.width = barWidth;
   sFill.className = barClass;
   byId('sidebar-quota-text').textContent = useSoftForPrimary
-    ? `${softQuota.used.toLocaleString()} / ${softQuota.limit.toLocaleString()} 本月`
+    ? t('usage.sidebarSoft', { used: formatNum(softQuota.used), limit: formatNum(softQuota.limit) })
     : isPro
-      ? `${monthlyCalls.toLocaleString()} 次 · 不限次数`
-      : `${freeUsed.toLocaleString()} / ${freeLimit.toLocaleString()} 本月`;
+      ? t('usage.sidebarProCalls', { calls: formatNum(monthlyCalls) })
+      : t('usage.sidebarSoft', { used: formatNum(freeUsed), limit: formatNum(freeLimit) });
   const softSummarySuffix = !isPro && hasSoft
-    ? ` · 用量提醒 ${softQuota.used.toLocaleString()}/${softQuota.limit.toLocaleString()}（${softPct}%）`
+    ? t('usage.softSuffix', { used: formatNum(softQuota.used), limit: formatNum(softQuota.limit), pct: softPct })
     : '';
   byId('sidebar-quota-reset').textContent = useSoftForPrimary
-    ? `用量提醒（不限制调用）· ${resetLabel} 重置`
+    ? t('usage.sidebarResetSoft', { date: resetLabel })
     : isPro
-      ? (planQuota?.planExpiresAt ? `有效期至 ${formatTime(planQuota.planExpiresAt)}` : '本月不限调用次数')
-      : `将于 ${resetLabel} 00:00 UTC 重置${softSummarySuffix}`;
+      ? (planQuota?.planExpiresAt ? t('usage.sidebarResetProExpiry', { time: formatTime(planQuota.planExpiresAt) }) : t('usage.sidebarResetProUnlimited'))
+      : t('usage.sidebarResetFree', { date: resetLabel, suffix: softSummarySuffix });
   byId('sidebar-quota-reset').hidden = isPro && !hasSoft && !planQuota?.planExpiresAt;
   byId('sidebar-upgrade-btn').hidden = isPro;
 
   // Global top banner
   const banner = byId('quota-banner');
   const softBannerNote = hasSoft && softQuota.warning
-    ? `本月已调用 ${softQuota.used.toLocaleString()} 次，达到提醒额度的 ${softPct}%。此提醒不限制调用。`
+    ? t('usage.softBanner', { used: formatNum(softQuota.used), pct: softPct })
     : '';
   if (planExceeded) {
     banner.hidden = false;
     banner.className = 'quota-banner full';
-    byId('quota-banner-text').textContent = `本月 Free 套餐 ${freeLimit.toLocaleString()} 次设备调用额度已用完（${freeUsed.toLocaleString()} / ${freeLimit.toLocaleString()}）。设备配对关系不受影响，将于 ${resetLabel} 00:00 UTC 重置，或使用兑换码升级 Pro 立即恢复。`;
+    byId('quota-banner-text').textContent = t('usage.bannerExceeded', {
+      limit: formatNum(freeLimit),
+      used: formatNum(freeUsed),
+      date: resetLabel
+    });
   } else if (planWarning) {
     banner.hidden = false;
     banner.className = 'quota-banner';
-    byId('quota-banner-text').textContent = `本月 Free 套餐调用额度已使用 ${planPct}%（${freeUsed.toLocaleString()} / ${freeLimit.toLocaleString()}），将于 ${resetLabel} 00:00 UTC 重置。${softBannerNote}`;
+    byId('quota-banner-text').textContent = t('usage.bannerWarning', {
+      pct: planPct,
+      used: formatNum(freeUsed),
+      limit: formatNum(freeLimit),
+      date: resetLabel,
+      soft: softBannerNote
+    });
   } else if (hasSoft && softQuota.warning) {
     banner.hidden = false;
     banner.className = 'quota-banner';
@@ -98,15 +119,15 @@ export function renderQuotaAndUsage(monthlyCalls, softQuota = null, planQuota = 
   if (monthValEl) {
     if (useSoftForPrimary) {
       monthValEl.replaceChildren(
-        document.createTextNode(softQuota.used.toLocaleString()),
-        node('span', 'kpi-unit', ` / ${softQuota.limit.toLocaleString()}`)
+        document.createTextNode(formatNum(softQuota.used)),
+        node('span', 'kpi-unit', ` / ${formatNum(softQuota.limit)}`)
       );
     } else if (isPro) {
-      monthValEl.textContent = monthlyCalls.toLocaleString();
+      monthValEl.textContent = formatNum(monthlyCalls);
     } else {
       monthValEl.replaceChildren(
-        document.createTextNode(freeUsed.toLocaleString()),
-        node('span', 'kpi-unit', ` / ${freeLimit.toLocaleString()}`)
+        document.createTextNode(formatNum(freeUsed)),
+        node('span', 'kpi-unit', ` / ${formatNum(freeLimit)}`)
       );
     }
   }
@@ -115,14 +136,14 @@ export function renderQuotaAndUsage(monthlyCalls, softQuota = null, planQuota = 
   uFill.style.width = barWidth;
   uFill.className = barClass;
   byId('usage-month-sub').textContent = useSoftForPrimary
-    ? `已用 ${softPct}%（不限制调用）· ${resetLabel} 重置`
+    ? t('usage.monthSubSoft', { pct: softPct, date: resetLabel })
     : isPro
-      ? 'Pro · 不限次数'
-      : `已使用 ${planPct}% · ${resetLabel} 重置（剩余 ${daysLeft} 天）${softSummarySuffix}`;
+      ? t('usage.monthSubPro')
+      : t('usage.monthSubFree', { pct: planPct, date: resetLabel, days: daysLeft, soft: softSummarySuffix });
 
   if (!state.usageData) {
     const dayOfMonth = Math.max(1, new Date().getUTCDate());
-    byId('usage-daily-avg-sub').textContent = `本月日均 ${Math.round(monthlyCalls / dayOfMonth).toLocaleString()} 次/天`;
+    byId('usage-daily-avg-sub').textContent = t('usage.kpiAvgSub', { avg: formatNum(Math.round(monthlyCalls / dayOfMonth)) });
     renderUsageChart([]);
   }
 
@@ -135,16 +156,16 @@ export function renderQuotaAndUsage(monthlyCalls, softQuota = null, planQuota = 
   const freeUsageEl = byId('plan-free-usage');
   if (freeUsageEl) {
     freeUsageEl.textContent = !isPro
-      ? `本月已调用：${freeUsed.toLocaleString()} / ${freeLimit.toLocaleString()} 次（${planPct}%）`
-      : '月度额度由管理员设置';
+      ? t('plan.freeUsage', { used: formatNum(freeUsed), limit: formatNum(freeLimit), pct: planPct })
+      : t('plan.freeAdminManaged');
   }
   const proExpiryEl = byId('plan-pro-expiry');
   if (proExpiryEl) {
     if (isPro) {
       proExpiryEl.hidden = false;
       proExpiryEl.textContent = planQuota?.planExpiresAt
-        ? `当前有效期至 ${formatTime(planQuota.planExpiresAt)}`
-        : '已开通永久 Pro，无需续期。';
+        ? t('plan.proExpiry', { time: formatTime(planQuota.planExpiresAt) })
+        : t('plan.proLifetime');
     } else {
       proExpiryEl.hidden = true;
       proExpiryEl.textContent = '';
@@ -153,7 +174,7 @@ export function renderQuotaAndUsage(monthlyCalls, softQuota = null, planQuota = 
   const planBtn = byId('plan-upgrade-btn');
   if (planBtn) {
     planBtn.hidden = isPro && !planQuota?.planExpiresAt;
-    planBtn.textContent = isPro ? '使用兑换码延长有效期' : '使用兑换码启用 Pro';
+    planBtn.textContent = isPro ? t('plan.extendPro') : t('plan.enablePro');
   }
 }
 
@@ -174,11 +195,11 @@ export function renderRedemptions(items) {
     const title = node('div', 'device-name');
     title.append(
       node('code', '', `${item.codePrefix}***`),
-      node('span', 'pill online', tierLabels[item.tier] || item.tier)
+      node('span', 'pill online', getTierLabel(item.tier) || item.tier)
     );
     info.appendChild(title);
-    const expiryLabel = item.newExpiresAt ? `有效期至 ${formatTime(item.newExpiresAt)}` : '永久有效';
-    info.appendChild(node('div', 'device-meta', `兑换于 ${formatTime(item.redeemedAt)} · ${expiryLabel}`));
+    const expiryLabel = item.newExpiresAt ? t('usage.sidebarResetProExpiry', { time: formatTime(item.newExpiresAt) }) : t('plan.permanent');
+    info.appendChild(node('div', 'device-meta', t('plan.redeemMeta', { time: formatTime(item.redeemedAt), expiry: expiryLabel })));
     main.appendChild(info);
     row.appendChild(main);
     container.appendChild(row);
@@ -202,7 +223,7 @@ export function renderUsageChart(points) {
 
   const items = Array.isArray(points) ? points : [];
   if (!items.some(point => point.calls || point.value)) {
-    wrap.replaceChildren(node('div', 'empty-state', '这段时间内没有调用记录。'));
+    wrap.replaceChildren(node('div', 'empty-state', t('usage.chartEmpty')));
     return;
   }
 
@@ -255,7 +276,12 @@ export function renderUsageChart(points) {
     const x = padL + idx * slotW + (slotW - barW) / 2;
     const y = padT + chartH - h;
     const periodLabel = m.date || m.month || m.label;
-    const tipText = `${periodLabel} · ${count.toLocaleString()} 次调用（成功 ${m.succeeded ?? 0} / 失败 ${m.failed ?? 0}）`;
+    const tipText = t('usage.chartTooltip', {
+      period: periodLabel,
+      count: formatNum(count),
+      ok: m.succeeded ?? 0,
+      fail: m.failed ?? 0
+    });
 
     const rect = document.createElementNS(ns, 'rect');
     rect.setAttribute('class', 'bar' + (count === 0 ? ' zero' : ''));
@@ -341,32 +367,32 @@ export function renderUsagePanel(data) {
   const s = data.summary;
   renderQuotaAndUsage(s.monthCalls ?? 0, data.softQuota ?? null);
 
-  byId('usage-30d-value').textContent = Number(s.last30dCalls ?? 0).toLocaleString();
-  byId('usage-daily-avg-sub').textContent = `本月日均 ${Number(s.dailyAverageMonth ?? 0).toLocaleString()} 次`;
+  byId('usage-30d-value').textContent = formatNum(s.last30dCalls ?? 0);
+  byId('usage-daily-avg-sub').textContent = t('usage.kpiAvgSub', { avg: formatNum(s.dailyAverageMonth ?? 0) });
   byId('usage-success-rate').textContent = formatPercent(s.successRate30d);
   byId('usage-success-sub').textContent = s.terminalCalls30d > 0
-    ? `成功 ${s.succeededCalls30d.toLocaleString()} / 已结束 ${s.terminalCalls30d.toLocaleString()}`
-    : '暂无已结束调用';
+    ? t('usage.kpiSuccessSub', { ok: formatNum(s.succeededCalls30d), total: formatNum(s.terminalCalls30d) })
+    : t('usage.kpiSuccessEmpty');
   byId('usage-avg-duration').textContent = formatDuration(s.avgDurationMs30d);
   byId('usage-duration-sub').textContent = s.activeTasks > 0
-    ? `进行中 ${s.activeTasks} 个任务`
-    : '统计已结束的调用';
+    ? t('usage.kpiDurationActive', { count: s.activeTasks })
+    : t('usage.kpiDurationInit');
 
   const subtitle = byId('usage-trend-subtitle');
   if (state.usageRange === '6m') {
-    if (subtitle) subtitle.textContent = '近 6 个月按月统计';
+    if (subtitle) subtitle.textContent = t('usage.trendSub6m');
     renderUsageChart(data.monthlyTrend || []);
   } else {
-    if (subtitle) subtitle.textContent = '近 30 天按日统计';
+    if (subtitle) subtitle.textContent = t('usage.trendSub30d');
     renderUsageChart(data.dailyTrend || []);
   }
 
-  renderUsageRankList('usage-top-tools', data.topTools || [], '近 30 天暂无工具调用记录。', (item, maxCalls) => {
+  renderUsageRankList('usage-top-tools', data.topTools || [], t('usage.topToolsEmpty'), (item, maxCalls) => {
     const row = node('div', 'usage-rank-item');
     const head = node('div', 'usage-rank-head');
     const nameWrap = node('div', 'usage-rank-name');
     nameWrap.appendChild(node('code', '', item.toolName));
-    head.append(nameWrap, node('span', 'usage-rank-count tabular', `${item.calls.toLocaleString()} 次`));
+    head.append(nameWrap, node('span', 'usage-rank-count tabular', t('usage.callsCount', { count: formatNum(item.calls) })));
 
     const bar = node('div', 'usage-rank-bar');
     const fill = node('div', 'usage-rank-fill');
@@ -376,21 +402,21 @@ export function renderUsagePanel(data) {
     const meta = node(
       'div',
       'usage-rank-meta',
-      `成功率 ${formatPercent(item.successRate)} · 平均耗时 ${formatDuration(item.avgDurationMs)}`
+      t('usage.rankMeta', { rate: formatPercent(item.successRate), duration: formatDuration(item.avgDurationMs) })
     );
     row.append(head, bar, meta);
     return row;
   });
 
-  renderUsageRankList('usage-devices', data.deviceDistribution || [], '近 30 天暂无设备调用记录。', (item, maxCalls) => {
+  renderUsageRankList('usage-devices', data.deviceDistribution || [], t('usage.devicesDistEmpty'), (item, maxCalls) => {
     const row = node('div', 'usage-rank-item');
     const head = node('div', 'usage-rank-head');
     const nameWrap = node('div', 'usage-rank-name');
-    const label = item.deviceName || `已移除设备 (${String(item.deviceId || '').slice(0, 8)})`;
+    const label = item.deviceName || t('usage.removedDevice', { id: String(item.deviceId || '').slice(0, 8) });
     nameWrap.appendChild(node('strong', '', label));
-    if (item.deleted) nameWrap.appendChild(node('span', 'pill', '已删除'));
-    else if (item.revoked) nameWrap.appendChild(node('span', 'pill revoked', '已停用'));
-    head.append(nameWrap, node('span', 'usage-rank-count tabular', `${item.calls.toLocaleString()} 次 · ${item.sharePercent}%`));
+    if (item.deleted) nameWrap.appendChild(node('span', 'pill', t('usage.deletedBadge')));
+    else if (item.revoked) nameWrap.appendChild(node('span', 'pill revoked', t('devices.statusRevoked')));
+    head.append(nameWrap, node('span', 'usage-rank-count tabular', t('usage.callsShare', { count: formatNum(item.calls), share: item.sharePercent })));
 
     const bar = node('div', 'usage-rank-bar');
     const fill = node('div', 'usage-rank-fill');
@@ -400,7 +426,7 @@ export function renderUsagePanel(data) {
     const meta = node(
       'div',
       'usage-rank-meta',
-      `成功率 ${formatPercent(item.successRate)} · 平均耗时 ${formatDuration(item.avgDurationMs)}`
+      t('usage.rankMeta', { rate: formatPercent(item.successRate), duration: formatDuration(item.avgDurationMs) })
     );
     row.append(head, bar, meta);
     return row;

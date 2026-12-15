@@ -3,7 +3,7 @@ import { createGunzip } from 'node:zlib';
 import { maxBody } from './protocol.js';
 
 export class HttpError extends Error {
-  constructor(public status: number, message: string) { super(message); }
+  constructor(public status: number, message: string, public code?: string) { super(message); }
 }
 
 export class ClientAbortedError extends Error {

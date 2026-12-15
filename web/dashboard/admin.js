@@ -1,8 +1,14 @@
-import { FREE_QUOTA, platformNames, tierLabels, state } from './state.js';
+import { currentIntlLocale, t } from '../i18n.js';
+import { FREE_QUOTA, getTierLabel, platformNames, state } from './state.js';
 import { byId, node, button, notice, api, formatTime, relativeActivityTime, emptyState, renderAuditRows, formatBytes, formatUptime, confirmAction } from './core.js';
 import { evaluateDeviceVersion } from './devices.js';
 
 let refreshHandler = async () => {};
+let lastHealthSnapshot = null;
+
+function fmtNum(val) {
+  return Number(val ?? 0).toLocaleString(currentIntlLocale());
+}
 
 export function setAdminRefreshHandler(fn) {
   refreshHandler = typeof fn === 'function' ? fn : async () => {};
@@ -38,15 +44,15 @@ export function renderPolicyFormState() {
   const pf = state.policyForm;
 
   if (pill) {
-    const labelMap = {
-      idle: '已保存',
-      editing: '有未保存修改（自动刷新不会覆盖）',
-      saving: '正在保存…',
-      saved: '已保存并生效',
-      error: '保存失败（已保留当前修改）'
+    const keyMap = {
+      idle: 'admin.policyStateIdle',
+      editing: 'admin.policyStateEditing',
+      saving: 'admin.policyStateSaving',
+      saved: 'admin.policyStateSaved',
+      error: 'admin.policyStateError'
     };
     pill.className = 'form-state-pill ' + pf.state;
-    pill.textContent = labelMap[pf.state] || '已保存';
+    pill.textContent = t(keyMap[pf.state] || 'admin.policyStateIdle');
   }
   if (resetBtn) {
     resetBtn.hidden = !(pf.state === 'editing' || pf.state === 'error');
@@ -54,6 +60,26 @@ export function renderPolicyFormState() {
   }
   if (submitBtn) {
     submitBtn.disabled = pf.state === 'saving';
+  }
+}
+
+export function updatePolicyLocaleUi() {
+  renderPolicyFormState();
+  const feedback = byId('admin-policy-feedback');
+  if (!feedback) return;
+  const pf = state.policyForm;
+  if (pf.state === 'editing') {
+    feedback.className = 'subtle';
+    feedback.textContent = t('admin.policyDraftHint');
+  } else if (pf.state === 'saving') {
+    feedback.className = 'subtle';
+    feedback.textContent = t('admin.policySaving');
+  } else if (pf.state === 'saved') {
+    feedback.className = 'subtle feedback-success';
+    feedback.textContent = t('admin.policySaved');
+  } else if (pf.state === 'error' && pf.lastError) {
+    feedback.className = 'error feedback-error';
+    feedback.textContent = t('admin.policySaveFail', { err: pf.lastError });
   }
 }
 
@@ -67,7 +93,7 @@ export function handlePolicyInputChange() {
   const feedback = byId('admin-policy-feedback');
   if (feedback) {
     feedback.className = 'subtle';
-    feedback.textContent = dirty ? '有未保存的更改，可点击「保存设置」生效或点击「还原」。' : '';
+    feedback.textContent = dirty ? t('admin.policyDraftHint') : '';
   }
   renderPolicyFormState();
 }
@@ -85,7 +111,7 @@ export function resetAdminPolicyDraft() {
   const feedback = byId('admin-policy-feedback');
   if (feedback) {
     feedback.className = 'subtle';
-    feedback.textContent = '已恢复为服务器当前配置。';
+    feedback.textContent = t('admin.policyRestored');
   }
   renderPolicyFormState();
 }
@@ -100,7 +126,7 @@ export async function submitAdminPolicy() {
   pf.lastError = '';
   if (feedback) {
     feedback.className = 'subtle';
-    feedback.textContent = '正在保存设置…';
+    feedback.textContent = t('admin.policySaving');
   }
   renderPolicyFormState();
 
@@ -111,10 +137,10 @@ export async function submitAdminPolicy() {
     pf.state = 'saved';
     if (feedback) {
       feedback.className = 'subtle feedback-success';
-      feedback.textContent = '系统设置已保存并生效。';
+      feedback.textContent = t('admin.policySaved');
     }
     renderPolicyFormState();
-    notice('系统设置已更新。');
+    notice(t('admin.policyUpdatedNotice'));
     await refreshHandler();
     pf.savedTimer = setTimeout(() => {
       if (state.policyForm.state === 'saved') {
@@ -128,7 +154,7 @@ export async function submitAdminPolicy() {
     pf.lastError = error.message;
     if (feedback) {
       feedback.className = 'error feedback-error';
-      feedback.textContent = `保存失败：${error.message}（当前输入已保留，可直接修改或重试）`;
+      feedback.textContent = t('admin.policySaveFail', { err: error.message });
     }
     renderPolicyFormState();
     notice(error.message, true);
@@ -147,7 +173,7 @@ export function updateAdminPlanFields() {
 export function openAdminPlanModal(user) {
   state.adminPlanTargetUserId = user.id;
   state.adminPlanForm = { state: 'idle', lastError: '' };
-  byId('admin-plan-user-label').textContent = `目标账号：${user.email || user.displayName || user.id}`;
+  byId('admin-plan-user-label').textContent = t('admin.planTargetLabel', { user: user.email || user.displayName || user.id });
   const planSel = byId('admin-plan-select');
   planSel.value = user.plan === 'pro' ? 'pro' : 'free';
   // A duration extends an existing subscription. Never preselect an extension.
@@ -174,7 +200,7 @@ export async function submitAdminPlan() {
   if (feedback) {
     feedback.hidden = false;
     feedback.className = 'subtle';
-    feedback.textContent = '正在保存更改…';
+    feedback.textContent = t('admin.planSaving');
   }
 
   try {
@@ -190,14 +216,14 @@ export async function submitAdminPlan() {
       feedback.textContent = '';
     }
     byId('admin-plan-dialog').close();
-    notice('已更新用户套餐与配额设置。');
+    notice(t('admin.planSaved'));
     await refreshHandler();
   } catch (error) {
     state.adminPlanForm = { state: 'error', lastError: error.message };
     if (feedback) {
       feedback.hidden = false;
       feedback.className = 'error feedback-error';
-      feedback.textContent = `保存失败：${error.message}（输入已保留，请修改后重试）`;
+      feedback.textContent = t('admin.planSaveFail', { err: error.message });
     }
     notice(error.message, true);
   } finally {
@@ -225,6 +251,7 @@ export function resetAdminFormStates() {
 
 // --- Admin Console Rendering & Actions ---
 function renderAdminHealthPanel(health, devSummary = null) {
+  lastHealthSnapshot = { health, devSummary };
   const statusEl = byId('admin-health-status');
   const metaEl = byId('admin-health-meta');
   const grid = byId('admin-health-grid');
@@ -234,10 +261,14 @@ function renderAdminHealthPanel(health, devSummary = null) {
   const isHealthy = health.status === 'ok' && health.sqlite?.ok !== false;
   if (statusEl) {
     statusEl.className = 'pill ' + (isHealthy ? 'online' : 'revoked');
-    statusEl.textContent = isHealthy ? '运行正常' : '状态异常';
+    statusEl.textContent = t(isHealthy ? 'admin.healthOk' : 'admin.healthDegraded');
   }
   if (metaEl) {
-    metaEl.textContent = `网关 v${health.gatewayVersion || '—'} · Node ${health.nodeVersion || '—'} · 已连续运行 ${formatUptime(health.uptimeSec)}`;
+    metaEl.textContent = t('admin.healthMeta', {
+      gw: health.gatewayVersion || t('common.none'),
+      node: health.nodeVersion || t('common.none'),
+      uptime: formatUptime(health.uptimeSec)
+    });
   }
 
   const makeTile = (labelText, valueText, subText, tone = '') => {
@@ -264,47 +295,92 @@ function renderAdminHealthPanel(health, devSummary = null) {
   const unknownVerCount = Number(devSummary?.unknownVersion ?? 0);
 
   grid.replaceChildren(
-    makeTile('设备长轮询连接', Number(hub.activeLongPolls || 0).toLocaleString(), `等待响应的调用 ${Number(hub.activeTaskWaiters || 0)}`),
     makeTile(
-      '客户端版本分布',
-      `${currentVerCount} 台最新`,
-      `待更新 ${outdatedCount} 台 · 未上报 ${unknownVerCount} 台`,
+      t('admin.tilePolls'),
+      fmtNum(hub.activeLongPolls || 0),
+      t('admin.tilePollsSub', { waiters: fmtNum(hub.activeTaskWaiters || 0) })
+    ),
+    makeTile(
+      t('admin.tileVersions'),
+      t('admin.tileVersionsVal', { count: currentVerCount }),
+      t('admin.tileVersionsSub', { outdated: outdatedCount, unknown: unknownVerCount }),
       outdatedCount > 0 ? 'warn' : ''
     ),
     makeTile(
-      'SQLite 存储占用',
+      t('admin.tileSqlite'),
       formatBytes(Number(sqlite.totalBytes || 0)),
-      `${sqlite.ok ? '连接正常' : '不可用'} · 主库 ${formatBytes(Number(sqlite.dbBytes || 0))} · WAL ${formatBytes(walBytes)} (${sqlite.journalMode || 'wal'})`,
+      t('admin.tileSqliteSub', {
+        status: t(sqlite.ok ? 'admin.tileSqliteOk' : 'admin.tileSqliteDown'),
+        db: formatBytes(Number(sqlite.dbBytes || 0)),
+        wal: formatBytes(walBytes),
+        mode: sqlite.journalMode || 'wal'
+      }),
       dbTone
     ),
-    makeTile('事件循环延迟', `p99 ${Number(loop.p99Ms || 0)} ms`, `p50 ${Number(loop.p50Ms || 0)} ms · 峰值 ${Number(loop.maxMs || 0)} ms`, loopTone),
-    makeTile('进程内存占用', formatBytes(Number(mem.rssBytes || 0)), `堆内存 ${formatBytes(Number(mem.heapUsedBytes || 0))} / ${formatBytes(Number(mem.heapTotalBytes || 0))}`),
-    makeTile('限流拦截次数', rlHits.toLocaleString(), `活跃限流键 ${Number(rl.activeKeys || 0)} / ${Number(rl.maxKeys || 0)}`, rlHits > 0 ? 'warn' : '')
+    makeTile(
+      t('admin.tileLoop'),
+      `p99 ${Number(loop.p99Ms || 0)} ms`,
+      t('admin.tileLoopSub', { p50: Number(loop.p50Ms || 0), max: Number(loop.maxMs || 0) }),
+      loopTone
+    ),
+    makeTile(
+      t('admin.tileMem'),
+      formatBytes(Number(mem.rssBytes || 0)),
+      t('admin.tileMemSub', { used: formatBytes(Number(mem.heapUsedBytes || 0)), total: formatBytes(Number(mem.heapTotalBytes || 0)) })
+    ),
+    makeTile(
+      t('admin.tileRateLimit'),
+      fmtNum(rlHits),
+      t('admin.tileRateLimitSub', { active: Number(rl.activeKeys || 0), max: Number(rl.maxKeys || 0) }),
+      rlHits > 0 ? 'warn' : ''
+    )
   );
 
-  bucketsEl.replaceChildren(node('span', '', '接口限流统计：'));
+  bucketsEl.replaceChildren(node('span', '', t('admin.bucketsLabel')));
   const bucketEntries = Object.entries(rl.buckets || {});
   const nonZero = bucketEntries.filter(([, count]) => Number(count) > 0);
   if (nonZero.length) {
     for (const [name, count] of nonZero) {
-      bucketsEl.appendChild(node('span', 'health-bucket-chip has-hits', `${name}: ${Number(count).toLocaleString()}`));
+      bucketsEl.appendChild(node('span', 'health-bucket-chip has-hits', `${name}: ${fmtNum(count)}`));
     }
   } else {
-    bucketsEl.appendChild(node('span', 'health-bucket-chip', '当前无触发限流'));
+    bucketsEl.appendChild(node('span', 'health-bucket-chip', t('admin.bucketsEmpty')));
+  }
+}
+
+export function rerenderAdminHealthIfLoaded() {
+  if (lastHealthSnapshot?.health) {
+    renderAdminHealthPanel(lastHealthSnapshot.health, lastHealthSnapshot.devSummary);
   }
 }
 
 export async function refreshAdminOverview() {
   const ov = await api('admin/overview');
-  byId('admin-kpi-users').textContent = Number(ov.users.total || 0).toLocaleString();
-  byId('admin-kpi-users-sub').textContent = `Pro ${ov.users.pro} · Free ${ov.users.free} · 已停用 ${ov.users.disabled}`;
-  byId('admin-kpi-devices').textContent = Number(ov.devices.online || 0).toLocaleString();
-  byId('admin-kpi-devices-sub').textContent = `共 ${ov.devices.total} 台 · 离线 ${ov.devices.offline} · 已停用 ${ov.devices.revoked} · 待更新 ${ov.devices.outdated ?? 0}`;
-  byId('admin-kpi-calls').textContent = Number(ov.usage.monthCalls || 0).toLocaleString();
-  byId('admin-kpi-calls-sub').textContent = `计费调用 ${Number(ov.usage.monthBillableCalls || 0).toLocaleString()} · 进行中 ${ov.usage.activeTasks || 0}`;
+  byId('admin-kpi-users').textContent = fmtNum(ov.users.total || 0);
+  byId('admin-kpi-users-sub').textContent = t('admin.kpiUsersSub', {
+    pro: ov.users.pro,
+    free: ov.users.free,
+    disabled: ov.users.disabled
+  });
+  byId('admin-kpi-devices').textContent = fmtNum(ov.devices.online || 0);
+  byId('admin-kpi-devices-sub').textContent = t('admin.kpiDevicesSub', {
+    total: ov.devices.total,
+    offline: ov.devices.offline,
+    revoked: ov.devices.revoked,
+    outdated: ov.devices.outdated ?? 0
+  });
+  byId('admin-kpi-calls').textContent = fmtNum(ov.usage.monthCalls || 0);
+  byId('admin-kpi-calls-sub').textContent = t('admin.kpiCallsSub', {
+    billable: fmtNum(ov.usage.monthBillableCalls || 0),
+    active: ov.usage.activeTasks || 0
+  });
   const totalActiveCodes = (ov.codes.activeInvites || 0) + (ov.codes.activeRedeemCodes || 0);
-  byId('admin-kpi-codes').textContent = totalActiveCodes.toLocaleString();
-  byId('admin-kpi-codes-sub').textContent = `邀请码 ${ov.codes.activeInvites} · 兑换码 ${ov.codes.activeRedeemCodes} · 已使用 ${ov.codes.totalRedemptions}`;
+  byId('admin-kpi-codes').textContent = fmtNum(totalActiveCodes);
+  byId('admin-kpi-codes-sub').textContent = t('admin.kpiCodesSub', {
+    invites: ov.codes.activeInvites,
+    redeem: ov.codes.activeRedeemCodes,
+    used: ov.codes.totalRedemptions
+  });
   renderAdminHealthPanel(ov.health, ov.devices);
 }
 
@@ -321,10 +397,10 @@ export async function refreshAdminUsers() {
   const container = byId('admin-users-list');
   container.replaceChildren();
   if (!users.length) {
-    container.append(q || status || plan ? emptyState('没有符合筛选条件的用户。', () => {
+    container.append(q || status || plan ? emptyState(t('admin.usersEmptyFilter'), () => {
       for (const key of ['search', 'plan', 'status']) byId('admin-user-' + key).value = '';
       return refreshAdminUsers();
-    }) : emptyState('暂无用户。'));
+    }) : emptyState(t('admin.usersEmpty')));
     return;
   }
   for (const u of users) {
@@ -333,35 +409,46 @@ export async function refreshAdminUsers() {
     const info = node('div', 'device-info');
     const title = node('div', 'device-name');
     title.appendChild(node('span', '', u.email || u.displayName || u.id));
-    if (u.role === 'admin') title.appendChild(node('span', 'pill', '管理员'));
-    if (u.status === 'disabled') title.appendChild(node('span', 'pill revoked', '已停用'));
+    if (u.role === 'admin') title.appendChild(node('span', 'pill', t('admin.userRoleAdmin')));
+    if (u.status === 'disabled') title.appendChild(node('span', 'pill revoked', t('devices.statusRevoked')));
     info.appendChild(title);
 
     const quotaDesc = u.plan === 'pro'
-      ? (u.planExpiresAt ? `Pro 有效期至 ${formatTime(u.planExpiresAt)}` : '永久 Pro')
-      : `Free · 本月 ${u.billableMonthlyCalls.toLocaleString()} / ${(u.effectiveQuota || FREE_QUOTA).toLocaleString()}${u.customMonthlyQuota ? '（自定义额度）' : ''}`;
-    info.appendChild(node('div', 'device-meta', `${quotaDesc} · 设备 ${u.onlineDeviceCount}/${u.deviceCount} · ${u.lastLoginAt ? '上次登录：' + relativeActivityTime(u.lastLoginAt) : '从未登录'}`));
+      ? (u.planExpiresAt ? t('admin.userQuotaProExpiry', { time: formatTime(u.planExpiresAt) }) : t('admin.userQuotaProLifetime'))
+      : t('admin.userQuotaFree', {
+          used: fmtNum(u.billableMonthlyCalls),
+          limit: fmtNum(u.effectiveQuota || FREE_QUOTA),
+          custom: u.customMonthlyQuota ? t('admin.userCustomQuota') : ''
+        });
+    const loginText = u.lastLoginAt ? t('admin.lastLogin', { time: relativeActivityTime(u.lastLoginAt) }) : t('admin.neverLoggedIn');
+    info.appendChild(node('div', 'device-meta', t('admin.userMeta', {
+      quota: quotaDesc,
+      online: u.onlineDeviceCount,
+      total: u.deviceCount,
+      login: loginText
+    })));
     main.appendChild(info);
 
     const actions = node('div', 'device-actions admin-actions');
-    actions.appendChild(button('套餐额度', 'secondary', () => openAdminPlanModal(u)));
-    actions.appendChild(button('断开会话', 'secondary', async () => {
-      if (!await confirmAction('断开用户会话', `确认断开「${u.email || u.id}」的所有控制台与 OAuth 会话？`)) return;
+    actions.appendChild(button(t('admin.btnPlanQuota'), 'secondary', () => openAdminPlanModal(u)));
+    actions.appendChild(button(t('admin.btnForceLogout'), 'secondary', async () => {
+      if (!await confirmAction(t('admin.forceLogoutTitle'), t('admin.forceLogoutDesc', { user: u.email || u.id }))) return;
       const res = await api(`admin/users/${u.id}/force-logout`, {});
-      notice(`已断开该用户的 ${res.revokedSessions} 个会话。`);
+      notice(t('admin.forceLogoutDone', { count: res.revokedSessions }));
       await refreshAdminUsers();
     }));
     if (u.id !== state.currentSession?.userId) {
       const nextStatus = u.status === 'active' ? 'disabled' : 'active';
-      actions.appendChild(button(u.status === 'active' ? '停用' : '启用', u.status === 'active' ? 'danger' : 'primary', async () => {
+      actions.appendChild(button(t(u.status === 'active' ? 'admin.btnDisable' : 'admin.btnEnable'), u.status === 'active' ? 'danger' : 'primary', async () => {
         if (!await confirmAction(
-          u.status === 'active' ? '停用账号' : '启用账号',
-          u.status === 'active'
-            ? `停用后「${u.email || u.id}」将无法登录，已有会话也会立即失效。`
-            : `恢复「${u.email || u.id}」的正常登录权限。`
+          t(u.status === 'active' ? 'admin.disableTitle' : 'admin.enableTitle'),
+          t(u.status === 'active' ? 'admin.disableDesc' : 'admin.enableDesc', { user: u.email || u.id })
         )) return;
         await api(`admin/users/${u.id}/status`, { status: nextStatus });
-        notice(`已${nextStatus === 'disabled' ? '停用' : '启用'}账号「${u.email || u.id}」。`);
+        notice(t('admin.statusChanged', {
+          action: nextStatus === 'disabled' ? t('admin.btnDisable') : t('admin.btnEnable'),
+          user: u.email || u.id
+        }));
         await refreshAdminUsers();
       }));
     }
@@ -376,7 +463,7 @@ export async function refreshAdminCodes() {
     const list = byId('admin-invites-list');
     list.replaceChildren();
     if (!invites.length) {
-      list.appendChild(node('div', 'empty-state', '暂无注册邀请码。'));
+      list.appendChild(node('div', 'empty-state', t('admin.invitesEmpty')));
       return;
     }
     for (const inv of invites) {
@@ -386,17 +473,22 @@ export async function refreshAdminCodes() {
       const title = node('div', 'device-name');
       title.append(
         node('code', '', `${inv.prefix}***`),
-        node('span', 'pill' + (inv.active ? ' online' : inv.revoked ? ' revoked' : ''), inv.revoked ? '已作废' : inv.active ? '有效' : '已用完/过期')
+        node('span', 'pill' + (inv.active ? ' online' : inv.revoked ? ' revoked' : ''), t(inv.revoked ? 'admin.codeRevoked' : inv.active ? 'admin.codeActive' : 'admin.codeExhausted'))
       );
       if (inv.note) title.appendChild(node('span', 'pill', inv.note));
       info.appendChild(title);
-      info.appendChild(node('div', 'device-meta', `已用 ${inv.usedCount}/${inv.maxUses} · ${inv.expiresAt ? '到期 ' + formatTime(inv.expiresAt) : '永久有效'} · 创建人 ${inv.createdByEmail || '系统'}`));
+      info.appendChild(node('div', 'device-meta', t('admin.inviteMeta', {
+        used: inv.usedCount,
+        max: inv.maxUses,
+        expiry: inv.expiresAt ? t('admin.expiryAt', { time: formatTime(inv.expiresAt) }) : t('admin.expiryPerm'),
+        creator: inv.createdByEmail || t('admin.creatorSystem')
+      })));
       main.appendChild(info);
       const actions = node('div', 'device-actions');
       if (!inv.revoked) {
-        actions.appendChild(button('作废', 'danger', async () => {
+        actions.appendChild(button(t('admin.codeRevokeBtn'), 'danger', async () => {
           await api(`admin/invites/${inv.codeHash}/revoke`, {});
-          notice(`已作废邀请码 ${inv.prefix}***。`);
+          notice(t('admin.inviteRevokedNotice', { prefix: inv.prefix }));
           await refreshAdminCodes();
         }));
       }
@@ -410,7 +502,7 @@ export async function refreshAdminCodes() {
   const codeList = byId('admin-redeem-codes-list');
   codeList.replaceChildren();
   if (!codes.length) {
-    codeList.appendChild(node('div', 'empty-state', '暂无 Pro 兑换码。'));
+    codeList.appendChild(node('div', 'empty-state', t('admin.redeemEmpty')));
   } else {
     for (const c of codes) {
       const row = node('div', 'device-row');
@@ -419,18 +511,23 @@ export async function refreshAdminCodes() {
       const title = node('div', 'device-name');
       title.append(
         node('code', '', `${c.prefix}***`),
-        node('span', 'pill', tierLabels[c.tier] || c.tier),
-        node('span', 'pill' + (c.active ? ' online' : c.revoked ? ' revoked' : ''), c.revoked ? '已作废' : c.active ? '有效' : '已用完/过期')
+        node('span', 'pill', getTierLabel(c.tier) || c.tier),
+        node('span', 'pill' + (c.active ? ' online' : c.revoked ? ' revoked' : ''), t(c.revoked ? 'admin.codeRevoked' : c.active ? 'admin.codeActive' : 'admin.codeExhausted'))
       );
       if (c.note) title.appendChild(node('span', 'pill', c.note));
       info.appendChild(title);
-      info.appendChild(node('div', 'device-meta', `已用 ${c.usedCount}/${c.maxUses} · ${c.expiresAt ? '有效期至 ' + formatTime(c.expiresAt) : '长期有效'} · 创建人 ${c.createdByEmail || '系统'}`));
+      info.appendChild(node('div', 'device-meta', t('admin.redeemMeta', {
+        used: c.usedCount,
+        max: c.maxUses,
+        expiry: c.expiresAt ? t('admin.expiryUntil', { time: formatTime(c.expiresAt) }) : t('admin.expiryLong'),
+        creator: c.createdByEmail || t('admin.creatorSystem')
+      })));
       main.appendChild(info);
       const actions = node('div', 'device-actions');
       if (!c.revoked) {
-        actions.appendChild(button('作废', 'danger', async () => {
+        actions.appendChild(button(t('admin.codeRevokeBtn'), 'danger', async () => {
           await api(`admin/redeem-codes/${c.codeHash}/revoke`, {});
-          notice(`已作废兑换码 ${c.prefix}***。`);
+          notice(t('admin.redeemRevokedNotice', { prefix: c.prefix }));
           await refreshAdminCodes();
         }));
       }
@@ -442,7 +539,7 @@ export async function refreshAdminCodes() {
   const redList = byId('admin-redemptions-list');
   redList.replaceChildren();
   if (!redemptions.length) {
-    redList.appendChild(node('div', 'empty-state', '暂无兑换记录。'));
+    redList.appendChild(node('div', 'empty-state', t('admin.redemptionsEmpty')));
   } else {
     for (const r of redemptions) {
       const row = node('div', 'device-row');
@@ -451,11 +548,14 @@ export async function refreshAdminCodes() {
       const title = node('div', 'device-name');
       title.append(
         node('code', '', `${r.codePrefix}***`),
-        node('span', 'pill online', tierLabels[r.tier] || r.tier),
+        node('span', 'pill online', getTierLabel(r.tier) || r.tier),
         node('span', '', r.userEmail || r.userId)
       );
       info.appendChild(title);
-      info.appendChild(node('div', 'device-meta', `兑换于 ${formatTime(r.redeemedAt)} · ${r.newExpiresAt ? '新到期 ' + formatTime(r.newExpiresAt) : '永久有效'}`));
+      info.appendChild(node('div', 'device-meta', t('admin.redemptionMeta', {
+        time: formatTime(r.redeemedAt),
+        expiry: r.newExpiresAt ? t('admin.redemptionNewExpiry', { time: formatTime(r.newExpiresAt) }) : t('admin.expiryPerm')
+      })));
       main.appendChild(info);
       row.appendChild(main);
       redList.appendChild(row);
@@ -475,11 +575,11 @@ export async function refreshAdminFleet() {
     const container = byId('admin-devices-list');
     container.replaceChildren();
     if (!fleet.length) {
-      container.append(q || status ? emptyState('没有符合筛选条件的设备。', () => {
+      container.append(q || status ? emptyState(t('devices.emptyFilter'), () => {
         byId('admin-device-search').value = '';
         byId('admin-device-status').value = '';
         return refreshAdminFleet();
-      }) : emptyState('暂无设备。'));
+      }) : emptyState(t('admin.fleetEmpty')));
       return;
     }
     for (const d of fleet) {
@@ -488,26 +588,35 @@ export async function refreshAdminFleet() {
       const info = node('div', 'device-info');
       const title = node('div', 'device-name');
       title.appendChild(node('span', '', d.name));
-      title.appendChild(node('span', 'pill ' + (d.revoked ? 'revoked' : d.online ? 'online' : ''), d.revoked ? '已停用' : d.online ? '在线' : '离线'));
+      title.appendChild(node('span', 'pill ' + (d.revoked ? 'revoked' : d.online ? 'online' : ''), t(d.revoked ? 'devices.statusRevoked' : d.online ? 'devices.statusOnline' : 'devices.statusOffline')));
       if (d.platform) title.appendChild(node('span', 'pill', platformNames[d.platform] || d.platform));
       if (d.agentVersion) {
         title.appendChild(node('span', 'pill version-pill', `v${d.agentVersion}`));
       } else if (!d.revoked && d.lastSeen) {
-        title.appendChild(node('span', 'pill version-pill', '未上报版本'));
+        title.appendChild(node('span', 'pill version-pill', t('admin.fleetVerUnknown')));
       }
       const verStatus = !d.revoked ? evaluateDeviceVersion(d.agentVersion, state.gatewayVersion, Boolean(d.lastSeen)) : { outdated: false, badgeText: '', status: 'unknown' };
       if (verStatus.outdated && verStatus.badgeText) {
         title.appendChild(node('span', 'pill version-outdated', verStatus.badgeText));
       }
       info.appendChild(title);
-      info.appendChild(node('div', 'device-meta', `所属账号：${d.ownerEmail || d.userId || '未知'} · ID: ${d.id.slice(0, 8)} · ${d.online ? '当前在线' : d.lastSeen ? '上次在线：' + formatTime(d.lastSeen) : '尚未上线'}`));
+      const statusText = d.online
+        ? t('admin.fleetCurrentOnline')
+        : d.lastSeen
+          ? t('devices.lastOnline', { time: formatTime(d.lastSeen) })
+          : t('devices.neverOnline');
+      info.appendChild(node('div', 'device-meta', t('admin.fleetMeta', {
+        owner: d.ownerEmail || d.userId || t('common.unknown'),
+        id: d.id.slice(0, 8),
+        status: statusText
+      })));
       main.appendChild(info);
       const actions = node('div', 'device-actions');
       if (!d.revoked) {
-        actions.appendChild(button('停用设备', 'danger', async () => {
-          if (!await confirmAction('停用设备', `确认停用「${d.ownerEmail || '未知用户'}」的设备「${d.name}」？`)) return;
+        actions.appendChild(button(t('admin.fleetRevokeBtn'), 'danger', async () => {
+          if (!await confirmAction(t('drawer.revokeTitle'), t('admin.fleetRevokeDesc', { owner: d.ownerEmail || t('common.unknown'), name: d.name }))) return;
           await api(`admin/devices/${d.id}/revoke`, {});
-          notice(`已停用设备「${d.name}」。`);
+          notice(t('drawer.revokeDone', { name: d.name }));
           await refreshAdminFleet();
         }));
       }

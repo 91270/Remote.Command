@@ -106,7 +106,7 @@
 </style>
 <section>
   <div class="header">
-    <h2>审阅设备调用</h2>
+    <h2 id="review-heading">审阅设备调用</h2>
     <div class="badges">
       <span id="cap-badge" class="pill" hidden></span>
       <span id="source-badge" class="pill" hidden></span>
@@ -118,7 +118,7 @@
 
   <div id="manual-command-wrap" class="code-block" hidden>
     <div class="code-head">
-      <span>终端命令</span>
+      <span id="manual-command-title">终端命令</span>
       <button id="copy-command" type="button" class="ghost">复制终端命令</button>
     </div>
     <pre id="manual-command"></pre>
@@ -126,7 +126,7 @@
 
   <div id="arguments-wrap" class="code-block" hidden>
     <div class="code-head">
-      <span>调用详情与参数</span>
+      <span id="arguments-title">调用详情与参数</span>
       <button id="copy-args" type="button" class="ghost">复制调用详情</button>
     </div>
     <pre id="arguments"></pre>
@@ -137,7 +137,7 @@
     <button id="cancel" type="button" hidden disabled>取消</button>
   </div>
   <div id="result-wrap" class="code-block" hidden>
-    <div class="code-head"><span>执行结果</span></div>
+    <div class="code-head"><span id="result-title">执行结果</span></div>
     <pre id="result"></pre>
   </div>
 </section>
@@ -150,17 +150,158 @@
   const manualWrap = byId('manual-command-wrap'), manualPre = byId('manual-command');
   const argsWrap = byId('arguments-wrap'), argsPre = byId('arguments');
   const resultWrap = byId('result-wrap'), resultPre = byId('result');
-  let hostOrigin = '*', initialized = false, canCall = false, decided = false, preview;
+  let hostOrigin = '*', hostLocale = null, initialized = false, canCall = false, decided = false, preview;
   let lastOpenAiHeight = 0, lastMcpHeight = 0;
 
-  const capLabels = { read: '读取', write: '写入', exec: '执行命令' };
-  const sourceLabels = {
-    none: ['执行前预览', 'accent'],
-    host_safety: ['AI 客户端拦截', 'warn'],
-    local_command_policy: ['本机命令限制', 'danger'],
-    local_path_policy: ['本机目录限制', 'danger'],
-    local_capability: ['设备权限未开启', 'danger']
+  const I18N = {
+    'zh-CN': {
+      docTitle: 'Remote.Command · 调用审阅',
+      heading: '审阅设备调用',
+      loadingSummary: '正在加载调用详情…',
+      manualTitle: '终端命令',
+      copyCmd: '复制终端命令',
+      argsTitle: '调用详情与参数',
+      copyArgs: '复制调用详情',
+      runOnce: '运行一次',
+      cancelBtn: '取消',
+      resultTitle: '执行结果',
+      capPrefix: '权限：',
+      cap: { read: '读取', write: '写入', exec: '执行命令' },
+      source: {
+        none: ['执行前预览', 'accent'],
+        host_safety: ['AI 客户端拦截', 'warn'],
+        local_command_policy: ['本机命令限制', 'danger'],
+        local_path_policy: ['本机目录限制', 'danger'],
+        local_capability: ['设备权限未开启', 'danger']
+      },
+      copyFallback: '剪贴板受限，已选中文本，请按 Cmd/Ctrl + C 复制。',
+      hostBlocked: 'AI 客户端拦截了这次调用。',
+      localBlocked: '本机规则拒绝了这次调用。',
+      canRunMsg: '在当前设备权限下运行，需要确认的操作将按规则触发审批。',
+      readOnlyMsg: '当前 AI 客户端可以查看这次调用详情。',
+      copiedCmd: '已复制终端命令，请先核对内容。',
+      copiedArgs: '已复制完整调用详情。',
+      waitingResult: '正在等待 AI 客户端返回结果。',
+      cancelledMsg: '已取消这次请求。',
+      cmdBlocked: '设备已拦截此命令，请核对本机设置。',
+      pathBlocked: '设备未允许访问目标路径，请核对路径和审批方式。',
+      callFailed: '调用未完成。',
+      resultReturned: 'AI 客户端已返回结果。'
+    },
+    en: {
+      docTitle: 'Remote.Command · Call Review',
+      heading: 'Review Device Call',
+      loadingSummary: 'Loading call details…',
+      manualTitle: 'Terminal Command',
+      copyCmd: 'Copy Command',
+      argsTitle: 'Call Details & Arguments',
+      copyArgs: 'Copy Details',
+      runOnce: 'Run Once',
+      cancelBtn: 'Cancel',
+      resultTitle: 'Output',
+      capPrefix: 'Permission: ',
+      cap: { read: 'Read', write: 'Write', exec: 'Command' },
+      source: {
+        none: ['Pre-run Preview', 'accent'],
+        host_safety: ['Blocked by AI Client', 'warn'],
+        local_command_policy: ['Blocked by Command Rule', 'danger'],
+        local_path_policy: ['Blocked by Path Policy', 'danger'],
+        local_capability: ['Capability Disabled', 'danger']
+      },
+      copyFallback: 'Clipboard unavailable. Text selected—press Cmd/Ctrl + C to copy.',
+      hostBlocked: 'Blocked by the AI client. ',
+      localBlocked: 'Denied by local device rules. ',
+      canRunMsg: 'Runs under current device permissions. Actions requiring approval will trigger a confirmation prompt.',
+      readOnlyMsg: 'This AI client can inspect the call details above.',
+      copiedCmd: 'Copied terminal command. Verify before running.',
+      copiedArgs: 'Copied call details.',
+      waitingResult: 'Waiting for response from AI client…',
+      cancelledMsg: 'Cancelled request.',
+      cmdBlocked: 'Device blocked this command. Check local configuration.',
+      pathBlocked: 'Device denied access to the target path. Check paths and approval mode.',
+      callFailed: 'Call did not complete.',
+      resultReturned: 'Result returned by AI client.',
+      guidanceFor(srcKey, cap, hasManual) {
+        switch (srcKey) {
+          case 'local_command_policy':
+            return [
+              'This call was blocked by local Remote.Command blockedCommands policy (not OpenAI safety checks) and did not run on the device.',
+              'If needed, review or update your security config under ~/.remote-command on the device, or run the command manually in a local terminal.'
+            ];
+          case 'local_path_policy':
+            return [
+              'This call was blocked by local workspace / allowedDirectories boundaries (not OpenAI safety checks); no target path was read or written.',
+              'Move the target path inside the configured workspace directory, or update allowedDirectories locally on the device and retry.'
+            ];
+          case 'local_capability':
+            return [
+              'The target device does not currently have write / exec permissions authorized for this operation.',
+              'Re-pair the device in the Web console and grant the required capability (read / write / exec).'
+            ];
+          case 'host_safety': {
+            const steps = [
+              'This call was blocked by ChatGPT / OpenAI safety checks before reaching your device; nothing ran locally.',
+              'Explain your intent and context clearly to the AI, or break complex operations into smaller single steps and retry.',
+              'Never pass passwords, API keys, or tokens inline in command arguments, and do not try to encode or obfuscate commands to bypass checks.'
+            ];
+            if (hasManual) {
+              steps.push('If this step is still required and keeps getting blocked, copy the terminal command below, run it locally, and paste the output back into the chat.');
+            }
+            return steps;
+          }
+          default:
+            return cap === 'read'
+              ? ['This call is read-only and executes only within allowed directories inside the local device workspace.']
+              : ['This call modifies files, configuration, or runs commands and still requires manual confirmation on the target device terminal when triggered.'];
+        }
+      }
+    }
   };
+
+  function normalizeHostLocale(raw) {
+    if (typeof raw !== 'string') return null;
+    const v = raw.trim().toLowerCase();
+    if (!v) return null;
+    return v.startsWith('zh') ? 'zh-CN' : 'en';
+  }
+  function detectLocale() {
+    const oai = normalizeHostLocale(window.openai?.locale);
+    if (oai) return oai;
+    const ctx = normalizeHostLocale(hostLocale);
+    if (ctx) return ctx;
+    if (typeof navigator !== 'undefined') {
+      const langs = Array.isArray(navigator.languages) && navigator.languages.length
+        ? navigator.languages
+        : [navigator.language];
+      for (const candidate of langs) {
+        const norm = normalizeHostLocale(candidate);
+        if (norm) return norm;
+      }
+    }
+    return 'zh-CN';
+  }
+  function msg() { return I18N[detectLocale()]; }
+  function applyChromeLocale() {
+    const loc = detectLocale();
+    const m = I18N[loc];
+    if (document.documentElement) document.documentElement.lang = loc;
+    document.title = m.docTitle;
+    const headingEl = byId('review-heading');
+    if (headingEl) headingEl.textContent = m.heading;
+    const manualTitle = byId('manual-command-title');
+    if (manualTitle) manualTitle.textContent = m.manualTitle;
+    const copyCmdBtn = byId('copy-command');
+    if (copyCmdBtn) copyCmdBtn.textContent = m.copyCmd;
+    const argsTitle = byId('arguments-title');
+    if (argsTitle) argsTitle.textContent = m.argsTitle;
+    const copyArgsBtn = byId('copy-args');
+    if (copyArgsBtn) copyArgsBtn.textContent = m.copyArgs;
+    run.textContent = m.runOnce;
+    cancel.textContent = m.cancelBtn;
+    const resTitle = byId('result-title');
+    if (resTitle) resTitle.textContent = m.resultTitle;
+    if (!preview) byId('summary').textContent = m.loadingSummary;
+  }
 
   const send = data => window.parent.postMessage({ jsonrpc: '2.0', ...data }, hostOrigin);
   const notify = (method, params) => send({ method, params });
@@ -203,26 +344,28 @@
       sel.removeAllRanges();
       sel.addRange(range);
     }
-    message.textContent = '剪贴板受限，已选中文本，请按 Cmd/Ctrl + C 复制。';
+    message.textContent = msg().copyFallback;
   }
 
   function showPreview(value) {
     if (decided || value?.status !== 'awaiting_user' || !/^[a-z_]+$/.test(value.tool_name) ||
         !value.arguments || typeof value.arguments !== 'object' || Array.isArray(value.arguments)) return;
+    applyChromeLocale();
+    const m = msg();
     preview = value;
     byId('summary').textContent = value.summary;
 
     const cap = value.capability;
-    if (cap && capLabels[cap]) {
-      capBadge.textContent = '权限：' + capLabels[cap];
+    if (cap && m.cap[cap]) {
+      capBadge.textContent = m.capPrefix + m.cap[cap];
       capBadge.className = 'pill' + (cap === 'read' ? ' ok' : ' warn');
       capBadge.hidden = false;
     }
 
-    const srcKey = value.block_source && sourceLabels[value.block_source]
+    const srcKey = value.block_source && m.source[value.block_source]
       ? value.block_source
       : (value.after_client_error ? 'host_safety' : 'none');
-    const [srcText, srcClass] = sourceLabels[srcKey];
+    const [srcText, srcClass] = m.source[srcKey];
     sourceBadge.textContent = srcText;
     sourceBadge.className = 'pill ' + srcClass;
     sourceBadge.hidden = false;
@@ -238,8 +381,12 @@
     }
 
     guidanceList.replaceChildren();
-    if (Array.isArray(value.guidance) && value.guidance.length > 0) {
-      for (const tip of value.guidance) {
+    let guidanceLines = Array.isArray(value.guidance) ? value.guidance : [];
+    if (typeof m.guidanceFor === 'function' && guidanceLines.some((tip) => /[\u4e00-\u9fa5]/.test(String(tip)))) {
+      guidanceLines = m.guidanceFor(srcKey, cap, Boolean(value.manual_command));
+    }
+    if (guidanceLines.length > 0) {
+      for (const tip of guidanceLines) {
         const li = document.createElement('li');
         li.textContent = String(tip);
         guidanceList.appendChild(li);
@@ -256,10 +403,10 @@
     cancel.disabled = !allowAction;
 
     if (value.after_client_error) {
-      const prefix = srcKey === 'host_safety' ? 'AI 客户端拦截了这次调用。' : '本机规则拒绝了这次调用。';
+      const prefix = srcKey === 'host_safety' ? m.hostBlocked : m.localBlocked;
       message.textContent = prefix + (value.likely_reason || '');
     } else {
-      message.textContent = canCall ? '在当前设备权限下运行，需要确认的操作将按规则触发审批。' : '当前 AI 客户端可以查看这次调用详情。';
+      message.textContent = canCall ? m.canRunMsg : m.readOnlyMsg;
     }
     reportSize();
   }
@@ -272,18 +419,18 @@
     cancel.disabled = true;
   }
 
-  byId('copy-command').addEventListener('click', () => copyFromPre(manualPre, '已复制终端命令，请先核对内容。'));
-  byId('copy-args').addEventListener('click', () => copyFromPre(argsPre, '已复制完整调用详情。'));
+  byId('copy-command').addEventListener('click', () => copyFromPre(manualPre, msg().copiedCmd));
+  byId('copy-args').addEventListener('click', () => copyFromPre(argsPre, msg().copiedArgs));
 
   run.addEventListener('click', () => {
     if (decided || !canCall || preview?.after_client_error !== false) return;
     finish();
-    message.textContent = '正在等待 AI 客户端返回结果。';
+    message.textContent = msg().waitingResult;
     send({ id: 2, method: 'tools/call', params: { name: preview.tool_name, arguments: preview.arguments } });
   });
   cancel.addEventListener('click', () => {
     finish();
-    message.textContent = '已取消这次请求。';
+    message.textContent = msg().cancelledMsg;
   });
 
   window.addEventListener('message', event => {
@@ -293,8 +440,10 @@
     if (!initialized) {
       if (data.id !== 1 || !data.result) return;
       hostOrigin = event.origin && event.origin !== 'null' ? event.origin : '*';
+      hostLocale = data.result.hostContext?.locale ?? null;
       canCall = !!data.result.hostCapabilities?.serverTools;
       initialized = true;
+      applyChromeLocale();
       notify('ui/notifications/initialized');
       reportSize();
     } else if (data.method === 'ui/notifications/tool-result') {
@@ -302,23 +451,26 @@
     } else if ((data.method === 'ui/resource-teardown' || data.method === 'ping') && 'id' in data) {
       send({ id: data.id, result: {} });
     } else if (data.id === 2 && decided) {
+      const m = msg();
       const text = data.error?.message || JSON.stringify(data.result, null, 2);
       resultPre.textContent = text;
       resultWrap.hidden = false;
       if (data.error || data.result?.isError) {
         if (/command not allowed/i.test(text)) {
-          message.textContent = '设备已拦截此命令，请核对本机设置。';
+          message.textContent = m.cmdBlocked;
         } else if (/path not allowed|outside.*workspace/i.test(text)) {
-          message.textContent = '设备未允许访问目标路径，请核对路径和审批方式。';
+          message.textContent = m.pathBlocked;
         } else {
-          message.textContent = '调用未完成。';
+          message.textContent = m.callFailed;
         }
       } else {
-        message.textContent = 'AI 客户端已返回结果。';
+        message.textContent = m.resultReturned;
       }
       reportSize();
     }
   });
+
+  applyChromeLocale();
 
   if (typeof ResizeObserver === 'function' && sectionEl) {
     new ResizeObserver(reportSize).observe(sectionEl);

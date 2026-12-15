@@ -1,4 +1,5 @@
-import { THEME_KEY, labels, auditEventLabels, auditDetailKeyLabels, auditValueLabels, state } from './state.js';
+import { currentIntlLocale, isZh, t } from '../i18n.js';
+import { THEME_KEY, getAuditDetailKeyLabel, getAuditEventLabel, getAuditValueLabel, getTaskStatusLabel, state } from './state.js';
 
 export const byId = id => document.getElementById(id);
 
@@ -49,7 +50,7 @@ export function button(label, className, action) {
   return el;
 }
 
-export function emptyState(message, reset, label = '重置筛选') {
+export function emptyState(message, reset, label = t('common.resetFilter')) {
   const empty = node('div', 'empty-state', message);
   empty.setAttribute('role', 'status');
   if (reset) empty.append(button(label, 'text-button', reset));
@@ -61,7 +62,7 @@ export function renderAuditRows(tbody, rows, { query, reset, includeActor = fals
   if (!rows.length) {
     const td = node('td');
     td.colSpan = 3;
-    td.append(query ? emptyState('没有匹配的日志。', reset, '清空搜索') : emptyState('暂无安全日志。'));
+    td.append(query ? emptyState(t('activity.auditEmptyFilter'), reset, t('common.clearSearch')) : emptyState(t('activity.auditEmpty')));
     const tr = node('tr');
     tr.append(td);
     tbody.append(tr);
@@ -98,7 +99,7 @@ export function notice(message, failed = false, options = {}) {
   const closeBtn = document.createElement('button');
   closeBtn.type = 'button';
   closeBtn.className = 'toast-close';
-  closeBtn.setAttribute('aria-label', '关闭提示');
+  closeBtn.setAttribute('aria-label', t('core.closeToastAria'));
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   svg.setAttribute('viewBox', '0 0 16 16');
   svg.setAttribute('width', '14');
@@ -138,18 +139,23 @@ export async function api(path, data) {
   }
   let response;
   try { response = await fetch('/manage/api/' + path, options); }
-  catch { throw new Error('无法连接服务。请检查网络，刷新后核对操作结果。'); }
+  catch { throw new Error(t('core.errNetwork')); }
   const result = await response.json().catch(() => null);
-  if (!result) throw new Error('服务暂时无法返回数据，请稍后刷新。');
+  if (!result) throw new Error(t('core.errBadResponse'));
   if (!response.ok) {
     if (response.status === 401) unauthorizedHandler();
-    if (response.status === 401) throw new Error('登录已过期，请重新登录。');
-    if (path === 'device-preview' && response.status === 404) throw new Error('找不到有效的配对码，请核对终端中的最新配对码。');
-    if (path === 'device-verify' && response.status === 400) throw new Error('配对失败，请核对设备并重新获取配对码。');
-    if (path.startsWith('tasks/') && response.status === 404) throw new Error('这条调用记录不存在或已过期，请刷新列表。');
-    if (response.status === 429) throw new Error('操作过于频繁，请稍后重试。');
-    const fallback = response.status === 403 ? '没有操作权限，请核对当前账号。' : '请求失败，请稍后刷新并核对结果。';
-    throw new Error(result.error && (path.startsWith('admin/') || /[一-龥]/.test(result.error)) ? result.error : fallback);
+    if (response.status === 401) throw new Error(t('core.errSessionExpired'));
+    if (typeof result.code === 'string') {
+      const codeKey = `api.err.${result.code}`;
+      const mapped = t(codeKey, { seconds: result.retryAfterSec ?? '' });
+      if (mapped !== codeKey) throw new Error(mapped);
+    }
+    if (path === 'device-preview' && response.status === 404) throw new Error(t('core.errCodeNotFound'));
+    if (path === 'device-verify' && response.status === 400) throw new Error(t('core.errVerifyFailed'));
+    if (path.startsWith('tasks/') && response.status === 404) throw new Error(t('core.errTaskNotFound'));
+    if (response.status === 429) throw new Error(t('core.errRateLimited'));
+    const fallback = response.status === 403 ? t('core.errForbidden') : t('core.errGeneric');
+    throw new Error(result.error && (path.startsWith('admin/') || /[\u4e00-\u9fa5]/.test(result.error)) && isZh() ? result.error : (path.startsWith('admin/') && result.error && !isZh() ? result.error : fallback));
   }
   return result;
 }
@@ -160,25 +166,25 @@ export async function act(action) {
 }
 
 export function formatTime(value) {
-  return value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '尚未连接';
+  return value ? new Date(value).toLocaleString(currentIntlLocale(), { hour12: false }) : t('core.notConnected');
 }
 
 export function relativeTime(value) {
-  if (!value) return '从未连接';
+  if (!value) return t('core.neverConnected');
   const diffSec = Math.max(0, Math.floor((Date.now() - new Date(value).getTime()) / 1000));
-  if (diffSec < 60) return '刚刚在线';
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
-  return `${Math.floor(diffSec / 86400)} 天前`;
+  if (diffSec < 60) return t('core.justOnline');
+  if (diffSec < 3600) return t('core.minsAgo', { n: Math.floor(diffSec / 60) });
+  if (diffSec < 86400) return t('core.hoursAgo', { n: Math.floor(diffSec / 3600) });
+  return t('core.daysAgo', { n: Math.floor(diffSec / 86400) });
 }
 
 export function relativeActivityTime(value) {
-  if (!value) return '暂无记录';
+  if (!value) return t('core.noRecord');
   const diffSec = Math.max(0, Math.floor((Date.now() - new Date(value).getTime()) / 1000));
-  if (diffSec < 60) return '刚刚';
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
-  return `${Math.floor(diffSec / 86400)} 天前`;
+  if (diffSec < 60) return t('core.justNow');
+  if (diffSec < 3600) return t('core.minsAgo', { n: Math.floor(diffSec / 60) });
+  if (diffSec < 86400) return t('core.hoursAgo', { n: Math.floor(diffSec / 3600) });
+  return t('core.daysAgo', { n: Math.floor(diffSec / 86400) });
 }
 
 export function clientInitials(label) {
@@ -189,7 +195,10 @@ export function nextMonthResetLabel() {
   const now = new Date();
   const next = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
   const daysLeft = Math.max(1, Math.ceil((next.getTime() - now.getTime()) / 86400000));
-  return { label: `${next.getUTCMonth() + 1}月1日`, daysLeft };
+  const label = isZh()
+    ? t('core.monthDay', { m: next.getUTCMonth() + 1, d: 1 })
+    : new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }).format(next);
+  return { label, daysLeft };
 }
 
 export function formatDuration(ms) {
@@ -210,53 +219,54 @@ export function formatBytes(bytes) {
 }
 
 export function formatUptime(sec) {
-  if (sec === null || sec === undefined || !Number.isFinite(sec)) return '—';
+  if (sec === null || sec === undefined || !Number.isFinite(sec)) return t('common.none');
   const s = Math.max(0, Math.floor(sec));
-  if (s < 60) return `${s} 秒`;
+  if (s < 60) return t('core.sec', { n: s });
   const mins = Math.floor(s / 60);
-  if (mins < 60) return `${mins} 分钟`;
+  if (mins < 60) return t('core.min', { n: mins });
   const hours = Math.floor(mins / 60);
   const remMins = mins % 60;
-  if (hours < 24) return remMins ? `${hours} 小时 ${remMins} 分钟` : `${hours} 小时`;
+  if (hours < 24) return remMins ? t('core.hourMin', { h: hours, m: remMins }) : t('core.hour', { n: hours });
   const days = Math.floor(hours / 24);
   const remHours = hours % 24;
-  return remHours ? `${days} 天 ${remHours} 小时` : `${days} 天`;
+  return remHours ? t('core.dayHour', { d: days, h: remHours }) : t('core.day', { n: days });
 }
 
 export function formatPercent(val) {
-  if (val === null || val === undefined || !Number.isFinite(val)) return '—';
+  if (val === null || val === undefined || !Number.isFinite(val)) return t('common.none');
   return `${val}%`;
 }
 
 export function formatAuditEvent(event) {
-  return auditEventLabels[event] || event || '—';
+  return getAuditEventLabel(event) || t('common.none');
 }
 
 const auditEnumFields = new Set(['role', 'status', 'registrationMode', 'scope', 'tier', 'plan',
   'remoteApprovalMode', 'remoteMode', 'approvalMode']);
 
 export function formatAuditDetails(details) {
-  if (details === null || details === undefined) return '—';
+  if (details === null || details === undefined) return t('common.none');
   if (typeof details !== 'object') return String(details);
   if (Array.isArray(details)) return JSON.stringify(details);
   const entries = Object.entries(details).filter(([, val]) => val !== undefined && val !== null && val !== '');
-  if (!entries.length) return '无附加信息';
+  if (!entries.length) return t('activity.auditNoDetails');
+  const sep = t('audit.kvSep');
   return entries
     .map(([key, val]) => {
-      const label = auditDetailKeyLabels[key] || key;
+      const label = getAuditDetailKeyLabel(key);
       let formatted;
-      if (typeof val === 'boolean') formatted = val ? '是' : '否';
-      else if (key === 'role' && val === 'user') formatted = '普通用户';
-      else if (typeof val === 'string') formatted = auditEnumFields.has(key) && Object.hasOwn(auditValueLabels, val)
-        ? auditValueLabels[val] : val;
+      if (typeof val === 'boolean') formatted = t(val ? 'common.yes' : 'common.no');
+      else if (key === 'role' && val === 'user') formatted = t('settings.roleUser');
+      else if (typeof val === 'string') formatted = auditEnumFields.has(key)
+        ? getAuditValueLabel(val) : val;
       else formatted = JSON.stringify(val);
-      return `${label}：${formatted}`;
+      return `${label}${sep}${formatted}`;
     })
     .join(' · ');
 }
 
 export function statePill(stateName) {
-  return node('span', 'pill ' + stateName, labels[stateName] || stateName);
+  return node('span', 'pill ' + stateName, getTaskStatusLabel(stateName) || stateName);
 }
 
 export function detectOS() {
@@ -266,10 +276,10 @@ export function detectOS() {
   return 'linux';
 }
 
-export async function copyText(text, label = '已复制到剪贴板。') {
+export async function copyText(text, label = t('common.copied')) {
   if (!text) return;
   try { await navigator.clipboard.writeText(text); }
-  catch { throw new Error('无法复制，请允许浏览器访问剪贴板，或手动选择内容复制。'); }
+  catch { throw new Error(t('common.copyError')); }
   notice(label);
 }
 
@@ -290,7 +300,7 @@ export async function confirmAction(title, description, initialName) {
   input.hidden = !renameMode;
   input.value = initialName || '';
   dialog.returnValue = 'cancel';
-  byId('confirm-submit').textContent = renameMode ? '保存名称' : title;
+  byId('confirm-submit').textContent = renameMode ? t('core.saveName') : title;
   dialog.showModal();
   if (renameMode) input.select();
   const result = await new Promise(resolve => dialog.addEventListener('close', () => resolve(dialog.returnValue), { once: true }));
