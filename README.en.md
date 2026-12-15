@@ -1,79 +1,115 @@
 [中文](README.md) · [English](README.en.md)
 
-# Remote.Command
+<div align="center">
 
-[![Latest release](https://img.shields.io/github/v/release/91270/Remote.Command?label=Release&color=135DCC)](https://github.com/91270/Remote.Command/releases/latest)
-[![CI](https://img.shields.io/github/actions/workflow/status/91270/Remote.Command/ci.yml?branch=main&label=CI)](https://github.com/91270/Remote.Command/actions/workflows/ci.yml)
-[![Node.js 24–26](https://img.shields.io/badge/Node.js-24%E2%80%9326-287846?logo=nodedotjs&logoColor=white)](package.json)
-[![Remote MCP](https://img.shields.io/badge/Remote-MCP-495974)](docs/architecture.en.md)
-![Platforms · macOS / Linux / Windows](https://img.shields.io/badge/macOS%20%7C%20Linux%20%7C%20Windows-495974)
+<img src="web/icon.svg" width="56" height="56" alt="Remote.Command" />
+
+<h1>Remote.Command</h1>
+
+<p>
+  <a href="https://github.com/91270/Remote.Command/releases/latest"><img src="https://img.shields.io/github/v/release/91270/Remote.Command?label=Release&color=135DCC&style=flat-square" alt="Latest release" /></a>
+  <a href="https://github.com/91270/Remote.Command/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/91270/Remote.Command/ci.yml?branch=main&label=CI&style=flat-square" alt="CI" /></a>
+  <a href="package.json"><img src="https://img.shields.io/badge/Node.js-24%E2%80%9326-287846?logo=nodedotjs&logoColor=white&style=flat-square" alt="Node.js 24–26" /></a>
+  <a href="docs/architecture.en.md"><img src="https://img.shields.io/badge/Remote-MCP-495974?style=flat-square" alt="Remote MCP" /></a>
+  <img src="https://img.shields.io/badge/macOS%20%7C%20Linux%20%7C%20Windows-495974?style=flat-square" alt="Platforms · macOS / Linux / Windows" />
+</p>
+
+<p>
+  <a href="#install--pair-devices">Install &amp; Pair</a> ·
+  <a href="#connect-chatgpt">Connect ChatGPT</a> ·
+  <a href="#troubleshooting">Troubleshooting</a> ·
+  <a href="#available-tools">Tools</a> ·
+  <a href="#further-reading">Docs</a>
+</p>
+
+</div>
 
 Use ChatGPT to find files on a computer, read code or run commands. The computer connects to your self-hosted gateway over HTTPS. It needs no public IP or inbound ports.
 
-<table>
+<table width="100%">
   <tr>
     <td>
-      <strong>Live Demo</strong> · <a href="https://remote.mcp.592.la/"><strong>remote.mcp.592.la ↗</strong></a><br>
-      Try the web console, device pairing, and connection flow directly without self-hosting.<br><br>
+      <strong>Live Demo</strong> · <a href="https://remote.mcp.592.la/"><code>remote.mcp.592.la</code> ↗</a><br />
+      Try the web console, device pairing, and connection flow directly without self-hosting.
+    </td>
+    <td align="right" valign="middle" width="160">
       <a href="https://remote.mcp.592.la/"><img src="https://img.shields.io/badge/Live%20demo-135DCC?style=for-the-badge" alt="Live demo" /></a>
     </td>
   </tr>
 </table>
 
-**Already have a console URL?** Start with pairing below. To host the service yourself, follow the [deployment guide](docs/production.en.md). For local testing, use the [development guide](docs/development.en.md).
+### Choose Your Starting Point
+
+| Your setup | Start here | Details |
+| --- | --- | --- |
+| **Already have a console URL** | [Install &amp; Pair Devices](#install--pair-devices) | Install the Agent, pair your computer, and connect an AI client |
+| **Hosting your own gateway** | [Production Deployment](docs/production.en.md) | Set up a domain, Google OAuth, and Docker Compose |
+| **Developing or testing locally** | [Development Guide](docs/development.en.md) | Run the gateway, Agent, and test suite on your machine |
+
+---
 
 ## Install & Pair Devices
 
-1. Sign in to the console with Google, for example at `https://mcp.example.com/manage`. Ask your administrator for an invitation code if prompted.
-2. Under **My Devices**, click **+ Add Device** and choose the operating system. By default, closing the terminal takes the computer offline. To keep it connected, select the background service option before installing.
-3. On the computer you want to connect, open a terminal in your project folder and paste the command from the console. Windows users can also download and double-click `remote-windows.cmd`. The installer checks Node.js and downloads a portable runtime if needed.
-4. Check the device name, code and working directory on the pairing page. If no browser opens, choose **Enter Pairing Code** in the console and enter the code from the terminal.
+1. **Sign in to the console**: Open your gateway console (for example `https://mcp.example.com/manage`) and sign in with Google. Ask your administrator for an invitation code if registration is invite-only.
+2. **Generate an install command**: Under **My Devices**, click **+ Add Device** and select the computer's OS. Closing the terminal takes the computer offline by default; enable the background service option first to keep it online.
+3. **Run the installer**: Open a terminal in your project folder on the target computer and paste the command from the console (Windows users can also download and double-click `remote-windows.cmd`). The installer checks Node.js and downloads a portable runtime if needed.
+4. **Verify device details**: Confirm the device name, pairing code, and workspace path on the pairing screen. If the browser does not open automatically, choose **Enter Pairing Code** in the console and paste the short code shown in the terminal.
 
-**Choose an approval mode before authorizing the device.** The form preselects Full Access, which lets operations run outside the working directory too. Choose Ask Every Time to review each operation during your first session.
+> [!IMPORTANT]
+> **Choose an approval mode before authorizing the device.** Pairing preselects Full Access, which runs operations inside and outside the workspace without console confirmation. Select **Ask Every Time** if you want to review every action first.
 
-| Mode | When you need to approve |
+| Mode | When console approval is required |
 | --- | --- |
-| Ask Every Time | Before each file read, write or command |
-| Smart | Risk determines whether you need to approve inside the workspace and trusted folders. You can save some decisions there. Other folders require approval every time |
-| Full Access | No console approval inside or outside the workspace |
+| **Ask Every Time** | Before every file read, write, or command execution |
+| **Smart** | Risk determines approval inside the workspace and trusted folders (supports remembered rules); other folders always require confirmation without saving rules |
+| **Full Access** | No console approval inside or outside the workspace |
 
-Click **Authorize Device** and wait for **Online**. You can change the mode in the device list and review trusted folders and blocked commands under **Settings → Advanced**.
+Click **Authorize Device** and wait for **Online**. You can switch modes later on any device row and inspect trusted folders or blocked commands under **Settings → Advanced**.
 
-The workspace is the default working directory. File tools resolve real paths and protect the Agent's own configuration and credentials. Shell commands run with the permissions of the user running the Agent. To limit access to one project, [run the Agent in Docker](docs/agent-isolation.en.md).
+> [!NOTE]
+> **Workspace & boundaries**: The workspace is the default working directory. File tools resolve real paths and protect the Agent's own configuration and credentials. Shell commands run under the OS user running the Agent. To isolate access to a single project directory, [run the Agent in Docker](docs/agent-isolation.en.md).
+
+---
 
 ## Connect ChatGPT
 
-1. In **My Devices**, find **Connect an AI client** and copy the MCP URL, for example `https://mcp.example.com/mcp`. Everyone on the gateway uses the same URL. The account you authorize determines which devices you can see.
-2. Add a custom MCP connection in ChatGPT, paste the URL and select **OAuth**. Leave the client ID and secret blank.
-3. Check the account and AI client on the consent screen. Approve the connection if both are correct, or deny it to cancel.
-4. Enable Remote.Command in a new conversation and send this request.
+1. **Copy the MCP URL**: In **My Devices**, find **Connect an AI client** and copy the MCP URL (for example `https://mcp.example.com/mcp`). Everyone on the gateway shares this URL; the signed-in Google account determines accessible devices.
+2. **Create a custom connector**: Add a custom MCP connection in ChatGPT, paste the URL, and choose **OAuth**. Leave Client ID and Client Secret blank.
+3. **Approve OAuth consent**: Verify the signed-in account and AI client name on the consent screen, then click **Approve** (or **Deny** if anything looks wrong).
+4. **Verify devices and file reads**: Enable Remote.Command in a new conversation and check your device list first:
 
 > Use Remote.Command to list my online devices. Don't change any files.
 
-Once your computer appears, try reading a file. Name the computer if more than one is online.
+Once your computer appears, verify reading files in your workspace (include the device name when multiple computers are online):
 
 > On my laptop, list the top level of the workspace and read the README. Tell me how to start the project without running any commands.
 
 <details>
-<summary>Connect Claude, Gemini, or other AI clients</summary>
+<summary><strong>Connect Claude, Gemini, or other AI clients</strong></summary>
 
-The gateway permits official Claude and Gemini OAuth callback hosts alongside loopback callbacks out of the box with no extra environment variables. Use the same MCP URL (for example `https://mcp.example.com/mcp`):
+The gateway permits official Claude and Gemini OAuth callback hosts alongside loopback callbacks out of the box with no extra environment variables. Reuse the same MCP URL (for example `https://mcp.example.com/mcp`):
 
-- **Claude**: Open **Settings → Connectors**, add a custom remote connector with your MCP URL, and choose **OAuth** (leave Client ID and Secret blank). Approve consent and enable Remote.Command in chat.
-- **Gemini**: Add a custom remote MCP connector with your MCP URL and choose **OAuth** (compatible with both consumer Gemini and Gemini Enterprise callback hosts), then ask Gemini to list your online devices.
-- **Other clients**: Any MCP client supporting Streamable HTTP and OAuth 2.0 (DCR + PKCE) connects with the same URL.
+| Client | Setup |
+| --- | --- |
+| **Claude** | Open **Settings → Connectors**, add a custom remote connector with your MCP URL, and choose **OAuth** (leave Client ID and Secret blank). Complete Google consent and enable Remote.Command in chat |
+| **Gemini** | Add a custom remote MCP connector with your MCP URL and choose **OAuth** (compatible with consumer Gemini and Gemini Enterprise callbacks), then ask Gemini to list your online devices |
+| **Other clients** | Any MCP client supporting Streamable HTTP and OAuth 2.0 (DCR + PKCE) connects with the same URL |
 
 </details>
+
+---
 
 ## Troubleshooting
 
 | Symptom | First check |
 | --- | --- |
-| Closing the terminal takes the device offline | Replace `status` with `remote` in the full command below or [install a background service](docs/production.en.md#5-agent-installation--background-service) |
-| ChatGPT does not use the tools | Enable Remote.Command in a new conversation and ask for the device list. If it is empty, check the authorized account |
-| A call is waiting for approval | Open the call in the console, check the computer and arguments, then approve or deny. After approval, check the original call instead of submitting it again |
-| A result is uncertain after a disconnect | Inspect the file or process before retrying. The Agent resends saved results when it reconnects |
-| The shell cannot find `remote-command` | Use the full path below. The installer creates a launcher but your shell may not have it on PATH |
+| **Closing the terminal takes the device offline** | Replace `status` with `remote` in the full command below, or [install a background service](docs/production.en.md#5-agent-installation--background-service) |
+| **Device is online, but ChatGPT does not call tools** | Enable Remote.Command in a new chat and ask for the device list; if empty, check that the authorized Google account matches |
+| **A call is waiting for approval** | Open the call in the console, inspect the device and arguments, then approve or deny. After approving, check the original call rather than re-running it |
+| **Result is uncertain after a disconnect** | Inspect the target file or process before retrying; the Agent automatically uploads saved results on reconnect |
+| **Shell cannot find `remote-command`** | Run using the full path below; the installer writes a fixed launcher even if your shell `PATH` has not reloaded |
+
+### Check local status & diagnostics
 
 **macOS / Linux**
 
@@ -87,14 +123,16 @@ The gateway permits official Claude and Gemini OAuth callback hosts alongside lo
 & "$env:USERPROFILE\.remote-command\bin\remote-command.cmd" status
 ```
 
-`status` shows the local version, pairing and service state. Check the console to see whether the device is online. Replace `status` with `remote --report` to export diagnostics.
+`status` shows the active version, pairing state, and background service health. Check the console for live online state. Replace `status` with `remote --report` to export a redacted diagnostic bundle.
 
-## Installation and usage details
+---
+
+## Advanced Usage & Configuration
 
 <details>
-<summary>Install from a terminal or pair a headless computer</summary>
+<summary><strong>Install from a terminal or pair a headless computer</strong></summary>
 
-Replace `mcp.example.com` with your gateway domain. Only run scripts from a gateway you trust.
+Replace `mcp.example.com` with your gateway domain. Only run install scripts from a gateway you trust.
 
 **Windows PowerShell**
 
@@ -108,59 +146,61 @@ irm https://mcp.example.com/install.ps1 | iex
 curl -fsSL https://mcp.example.com/install.sh | bash
 ```
 
-For a first install over SSH, run this from an existing project directory and open the pairing link on another device.
+For a first install over SSH, specify an existing workspace directory and open the printed pairing link in another browser:
 
 ```sh
 curl -fsSL https://mcp.example.com/install.sh | bash -s -- --no-browser --workspace "$PWD"
 ```
 
-Without an explicit workspace, the first run normally uses the current directory. The Agent falls back to `~/RemoteCommand-Workspace` for the home directory, a filesystem root or a location that conflicts with the installation or private files. Later runs use the saved workspace.
+Without `--workspace`, the first run uses the current directory, falling back to `~/RemoteCommand-Workspace` for a home directory, filesystem root, or conflicting installation/private paths. Subsequent runs reuse the saved workspace.
 
 </details>
 
 <details>
-<summary>Run a release package or download server files</summary>
+<summary><strong>Run a release package or download server files</strong></summary>
 
-With Node.js 24–26 and npm installed, download `remote-command-0.9.0.tgz` from [GitHub Releases](https://github.com/91270/Remote.Command/releases/tag/v0.9.0). Run this from the download directory. The first run may need network access to install dependencies.
+With Node.js 24–26 and npm installed, download `remote-command-0.9.0.tgz` from [GitHub Releases](https://github.com/91270/Remote.Command/releases/tag/v0.9.0) and run it from the download directory:
 
 ```sh
 npx --yes --ignore-scripts --package=./remote-command-0.9.0.tgz remote-command remote
 ```
 
-Server administrators can download the [Compose file](https://github.com/91270/Remote.Command/releases/download/v0.9.0/remote-command-0.9.0-compose.yaml) separately. See the [deployment guide](docs/production.en.md) for aaPanel, 1Panel and offline images.
+Server administrators can download the [Compose template](https://github.com/91270/Remote.Command/releases/download/v0.9.0/remote-command-0.9.0-compose.yaml) separately. See [Production and operations](docs/production.en.md) for aaPanel, 1Panel, and offline images.
 
 </details>
 
 <details>
-<summary>Check background tasks, cancel calls or upgrade the Agent</summary>
+<summary><strong>Check background tasks, cancel calls, or upgrade the Agent</strong></summary>
 
-- If a call takes longer than expected, ask the AI client to check `get_tool_result`. Use `cancel_tool_call` to cancel queued calls or calls awaiting approval.
-- Cancelling a request leaves running processes intact. Use the process ID from `start_process` with `read_process_output` to read output or `force_terminate` to stop the process.
-- `review_device_call` only previews the call. Versions with approval cards support in-chat approval and a separate `/approve/<taskId>` page. On v0.8.1 follow the link to the console.
-- Run `remote-command upgrade --check` to check for updates, then `remote-command upgrade` to install. If startup or service checks fail, the Agent rolls back.
-- Minimal Linux distributions may need `procps`. Markdown-to-PDF conversion requires Chrome or Chromium.
+- **Query & cancel**: If a call takes longer than expected, ask the AI client to inspect `get_tool_result`. Use `cancel_tool_call` to cancel queued calls or calls awaiting approval.
+- **Manage running processes**: Cancelling a call leaves running processes intact. Use the process ID from `start_process` with `read_process_output` to read output or `force_terminate` to stop it.
+- **Approval compatibility**: `review_device_call` previews a call only. Card-enabled releases support in-chat approval and `/approve/<taskId>`; on v0.8.1, follow the console link.
+- **Check & upgrade**: Run `remote-command upgrade --check`, then `remote-command upgrade`. Startup or service health failures automatically roll back to the previous version while preserving configuration.
+- **Linux dependencies**: Minimal Linux distributions may require `procps`. Markdown-to-PDF rendering requires Chrome or Chromium.
 
 </details>
 
 <details>
-<summary>Command-line options and manual configuration</summary>
+<summary><strong>Command-line options and configuration reference</strong></summary>
 
-These examples assume the launcher directory is on PATH. You can also use the full path above.
+If the launcher directory is on `PATH`, run these commands directly; otherwise use the full path above:
 
-- `remote-command status` • Displays active version, fixed launcher path, paired device, workspace, and background service state.
-- `remote-command upgrade` • Checks for updates from the Gateway and performs atomic upgrades with health verification and automatic rollback.
-- `remote-command service <install|render|status|start|stop|remove> <CONFIG_PATH>` • Manages the user-level background service.
-- `remote-command --version` • Prints the CLI version.
+| Command | Description |
+| --- | --- |
+| `remote-command status` | Display active version, launcher path, paired device, workspace, and background service state |
+| `remote-command upgrade` | Download and apply updates atomically with health verification and automatic rollback |
+| `remote-command service <install\|render\|status\|start\|stop\|remove> <CONFIG_PATH>` | Manage the user-level background service |
+| `remote-command --version` | Print the Agent CLI version |
 
-Options for `remote-command remote`
+Flags for `remote-command remote`:
 
 | Flag | Description |
 | --- | --- |
 | `--config <PATH>` | Path to config JSON |
 | `--gateway <URL>` | Gateway HTTPS origin on first run |
 | `--workspace <PATH>` | Workspace directory on first run |
-| `-y, --yes` | Accept first-run defaults. A gateway URL is still required |
-| `--install-service` | Register and start user background service after pairing |
+| `-y, --yes` | Accept first-run defaults (a gateway URL is still required) |
+| `--install-service` | Register and start the user background service after pairing |
 | `--no-browser` | Print verification URL and pairing code without launching a browser |
 | `--no-persist-session` | Keep credentials in memory and revoke pairing on clean exit |
 | `--disable-no-sleep` | Disable macOS `caffeinate` while running |
@@ -175,22 +215,22 @@ Options for `remote-command remote`
 
 **Run from source**
 
-Copy [agent.example.json](agent.example.json) to `agent.local.json` and set the gateway URL and paths. Create the workspace first. Keep the repository, configuration file and private state outside it.
+Copy [agent.example.json](agent.example.json) to `agent.local.json` and set your gateway URL and directories. Create the workspace first and keep the repository, config file, and private state outside it.
 
 | Field | Description |
 | --- | --- |
 | `gateway` | Gateway HTTPS origin (e.g. `https://mcp.example.com`) |
 | `workspace` | Absolute path to default workspace directory |
 | `stateDir` | Private Agent state directory outside the workspace (`0700` on Unix) |
-| `allowInsecureLoopback` | Off by default. Enable only for local `http://127.0.0.1` testing |
-| `logToFile` | Write rotating logs to `<stateDir>/logs/` (off by default) |
-| `logTaskPreviews` | Save redacted previews in logs (off by default) |
+| `allowInsecureLoopback` | Off by default; enable only for local `http://127.0.0.1` testing |
+| `logToFile` | Write rotating operational logs to `<stateDir>/logs/` (off by default) |
+| `logTaskPreviews` | Save redacted task previews in logs (off by default) |
 | `noSleep` | Keep macOS awake while running (on by default) |
 | `ripgrep` | Optional path to local `rg` binary |
 | `chromePath` | Optional path to Chrome/Chromium for `write_pdf` |
 | `language` | Optional output language override (`zh-CN` or `en`; auto-detects OS locale with `en` fallback when unset) |
 
-Choose the launcher for your system from the repository root.
+Launch from the repository root:
 
 ```sh
 # macOS / Linux
@@ -202,7 +242,7 @@ Choose the launcher for your system from the repository root.
 .\launch.ps1 agent.local.json
 ```
 
-To build and start manually, run these commands.
+Or build and start manually:
 
 ```sh
 npm ci --include=dev --ignore-scripts
@@ -210,16 +250,16 @@ npm run build
 node dist/agent.js connect agent.local.json
 ```
 
-Check status with `node dist/agent.js status agent.local.json` or export diagnostics with `node dist/agent.js report agent.local.json`. Only run `node dist/agent.js logout agent.local.json` to unpair the device.
-
-Only one Agent instance can use a device identity at a time. If the local tool process exits unexpectedly, the device appears offline while the Agent restarts it.
+Check status with `node dist/agent.js status agent.local.json` or export diagnostics with `node dist/agent.js report agent.local.json`. Only run `node dist/agent.js logout agent.local.json` to unpair the device. Only one Agent instance can hold a device identity at once; if a local tool process exits unexpectedly, the device briefly shows offline while the Agent recovers it.
 
 </details>
 
-## Available tools
+---
+
+## Available Tools
 
 <details>
-<summary>Find a tool by task</summary>
+<summary><strong>Find a tool by task</strong></summary>
 
 | Category | Tools |
 | --- | --- |
@@ -233,12 +273,15 @@ Only one Agent instance can use a device identity at a time. If the local tool p
 
 </details>
 
-## Further reading
+---
+
+## Further Reading
 
 | Task | Guide |
 | --- | --- |
-| Deploy, back up or restore the gateway | [Production and operations](docs/production.en.md) |
+| Deploy, back up or restore the gateway | [Production and operations](docs/production.en.md) · [中文](docs/production.md) |
 | Limit which folders commands can access | [Run the Agent in Docker](docs/agent-isolation.en.md) · [中文](docs/agent-isolation.md) |
-| Test locally | [Development](docs/development.en.md) · [Verification](docs/verification.en.md) |
-| Follow a request to the computer | [Architecture](docs/architecture.en.md) |
+| Follow how requests reach the computer | [Architecture](docs/architecture.en.md) · [中文](docs/architecture.md) |
+| Review Web UI conventions & acceptance | [UI development](docs/ui.en.md) · [中文](docs/ui.md) |
+| Test or debug locally | [Development](docs/development.en.md) · [Verification](docs/verification.en.md) |
 | Review core attribution and licensing | [MIT license](core/LICENSE) · [Local core notice](core/NOTICE.md) |
