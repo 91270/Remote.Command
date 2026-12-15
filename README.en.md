@@ -2,8 +2,6 @@
 
 # Remote.Command
 
-[![Live demo](https://img.shields.io/badge/Live%20demo-135DCC?style=for-the-badge)](https://remote.mcp.592.la/) **[remote.mcp.592.la ↗](https://remote.mcp.592.la/)**
-
 [![Latest release](https://img.shields.io/github/v/release/91270/Remote.Command?label=Release&color=135DCC)](https://github.com/91270/Remote.Command/releases/latest)
 [![CI](https://img.shields.io/github/actions/workflow/status/91270/Remote.Command/ci.yml?branch=main&label=CI)](https://github.com/91270/Remote.Command/actions/workflows/ci.yml)
 [![Node.js 24–26](https://img.shields.io/badge/Node.js-24%E2%80%9326-287846?logo=nodedotjs&logoColor=white)](package.json)
@@ -11,6 +9,16 @@
 ![Platforms · macOS / Linux / Windows](https://img.shields.io/badge/macOS%20%7C%20Linux%20%7C%20Windows-495974)
 
 Use ChatGPT to find files on a computer, read code or run commands. The computer connects to your self-hosted gateway over HTTPS. It needs no public IP or inbound ports.
+
+<table>
+  <tr>
+    <td>
+      <strong>Live Demo</strong> · <a href="https://remote.mcp.592.la/"><strong>remote.mcp.592.la ↗</strong></a><br>
+      Try the web console, device pairing, and connection flow directly without self-hosting.<br><br>
+      <a href="https://remote.mcp.592.la/"><img src="https://img.shields.io/badge/Live%20demo-135DCC?style=for-the-badge" alt="Live demo" /></a>
+    </td>
+  </tr>
+</table>
 
 **Already have a console URL?** Start with pairing below. To host the service yourself, follow the [deployment guide](docs/production.en.md). For local testing, use the [development guide](docs/development.en.md).
 

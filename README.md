@@ -2,8 +2,6 @@
 
 # Remote.Command
 
-[![打开演示站点](https://img.shields.io/badge/%E6%89%93%E5%BC%80%E6%BC%94%E7%A4%BA%E7%AB%99%E7%82%B9-135DCC?style=for-the-badge)](https://remote.mcp.592.la/) **[remote.mcp.592.la ↗](https://remote.mcp.592.la/)**
-
 [![最新版本](https://img.shields.io/github/v/release/91270/Remote.Command?label=Release&color=135DCC)](https://github.com/91270/Remote.Command/releases/latest)
 [![CI](https://img.shields.io/github/actions/workflow/status/91270/Remote.Command/ci.yml?branch=main&label=CI)](https://github.com/91270/Remote.Command/actions/workflows/ci.yml)
 [![Node.js 24–26](https://img.shields.io/badge/Node.js-24%E2%80%9326-287846?logo=nodedotjs&logoColor=white)](package.json)
@@ -11,6 +9,16 @@
 ![支持平台 · macOS / Linux / Windows](https://img.shields.io/badge/macOS%20%7C%20Linux%20%7C%20Windows-495974)
 
 Remote.Command 让 ChatGPT 在你的电脑上查找文件、阅读代码或运行命令。电脑会主动连接你指定的网关，不需要公网 IP，也不用开放入站端口。
+
+<table>
+  <tr>
+    <td>
+      <strong>演示站点</strong> · <a href="https://remote.mcp.592.la/"><strong>remote.mcp.592.la ↗</strong></a><br>
+      无需自行部署，可直接登录控制台并体验设备配对与连接流程。<br><br>
+      <a href="https://remote.mcp.592.la/"><img src="https://img.shields.io/badge/%E6%89%93%E5%BC%80%E6%BC%94%E7%A4%BA%E7%AB%99%E7%82%B9-135DCC?style=for-the-badge" alt="打开演示站点" /></a>
+    </td>
+  </tr>
+</table>
 
 **已有控制台地址？** 从下面的配对步骤开始。如果你要自己搭建服务，请先读[部署指南](docs/production.md)。开发者可以[在本机运行网关](docs/development.md)。
 
