@@ -103,6 +103,32 @@
   button.primary { background: var(--action); color: #fff; border-color: transparent; box-shadow: inset 0 1px 0 rgb(255 255 255 / 14%), var(--shadow-xs); }
   button.primary:enabled:hover { background: var(--accent-hover); }
   button.ghost { padding: 3px 10px; min-height: 28px; font-size: 11.5px; background: var(--surface); }
+  button.copy-icon-btn {
+    width: 28px;
+    height: 28px;
+    min-height: 28px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    color: var(--text-secondary);
+  }
+  button.copy-icon-btn:enabled:hover {
+    background: var(--surface-subtle);
+    border-color: var(--border-strong);
+    color: var(--text);
+  }
+  button.copy-icon-btn .icon-check { display: none; }
+  button.copy-icon-btn.is-copied {
+    color: var(--green);
+    border-color: var(--green);
+    background: var(--green-soft);
+  }
+  button.copy-icon-btn.is-copied .icon-copy { display: none; }
+  button.copy-icon-btn.is-copied .icon-check { display: block; }
 </style>
 <section>
   <div class="header">
@@ -119,7 +145,10 @@
   <div id="manual-command-wrap" class="code-block" hidden>
     <div class="code-head">
       <span id="manual-command-title">终端命令</span>
-      <button id="copy-command" type="button" class="ghost">复制终端命令</button>
+      <button id="copy-command" type="button" class="copy-icon-btn" aria-label="复制终端命令" title="复制终端命令">
+        <svg class="icon-copy" viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.4"/><path d="M10.5 5.5V3.5A1.5 1.5 0 0 0 9 2H3.5A1.5 1.5 0 0 0 2 3.5V9a1.5 1.5 0 0 0 1.5 1.5h2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+        <svg class="icon-check" viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
     </div>
     <pre id="manual-command"></pre>
   </div>
@@ -127,7 +156,10 @@
   <div id="arguments-wrap" class="code-block" hidden>
     <div class="code-head">
       <span id="arguments-title">调用详情与参数</span>
-      <button id="copy-args" type="button" class="ghost">复制调用详情</button>
+      <button id="copy-args" type="button" class="copy-icon-btn" aria-label="复制调用详情" title="复制调用详情">
+        <svg class="icon-copy" viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.4"/><path d="M10.5 5.5V3.5A1.5 1.5 0 0 0 9 2H3.5A1.5 1.5 0 0 0 2 3.5V9a1.5 1.5 0 0 0 1.5 1.5h2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+        <svg class="icon-check" viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
     </div>
     <pre id="arguments"></pre>
   </div>
@@ -291,11 +323,17 @@
     const manualTitle = byId('manual-command-title');
     if (manualTitle) manualTitle.textContent = m.manualTitle;
     const copyCmdBtn = byId('copy-command');
-    if (copyCmdBtn) copyCmdBtn.textContent = m.copyCmd;
+    if (copyCmdBtn) {
+      copyCmdBtn.setAttribute('aria-label', m.copyCmd);
+      copyCmdBtn.setAttribute('title', m.copyCmd);
+    }
     const argsTitle = byId('arguments-title');
     if (argsTitle) argsTitle.textContent = m.argsTitle;
     const copyArgsBtn = byId('copy-args');
-    if (copyArgsBtn) copyArgsBtn.textContent = m.copyArgs;
+    if (copyArgsBtn) {
+      copyArgsBtn.setAttribute('aria-label', m.copyArgs);
+      copyArgsBtn.setAttribute('title', m.copyArgs);
+    }
     run.textContent = m.runOnce;
     cancel.textContent = m.cancelBtn;
     const resTitle = byId('result-title');
@@ -327,13 +365,24 @@
     }
   }
 
-  async function copyFromPre(preEl, okMessage) {
+  function flashCopyBtn(btn) {
+    if (!btn) return;
+    if (btn._copiedTimer) clearTimeout(btn._copiedTimer);
+    btn.classList.add('is-copied');
+    btn._copiedTimer = setTimeout(() => {
+      btn.classList.remove('is-copied');
+      btn._copiedTimer = null;
+    }, 1800);
+  }
+
+  async function copyFromPre(preEl, okMessage, btn) {
     const text = preEl.textContent || '';
     if (!text) return;
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
         await navigator.clipboard.writeText(text);
         message.textContent = okMessage;
+        flashCopyBtn(btn);
         return;
       }
     } catch { /* fallback to selection */ }
@@ -419,8 +468,8 @@
     cancel.disabled = true;
   }
 
-  byId('copy-command').addEventListener('click', () => copyFromPre(manualPre, msg().copiedCmd));
-  byId('copy-args').addEventListener('click', () => copyFromPre(argsPre, msg().copiedArgs));
+  byId('copy-command').addEventListener('click', event => copyFromPre(manualPre, msg().copiedCmd, event.currentTarget));
+  byId('copy-args').addEventListener('click', event => copyFromPre(argsPre, msg().copiedArgs, event.currentTarget));
 
   run.addEventListener('click', () => {
     if (decided || !canCall || preview?.after_client_error !== false) return;

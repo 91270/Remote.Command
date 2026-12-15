@@ -24,7 +24,13 @@
 
 </div>
 
-Remote.Command 让 ChatGPT 在你的电脑上查找文件、阅读代码或运行命令。电脑会主动连接你指定的网关，不需要公网 IP，也不用开放入站端口。
+<br />
+
+Remote.Command 让 ChatGPT 在你的电脑上查找文件、阅读代码或运行命令。
+
+电脑会主动连接你指定的网关，不需要公网 IP，也不用开放入站端口。
+
+<br />
 
 ### 选择入口
 
@@ -35,17 +41,26 @@ Remote.Command 让 ChatGPT 在你的电脑上查找文件、阅读代码或运�
 | **需要自行搭建网关** | [生产部署与运维](docs/production.md) | 准备公网域名、Google OAuth 与 Docker Compose |
 | **参与开发或本机调试** | [本地开发指南](docs/development.md) | 在本机运行网关、Agent 与自动化测试 |
 
+<br />
+
 ---
 
 ## 安装并配对设备
 
 1. **登录控制台**：使用 Google 账号登录网关控制台（例如 `https://mcp.example.com/manage`）。若首次注册需要邀请码，请联系管理员获取。
+
 2. **获取安装命令**：在「我的设备」点击 **+ 添加设备**，选择电脑的操作系统。默认情况下关闭终端后设备会离线；若需持续在线，先勾选「注册为后台常驻服务」。
+
 3. **在目标电脑安装并启动**：进入项目目录，粘贴控制台生成的安装命令（Windows 用户也可下载并双击 `remote-windows.cmd`）。安装程序会自动检查 Node.js 版本并在需要时下载便携运行时。
+
 4. **核对设备信息**：确认配对页显示的设备名称、短码与工作区路径。若浏览器未自动打开，可在控制台点击「输入配对码」，手动填入终端输出的短码。
+
+<br />
 
 > [!IMPORTANT]
 > **授权前先选审批方式。** 配对页默认选中「完全访问」，工作区以外的操作也无需在控制台确认。若希望每次都先确认，请选择「请求批准」。
+
+<br />
 
 | 审批方式 | 何时需要你在控制台确认 |
 | --- | --- |
@@ -53,18 +68,29 @@ Remote.Command 让 ChatGPT 在你的电脑上查找文件、阅读代码或运�
 | **帮我审批** | 工作区和本机信任目录内按风险判断，支持记住规则；其他目录每次均需确认，且不记住规则 |
 | **完全访问** | 工作区内外均无需在控制台确认 |
 
-点击 **授权设备**，等待状态变为「在线」即可开始连接 AI 客户端。后续可随时在设备行修改审批方式，或在「设置 → 高级设置」中查看信任目录与拦截命令。
+<br />
+
+点击 **授权设备**，等待状态变为「在线」即可开始连接 AI 客户端。
+
+后续可随时在设备行修改审批方式，或在「设置 → 高级设置」中查看信任目录与拦截命令。
+
+<br />
 
 > [!NOTE]
 > **工作区与安全边界**：工作区为默认操作目录。文件工具会解析真实路径，并保护设备端自身的配置与凭据；终端命令以当前启动进程的操作系统用户身份运行。如需进一步隔离单项目目录，请参阅 [Docker 隔离工作区](docs/agent-isolation.md)。
+
+<br />
 
 ---
 
 ## 连接 ChatGPT
 
 1. **复制 MCP 地址**：在「我的设备」的「连接 AI 客户端」区域点击「复制 MCP 地址」（例如 `https://mcp.example.com/mcp`）。同一网关共用同一个地址，访问权限由授权时登录的账号决定。
+
 2. **添加自定义连接器**：在 ChatGPT 中添加自定义 MCP 连接，粘贴上述地址并选择 **OAuth**，无需填写 Client ID 或 Secret。
+
 3. **确认 OAuth 授权**：在授权页核对当前账号与 AI 客户端信息，确认无误后点击「确认授权」；若信息不符，点击「拒绝授权」。
+
 4. **验证可用设备与文件读取**：新建对话并启用 Remote.Command，先确认设备列表，再测试读取工作区文件：
 
 > 使用 Remote.Command 列出我当前在线的设备，不要修改任何文件。
@@ -72,6 +98,8 @@ Remote.Command 让 ChatGPT 在你的电脑上查找文件、阅读代码或运�
 当列表出现目标设备后，可继续验证项目文件读取（多台设备在线时请注明设备名称）：
 
 > 在我的笔记本上列出工作区第一层的文件，读一下 README，告诉我这个项目怎么启动。先不要运行命令。
+
+<br />
 
 <details>
 <summary><strong>连接 Claude、Gemini 或其他 AI 客户端</strong></summary>
@@ -81,10 +109,12 @@ Remote.Command 让 ChatGPT 在你的电脑上查找文件、阅读代码或运�
 | 客户端 | 接入方式 |
 | --- | --- |
 | **Claude** | 在「设置 → 连接器」中添加自定义远程连接器，粘贴 MCP 地址并选择 **OAuth**（留空 Client ID / Secret），完成 Google 授权后在对话中启用 |
-| **Gemini** | 在自定义 MCP 连接器中填写 MCP 地址并选择 **OAuth**（兼容消费端与 Gemini Enterprise 回调），授权后即可在对话中调用 |
+| **Gemini** | 个人账号请通过 **Gemini CLI** 在 `~/.gemini/settings.json` 的 `mcpServers` 中填写 MCP 地址并启用 OAuth；企业版由管理员在 **Google Cloud Console → Gemini Enterprise → Data stores → Custom MCP Server** 中配置（个人版 `gemini.google.com` 网页端暂未提供自定义远程 MCP 入口） |
 | **其他客户端** | 任意支持 MCP Streamable HTTP 与 OAuth 2.0（DCR + PKCE）的客户端均使用同一 MCP 地址接入 |
 
 </details>
+
+<br />
 
 ---
 
@@ -97,6 +127,8 @@ Remote.Command 让 ChatGPT 在你的电脑上查找文件、阅读代码或运�
 | **调用停在「待审批」** | 前往控制台查看调用详情，核对设备与参数后批准或拒绝；批准后查询原任务，避免重复提交 |
 | **断线后显示「结果未确认」** | 先检查目标文件或进程状态再决定是否重试；设备重连后会自动补传已保存的结果 |
 | **终端提示找不到 `remote-command`** | 使用下方完整路径执行；安装程序会生成固定启动入口，当前 shell 未必已刷新 `PATH` |
+
+<br />
 
 ### 查看本机状态与诊断
 
@@ -112,7 +144,11 @@ Remote.Command 让 ChatGPT 在你的电脑上查找文件、阅读代码或运�
 & "$env:USERPROFILE\.remote-command\bin\remote-command.cmd" status
 ```
 
-`status` 会输出当前运行版本、配对信息与后台服务状态；设备实际在线情况以控制台为准。需要进一步排查时，可将末尾的 `status` 替换为 `remote --report` 导出诊断摘要。
+`status` 会输出当前运行版本、配对信息与后台服务状态；设备实际在线情况以控制台为准。
+
+需要进一步排查时，可将末尾的 `status` 替换为 `remote --report` 导出诊断摘要。
+
+<br />
 
 ---
 
@@ -141,9 +177,13 @@ curl -fsSL https://mcp.example.com/install.sh | bash
 curl -fsSL https://mcp.example.com/install.sh | bash -s -- --no-browser --workspace "$PWD"
 ```
 
-首次运行未显式指定 `--workspace` 时默认使用当前目录；若当前目录为用户主目录、磁盘根目录或与程序自身目录冲突，将自动改用 `~/RemoteCommand-Workspace`。已有配置时重启会沿用既有工作区。
+首次运行未显式指定 `--workspace` 时默认使用当前目录；若当前目录为用户主目录、磁盘根目录或与程序自身目录冲突，将自动改用 `~/RemoteCommand-Workspace`。
+
+已有配置时，重新启动会沿用既有工作区。
 
 </details>
+
+<br />
 
 <details>
 <summary><strong>使用发布包临时运行，或下载服务器部署文件</strong></summary>
@@ -158,16 +198,24 @@ npx --yes --ignore-scripts --package=./remote-command-0.9.0.tgz remote-command r
 
 </details>
 
+<br />
+
 <details>
 <summary><strong>查看后台任务、取消调用或升级客户端</strong></summary>
 
 - **查询与取消调用**：超时未拿到输出时，可让 AI 调用 `get_tool_result` 查询原任务结果；`cancel_tool_call` 用于取消排队中或待审批的任务。
+
 - **管理已启动进程**：取消任务不会终止已运行的进程。可通过 `start_process` 返回的进程编号配合 `read_process_output` 读取输出，或用 `force_terminate` 结束进程。
+
 - **审批方式兼容说明**：`review_device_call` 仅作预览；支持审批卡片的版本支持对话内确认与独立审批页 `/approve/<taskId>`，旧版 v0.8.1 请按提示前往控制台审批。
+
 - **检查与升级**：执行 `remote-command upgrade --check` 检查新版本，确认后执行 `remote-command upgrade`。若新版本启动或服务检查失败，会自动回退并保留配对配置。
+
 - **Linux 依赖提示**：精简版 Linux 建议安装 `procps`；使用 Markdown 转 PDF 能力需要本机具备 Chrome 或 Chromium。
 
 </details>
+
+<br />
 
 <details>
 <summary><strong>命令行参数与配置文件说明</strong></summary>
@@ -204,7 +252,9 @@ npx --yes --ignore-scripts --package=./remote-command-0.9.0.tgz remote-command r
 
 **从源码运行**
 
-复制 [agent.example.json](agent.example.json) 为 `agent.local.json` 并填写网关地址与路径。工作区须提前创建，且不可包含代码仓库、配置文件或私有状态目录。
+复制 [agent.example.json](agent.example.json) 为 `agent.local.json` 并填写网关地址与路径。
+
+工作区须提前创建，且不可包含代码仓库、配置文件或私有状态目录。
 
 | 字段 | 说明 |
 | --- | --- |
@@ -241,9 +291,13 @@ npm run build
 node dist/agent.js connect agent.local.json
 ```
 
-查询状态可执行 `node dist/agent.js status agent.local.json`，导出诊断可执行 `node dist/agent.js report agent.local.json`；仅在需要解除配对时执行 `node dist/agent.js logout agent.local.json`。同一设备身份只能运行一个实例，本地工具进程意外退出时会短暂显示「离线」并由程序自动恢复。
+查询状态可执行 `node dist/agent.js status agent.local.json`，导出诊断可执行 `node dist/agent.js report agent.local.json`；仅在需要解除配对时执行 `node dist/agent.js logout agent.local.json`。
+
+同一设备身份只能运行一个实例，本地工具进程意外退出时会短暂显示「离线」并由程序自动恢复。
 
 </details>
+
+<br />
 
 ---
 
@@ -263,6 +317,8 @@ node dist/agent.js connect agent.local.json
 | **远程设备与任务** | `list_devices`、`select_device`、`who_am_i`、`get_tool_result`、`cancel_tool_call`、`list_remote_tool_calls`、`review_device_call`、`show_approval_card`、`shutdown` |
 
 </details>
+
+<br />
 
 ---
 

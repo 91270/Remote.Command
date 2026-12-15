@@ -856,6 +856,20 @@ test('dashboard browser behavior (#36): isolate new device B from online device 
     // 1. Open "+ 添加设备" while Device A flaps offline->online and executes a call: wizard must NOT close early
     await cdp.evalJs('document.getElementById("new-device").click()');
     await cdp.waitFor('document.getElementById("start-device-dialog").open', 'add device dialog opened');
+    const cmdCopyMetrics = await cdp.evalJs(`(() => {
+      const codeEl = document.getElementById("device-start-sh");
+      const btnEl = document.getElementById("copy-device-sh");
+      return {
+        whiteSpace: getComputedStyle(codeEl).whiteSpace,
+        height: codeEl.getBoundingClientRect().height,
+        hasIcon: Boolean(btnEl.querySelector("svg.icon-copy")),
+        ariaLabel: btnEl.getAttribute("aria-label")
+      };
+    })()`);
+    assert.equal(cmdCopyMetrics.whiteSpace, 'nowrap');
+    assert.ok(cmdCopyMetrics.height <= 36, `Expected single-line command height <= 36, got ${cmdCopyMetrics.height}`);
+    assert.equal(cmdCopyMetrics.hasIcon, true);
+    assert.equal(cmdCopyMetrics.ariaLabel, '复制命令');
     store.markOffline(devA.id, bootA);
     const bootA2 = randomUUID();
     store.sync(devA.id, bootA2, 'darwin', [], { agentVersion: '1.0.0' }, true, undefined, '1.0.0', 1);
@@ -1071,7 +1085,7 @@ test('dashboard browser bilingual flow: auto-detects en, switches live zh-CN <->
 
     // 2. Console auto-detects English, renders aligned 3-column device buttons & zero overflow across 1440/390/320
     await cdp.send('Page.navigate', { url: origin + '/manage' });
-    await cdp.waitFor('!document.getElementById("app-view").hidden && document.getElementById("page-title").textContent === "My Devices"', 'console auto-detects English');
+    await cdp.waitFor('!document.getElementById("app-view").hidden && document.getElementById("page-title").textContent === "My Devices" && document.getElementById("devices").textContent.includes("MacBook Pro Work")', 'console auto-detects English');
 
     const deviceRowLayout = await cdp.evalJs(`(() => {
       const item = Array.from(document.querySelectorAll('#devices .device-item')).find(el => el.textContent.includes('MacBook Pro Work'));

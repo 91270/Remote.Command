@@ -611,8 +611,9 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 7px 10px;
+  gap: 8px;
+  flex-wrap: nowrap;
+  padding: 6px 6px 6px 12px;
   border-radius: var(--radius-sm);
   background: var(--surface);
   border: 1px solid var(--border);
@@ -624,6 +625,15 @@
   color: var(--text);
   overflow-wrap: anywhere;
   word-break: normal;
+}
+.policy-path-row .policy-path-code {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow-x: auto;
+  overflow-wrap: normal;
+  scrollbar-width: thin;
+  padding: 3px 0;
 }
 .policy-dir-list {
   display: flex;
@@ -775,6 +785,41 @@
   color: var(--text);
   line-height: 1.5;
 }
+.copy-field.cmd-copy-field {
+  flex-wrap: nowrap;
+  gap: 8px;
+  padding: 6px 6px 6px 12px;
+}
+.copy-field.cmd-copy-field code {
+  min-width: 0;
+  white-space: nowrap;
+  overflow-x: auto;
+  overflow-wrap: normal;
+  scrollbar-width: thin;
+  padding: 3px 0;
+}
+.copy-icon-btn {
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-secondary);
+  box-shadow: var(--shadow-xs);
+}
+.copy-icon-btn:hover:not(:disabled) {
+  background: var(--surface);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+.copy-icon-btn .icon-check { display: none; }
+.copy-icon-btn.is-copied {
+  color: var(--green);
+  border-color: var(--green-border);
+  background: var(--green-soft);
+}
+.copy-icon-btn.is-copied .icon-copy { display: none; }
+.copy-icon-btn.is-copied .icon-check { display: block; }
 
 /* --- KPI & Usage Chart --- */
 .kpi-grid {
@@ -1023,6 +1068,7 @@ dialog {
   box-shadow: var(--shadow-lg);
 }
 dialog.wide-dialog { max-width: 680px; }
+dialog#start-device-dialog { max-width: 600px; }
 dialog.pairing-dialog { max-width: 500px; padding: 22px 24px; }
 .pairing-dialog .code-field-head { margin: 10px 0 8px; }
 .pairing-dialog .code-slots input.code-slot { height: 40px; font-size: 16px; }
@@ -1162,13 +1208,18 @@ dialog::backdrop { background: rgb(10 14 23 / 52%); }
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: nowrap;
   gap: 10px;
-  padding: 9px 12px;
+  padding: 9px 10px 9px 12px;
   border-radius: var(--radius);
   background: var(--surface);
   border: 1px solid var(--border);
   margin-top: 8px;
   font-size: 13px;
+}
+.prompt-chip span {
+  flex: 1;
+  min-width: 0;
 }
 
 .prompt-grid {
@@ -1575,9 +1626,11 @@ dialog::backdrop { background: rgb(10 14 23 / 52%); }
   .quota-banner, .policy-drawer-footer, .policy-drawer-footer-actions, .stepper, .dialog-heading { flex-wrap: wrap; }
   .stepper { gap: 6px; }
   .step-sep { display: none; }
-  .copy-field, .prompt-chip { flex-wrap: wrap; }
-  .copy-field code, .prompt-chip span { flex: 1 1 175px; }
-  .copy-field button, .prompt-chip button { margin-left: auto; }
+  .copy-field { flex-wrap: wrap; }
+  .copy-field.cmd-copy-field, .prompt-chip { flex-wrap: nowrap; }
+  .copy-field code { flex: 1 1 175px; }
+  .copy-field.cmd-copy-field code { flex: 1 1 0; }
+  .copy-field button { margin-left: auto; }
   .table-wrap table, .table-wrap tbody { display: block; }
   .table-wrap thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .table-wrap tr {
@@ -1656,4 +1709,11 @@ dialog::backdrop { background: rgb(10 14 23 / 52%); }
   .devices-section .heading-actions button { flex: auto; }
   .device-actions button:not(.approval-option), .seg-btn { padding-inline: 7px; }
   .kpi-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (pointer: coarse) {
+  .copy-icon-btn {
+    width: var(--control);
+    height: var(--control);
+    min-height: var(--control);
+  }
 }

@@ -276,6 +276,69 @@ export function detectOS() {
   return 'linux';
 }
 
+export function flashCopied(btn) {
+  if (!btn) return;
+  if (btn._copiedTimer) clearTimeout(btn._copiedTimer);
+  btn.classList.add('is-copied');
+  btn._copiedTimer = setTimeout(() => {
+    btn.classList.remove('is-copied');
+    btn._copiedTimer = null;
+  }, 1800);
+}
+
+export function copyIconButton(label, onCopy) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'icon-button copy-icon-btn';
+  btn.setAttribute('aria-label', label);
+  btn.setAttribute('title', label);
+
+  const ns = 'http://www.w3.org/2000/svg';
+  const copySvg = document.createElementNS(ns, 'svg');
+  copySvg.setAttribute('class', 'icon-copy');
+  copySvg.setAttribute('viewBox', '0 0 16 16');
+  copySvg.setAttribute('width', '15');
+  copySvg.setAttribute('height', '15');
+  copySvg.setAttribute('fill', 'none');
+  copySvg.setAttribute('aria-hidden', 'true');
+  const rect = document.createElementNS(ns, 'rect');
+  rect.setAttribute('x', '5.5');
+  rect.setAttribute('y', '5.5');
+  rect.setAttribute('width', '8');
+  rect.setAttribute('height', '8');
+  rect.setAttribute('rx', '1.5');
+  rect.setAttribute('stroke', 'currentColor');
+  rect.setAttribute('stroke-width', '1.4');
+  const clipPath = document.createElementNS(ns, 'path');
+  clipPath.setAttribute('d', 'M10.5 5.5V3.5A1.5 1.5 0 0 0 9 2H3.5A1.5 1.5 0 0 0 2 3.5V9a1.5 1.5 0 0 0 1.5 1.5h2');
+  clipPath.setAttribute('stroke', 'currentColor');
+  clipPath.setAttribute('stroke-width', '1.4');
+  clipPath.setAttribute('stroke-linecap', 'round');
+  copySvg.append(rect, clipPath);
+
+  const checkSvg = document.createElementNS(ns, 'svg');
+  checkSvg.setAttribute('class', 'icon-check');
+  checkSvg.setAttribute('viewBox', '0 0 16 16');
+  checkSvg.setAttribute('width', '15');
+  checkSvg.setAttribute('height', '15');
+  checkSvg.setAttribute('fill', 'none');
+  checkSvg.setAttribute('aria-hidden', 'true');
+  const checkPath = document.createElementNS(ns, 'path');
+  checkPath.setAttribute('d', 'M3.5 8.5 6.5 11.5 12.5 4.5');
+  checkPath.setAttribute('stroke', 'currentColor');
+  checkPath.setAttribute('stroke-width', '1.6');
+  checkPath.setAttribute('stroke-linecap', 'round');
+  checkPath.setAttribute('stroke-linejoin', 'round');
+  checkSvg.appendChild(checkPath);
+
+  btn.append(copySvg, checkSvg);
+  btn.addEventListener('click', () => act(async () => {
+    await onCopy();
+    flashCopied(btn);
+  }));
+  return btn;
+}
+
 export async function copyText(text, label = t('common.copied')) {
   if (!text) return;
   try { await navigator.clipboard.writeText(text); }

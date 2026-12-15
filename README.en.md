@@ -24,7 +24,13 @@
 
 </div>
 
-Use ChatGPT to find files on a computer, read code or run commands. The computer connects to your self-hosted gateway over HTTPS. It needs no public IP or inbound ports.
+<br />
+
+Use ChatGPT to find files on a computer, read code or run commands.
+
+The computer connects to your self-hosted gateway over HTTPS. It needs no public IP or inbound ports.
+
+<br />
 
 ### Choose Your Starting Point
 
@@ -35,17 +41,26 @@ Use ChatGPT to find files on a computer, read code or run commands. The computer
 | **Hosting your own gateway** | [Production Deployment](docs/production.en.md) | Set up a domain, Google OAuth, and Docker Compose |
 | **Developing or testing locally** | [Development Guide](docs/development.en.md) | Run the gateway, Agent, and test suite on your machine |
 
+<br />
+
 ---
 
 ## Install & Pair Devices
 
 1. **Sign in to the console**: Open your gateway console (for example `https://mcp.example.com/manage`) and sign in with Google. Ask your administrator for an invitation code if registration is invite-only.
+
 2. **Generate an install command**: Under **My Devices**, click **+ Add Device** and select the computer's OS. Closing the terminal takes the computer offline by default; enable the background service option first to keep it online.
+
 3. **Run the installer**: Open a terminal in your project folder on the target computer and paste the command from the console (Windows users can also download and double-click `remote-windows.cmd`). The installer checks Node.js and downloads a portable runtime if needed.
+
 4. **Verify device details**: Confirm the device name, pairing code, and workspace path on the pairing screen. If the browser does not open automatically, choose **Enter Pairing Code** in the console and paste the short code shown in the terminal.
+
+<br />
 
 > [!IMPORTANT]
 > **Choose an approval mode before authorizing the device.** Pairing preselects Full Access, which runs operations inside and outside the workspace without console confirmation. Select **Ask Every Time** if you want to review every action first.
+
+<br />
 
 | Mode | When console approval is required |
 | --- | --- |
@@ -53,18 +68,29 @@ Use ChatGPT to find files on a computer, read code or run commands. The computer
 | **Smart** | Risk determines approval inside the workspace and trusted folders (supports remembered rules); other folders always require confirmation without saving rules |
 | **Full Access** | No console approval inside or outside the workspace |
 
-Click **Authorize Device** and wait for **Online**. You can switch modes later on any device row and inspect trusted folders or blocked commands under **Settings → Advanced**.
+<br />
+
+Click **Authorize Device** and wait for **Online**.
+
+You can switch modes later on any device row and inspect trusted folders or blocked commands under **Settings → Advanced**.
+
+<br />
 
 > [!NOTE]
 > **Workspace & boundaries**: The workspace is the default working directory. File tools resolve real paths and protect the Agent's own configuration and credentials. Shell commands run under the OS user running the Agent. To isolate access to a single project directory, [run the Agent in Docker](docs/agent-isolation.en.md).
+
+<br />
 
 ---
 
 ## Connect ChatGPT
 
 1. **Copy the MCP URL**: In **My Devices**, find **Connect an AI client** and copy the MCP URL (for example `https://mcp.example.com/mcp`). Everyone on the gateway shares this URL; the signed-in Google account determines accessible devices.
+
 2. **Create a custom connector**: Add a custom MCP connection in ChatGPT, paste the URL, and choose **OAuth**. Leave Client ID and Client Secret blank.
+
 3. **Approve OAuth consent**: Verify the signed-in account and AI client name on the consent screen, then click **Approve** (or **Deny** if anything looks wrong).
+
 4. **Verify devices and file reads**: Enable Remote.Command in a new conversation and check your device list first:
 
 > Use Remote.Command to list my online devices. Don't change any files.
@@ -72,6 +98,8 @@ Click **Authorize Device** and wait for **Online**. You can switch modes later o
 Once your computer appears, verify reading files in your workspace (include the device name when multiple computers are online):
 
 > On my laptop, list the top level of the workspace and read the README. Tell me how to start the project without running any commands.
+
+<br />
 
 <details>
 <summary><strong>Connect Claude, Gemini, or other AI clients</strong></summary>
@@ -81,10 +109,12 @@ The gateway permits official Claude and Gemini OAuth callback hosts alongside lo
 | Client | Setup |
 | --- | --- |
 | **Claude** | Open **Settings → Connectors**, add a custom remote connector with your MCP URL, and choose **OAuth** (leave Client ID and Secret blank). Complete Google consent and enable Remote.Command in chat |
-| **Gemini** | Add a custom remote MCP connector with your MCP URL and choose **OAuth** (compatible with consumer Gemini and Gemini Enterprise callbacks), then ask Gemini to list your online devices |
+| **Gemini** | For personal accounts, use **Gemini CLI** and add your MCP URL with OAuth under `mcpServers` in `~/.gemini/settings.json`; for enterprise workspaces, an administrator registers it under **Google Cloud Console → Gemini Enterprise → Data stores → Custom MCP Server** (consumer `gemini.google.com` web does not currently offer a custom remote MCP URL setting) |
 | **Other clients** | Any MCP client supporting Streamable HTTP and OAuth 2.0 (DCR + PKCE) connects with the same URL |
 
 </details>
+
+<br />
 
 ---
 
@@ -97,6 +127,8 @@ The gateway permits official Claude and Gemini OAuth callback hosts alongside lo
 | **A call is waiting for approval** | Open the call in the console, inspect the device and arguments, then approve or deny. After approving, check the original call rather than re-running it |
 | **Result is uncertain after a disconnect** | Inspect the target file or process before retrying; the Agent automatically uploads saved results on reconnect |
 | **Shell cannot find `remote-command`** | Run using the full path below; the installer writes a fixed launcher even if your shell `PATH` has not reloaded |
+
+<br />
 
 ### Check local status & diagnostics
 
@@ -112,7 +144,11 @@ The gateway permits official Claude and Gemini OAuth callback hosts alongside lo
 & "$env:USERPROFILE\.remote-command\bin\remote-command.cmd" status
 ```
 
-`status` shows the active version, pairing state, and background service health. Check the console for live online state. Replace `status` with `remote --report` to export a redacted diagnostic bundle.
+`status` shows the active version, pairing state, and background service health. Check the console for live online state.
+
+Replace `status` with `remote --report` to export a redacted diagnostic bundle.
+
+<br />
 
 ---
 
@@ -141,9 +177,13 @@ For a first install over SSH, specify an existing workspace directory and open t
 curl -fsSL https://mcp.example.com/install.sh | bash -s -- --no-browser --workspace "$PWD"
 ```
 
-Without `--workspace`, the first run uses the current directory, falling back to `~/RemoteCommand-Workspace` for a home directory, filesystem root, or conflicting installation/private paths. Subsequent runs reuse the saved workspace.
+Without `--workspace`, the first run uses the current directory, falling back to `~/RemoteCommand-Workspace` for a home directory, filesystem root, or conflicting installation/private paths.
+
+Subsequent runs reuse the saved workspace.
 
 </details>
+
+<br />
 
 <details>
 <summary><strong>Run a release package or download server files</strong></summary>
@@ -158,16 +198,24 @@ Server administrators can download the [Compose template](https://github.com/912
 
 </details>
 
+<br />
+
 <details>
 <summary><strong>Check background tasks, cancel calls, or upgrade the Agent</strong></summary>
 
 - **Query & cancel**: If a call takes longer than expected, ask the AI client to inspect `get_tool_result`. Use `cancel_tool_call` to cancel queued calls or calls awaiting approval.
+
 - **Manage running processes**: Cancelling a call leaves running processes intact. Use the process ID from `start_process` with `read_process_output` to read output or `force_terminate` to stop it.
+
 - **Approval compatibility**: `review_device_call` previews a call only. Card-enabled releases support in-chat approval and `/approve/<taskId>`; on v0.8.1, follow the console link.
+
 - **Check & upgrade**: Run `remote-command upgrade --check`, then `remote-command upgrade`. Startup or service health failures automatically roll back to the previous version while preserving configuration.
+
 - **Linux dependencies**: Minimal Linux distributions may require `procps`. Markdown-to-PDF rendering requires Chrome or Chromium.
 
 </details>
+
+<br />
 
 <details>
 <summary><strong>Command-line options and configuration reference</strong></summary>
@@ -204,7 +252,9 @@ Flags for `remote-command remote`:
 
 **Run from source**
 
-Copy [agent.example.json](agent.example.json) to `agent.local.json` and set your gateway URL and directories. Create the workspace first and keep the repository, config file, and private state outside it.
+Copy [agent.example.json](agent.example.json) to `agent.local.json` and set your gateway URL and directories.
+
+Create the workspace first and keep the repository, config file, and private state outside it.
 
 | Field | Description |
 | --- | --- |
@@ -239,9 +289,13 @@ npm run build
 node dist/agent.js connect agent.local.json
 ```
 
-Check status with `node dist/agent.js status agent.local.json` or export diagnostics with `node dist/agent.js report agent.local.json`. Only run `node dist/agent.js logout agent.local.json` to unpair the device. Only one Agent instance can hold a device identity at once; if a local tool process exits unexpectedly, the device briefly shows offline while the Agent recovers it.
+Check status with `node dist/agent.js status agent.local.json` or export diagnostics with `node dist/agent.js report agent.local.json`. Only run `node dist/agent.js logout agent.local.json` to unpair the device.
+
+Only one Agent instance can hold a device identity at once; if a local tool process exits unexpectedly, the device briefly shows offline while the Agent recovers it.
 
 </details>
+
+<br />
 
 ---
 
@@ -261,6 +315,8 @@ Check status with `node dist/agent.js status agent.local.json` or export diagnos
 | **Remote Devices & Tasks** | `list_devices`, `select_device`, `who_am_i`, `get_tool_result`, `cancel_tool_call`, `list_remote_tool_calls`, `review_device_call`, `show_approval_card`, `shutdown` |
 
 </details>
+
+<br />
 
 ---
 

@@ -6,7 +6,7 @@ import { THEME_KEY, getPanelMeta, getPromptTemplates, getTierLabel, state } from
 import {
   byId, applyTheme, getTheme, node, button, clearNoticeTimer, notice,
   setUnauthorizedHandler, api, act, formatTime, relativeActivityTime,
-  clientInitials, copyText, copyElement, confirmAction
+  clientInitials, copyText, copyElement, copyIconButton, flashCopied, confirmAction
 } from './dashboard/core.js';
 import { renderQuotaAndUsage, renderRedemptions, refreshPlan, renderUsagePanel, refreshUsage } from './dashboard/usage.js';
 import {
@@ -293,7 +293,7 @@ function renderPromptLibrary() {
     );
     const text = node('p', 'prompt-card-text', item.prompt);
     const foot = node('div', 'prompt-card-foot');
-    foot.appendChild(button(t('common.copy'), 'secondary', () => copyText(item.prompt, t('devices.promptCopied', { title: item.title }))));
+    foot.appendChild(copyIconButton(t('common.copy'), () => copyText(item.prompt, t('devices.promptCopied', { title: item.title }))));
     card.append(head, text, foot);
     container.appendChild(card);
   }
@@ -468,10 +468,13 @@ byId('toggle-prompt-library')?.addEventListener('click', () => {
 });
 
 document.querySelectorAll('.copy-prompt').forEach(btn => {
-  btn.addEventListener('click', () => act(() => copyElement(
-    btn.dataset.source,
-    t(btn.dataset.source === 'chatgpt-custom-instructions' ? 'devices.customInstrCopied' : 'devices.sampleCopied')
-  )));
+  btn.addEventListener('click', () => act(async () => {
+    await copyElement(
+      btn.dataset.source,
+      t(btn.dataset.source === 'chatgpt-custom-instructions' ? 'devices.customInstrCopied' : 'devices.sampleCopied')
+    );
+    flashCopied(btn);
+  }));
 });
 
 document.querySelectorAll('.prompt-cat').forEach(btn => {
@@ -521,6 +524,7 @@ byId('verify-device').addEventListener('click', () => openVerification(''));
 byId('start-enter-code').addEventListener('click', () => { byId('start-device-dialog').close(); openVerification(''); });
 byId('copy-device-sh').addEventListener('click', () => act(async () => {
   await copyElement('device-start-sh', t('dlg.start.unixCopied'));
+  flashCopied(byId('copy-device-sh'));
   setDialogStep(2);
 }));
 byId('device-install-service')?.addEventListener('change', updateDeviceStartCommands);
@@ -530,7 +534,12 @@ byId('download-device-cmd')?.addEventListener('click', () => {
 });
 byId('copy-device-ps').addEventListener('click', () => act(async () => {
   await copyElement('device-start-ps', t('dlg.start.winPsCopied'));
+  flashCopied(byId('copy-device-ps'));
   setDialogStep(2);
+}));
+byId('copy-pair-cmd')?.addEventListener('click', () => act(async () => {
+  await copyElement('pair-agent-cmd', t('dlg.start.unixCopied'));
+  flashCopied(byId('copy-pair-cmd'));
 }));
 
 byId('pair-with-invite').addEventListener('click', () => {
@@ -616,8 +625,14 @@ getCodeSlots().forEach((slot, idx, slots) => {
 byId('verify-form').addEventListener('submit', event => { event.preventDefault(); act(() => submitDeviceDecision(true)); });
 byId('deny-device').addEventListener('click', () => act(() => submitDeviceDecision(false)));
 
-byId('copy-token').addEventListener('click', () => act(() => copyElement('pair-token', t('dlg.pair.tokenCopied'))));
-byId('copy-task-id').addEventListener('click', () => act(() => copyElement('task-id', t('task.idCopied'))));
+byId('copy-token').addEventListener('click', () => act(async () => {
+  await copyElement('pair-token', t('dlg.pair.tokenCopied'));
+  flashCopied(byId('copy-token'));
+}));
+byId('copy-task-id').addEventListener('click', () => act(async () => {
+  await copyElement('task-id', t('task.idCopied'));
+  flashCopied(byId('copy-task-id'));
+}));
 
 byId('sidebar-upgrade-btn').addEventListener('click', () => { switchPanel('plan'); act(refresh); });
 byId('banner-upgrade-btn').addEventListener('click', () => { switchPanel('plan'); act(refresh); });
@@ -770,7 +785,10 @@ byId('admin-invite-form').addEventListener('submit', event => {
     await refreshAdminCodes();
   });
 });
-byId('copy-admin-invite').addEventListener('click', () => act(() => copyElement('admin-invite-code-value', t('admin.inviteCopied'))));
+byId('copy-admin-invite').addEventListener('click', () => act(async () => {
+  await copyElement('admin-invite-code-value', t('admin.inviteCopied'));
+  flashCopied(byId('copy-admin-invite'));
+}));
 
 byId('admin-redeem-form').addEventListener('submit', event => {
   event.preventDefault();

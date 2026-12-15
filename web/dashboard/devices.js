@@ -8,7 +8,7 @@ import {
   platformNames,
   state
 } from './state.js';
-import { byId, node, button, emptyState, notice, api, act, formatTime, detectOS, copyText, confirmAction } from './core.js';
+import { byId, node, button, emptyState, notice, api, act, formatTime, detectOS, copyText, copyIconButton, confirmAction } from './core.js';
 
 let refreshHandler = async () => {};
 let taskHandlers = {
@@ -339,7 +339,7 @@ export function renderDevicePolicyDrawer(device) {
   if (policy?.workspace) {
     const wsRow = node('div', 'policy-path-row');
     wsRow.appendChild(node('code', 'policy-path-code', policy.workspace));
-    wsRow.appendChild(button(t('common.copy'), 'text-button', () => copyText(policy.workspace, t('drawer.workspaceCopied'))));
+    wsRow.appendChild(copyIconButton(t('common.copy'), () => copyText(policy.workspace, t('drawer.workspaceCopied'))));
     wsSec.appendChild(wsRow);
     wsSec.appendChild(node('p', 'subtle', t('drawer.workspaceDesc')));
   } else {
@@ -443,7 +443,7 @@ export function renderDevicePolicyDrawer(device) {
     const upgradeRow = node('div', 'policy-path-row');
     upgradeRow.append(
       node('code', 'policy-path-code', upgradeCmd),
-      button(t('drawer.copyUpgrade'), 'text-button', () => copyText(upgradeCmd, t('drawer.upgradeCopied')))
+      copyIconButton(t('drawer.copyUpgrade'), () => copyText(upgradeCmd, t('drawer.upgradeCopied')))
     );
     runtimeSec.appendChild(upgradeRow);
   }
@@ -452,7 +452,7 @@ export function renderDevicePolicyDrawer(device) {
     const diagRow = node('div', 'policy-path-row');
     diagRow.append(
       node('code', 'policy-path-code', 'remote-command remote --report'),
-      button(t('drawer.copyDiag'), 'text-button', () => copyText('remote-command remote --report', t('drawer.diagCopied')))
+      copyIconButton(t('drawer.copyDiag'), () => copyText('remote-command remote --report', t('drawer.diagCopied')))
     );
     runtimeSec.appendChild(diagRow);
   }

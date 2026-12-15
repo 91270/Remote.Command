@@ -188,11 +188,17 @@
               </ol>
               <div class="prompt-chip">
                 <span id="prompt-sample-1" data-i18n="devices.sample1">使用 Remote.Command 列出我当前在线的设备，不要修改任何文件。</span>
-                <button type="button" class="text-button copy-prompt" data-source="prompt-sample-1" data-i18n="common.copy">复制</button>
+                <button type="button" class="icon-button copy-icon-btn copy-prompt" data-source="prompt-sample-1" aria-label="复制" title="复制" data-i18n-aria="common.copy" data-i18n-title="common.copy">
+                  <svg class="icon-copy" viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.4"/><path d="M10.5 5.5V3.5A1.5 1.5 0 0 0 9 2H3.5A1.5 1.5 0 0 0 2 3.5V9a1.5 1.5 0 0 0 1.5 1.5h2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                  <svg class="icon-check" viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </button>
               </div>
               <div class="prompt-chip">
                 <span id="prompt-sample-2" data-i18n="devices.sample2">读取工作区里的文件目录结构并总结项目概况，执行任何修改前先给我方案。</span>
-                <button type="button" class="text-button copy-prompt" data-source="prompt-sample-2" data-i18n="common.copy">复制</button>
+                <button type="button" class="icon-button copy-icon-btn copy-prompt" data-source="prompt-sample-2" aria-label="复制" title="复制" data-i18n-aria="common.copy" data-i18n-title="common.copy">
+                  <svg class="icon-copy" viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.4"/><path d="M10.5 5.5V3.5A1.5 1.5 0 0 0 9 2H3.5A1.5 1.5 0 0 0 2 3.5V9a1.5 1.5 0 0 0 1.5 1.5h2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                  <svg class="icon-check" viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </button>
               </div>
               <details class="accordion-box"><summary data-i18n="devices.devOptions">开发者选项</summary><a id="download-plugin-package" href="/install/plugin-package.zip" download data-i18n="devices.downloadPluginZip">下载 ChatGPT 插件包（.zip）</a></details>
             </div>
@@ -207,8 +213,8 @@
 
             <div id="client-panel-gemini" class="client-drawer" role="tabpanel" hidden>
               <ol class="steps">
-                <li data-i18n="devices.geminiStep1">在 Gemini（网页端或 Gemini Enterprise）的自定义 MCP 连接设置中填入上方地址，并选择 OAuth 认证。</li>
-                <li data-i18n="devices.geminiStep2">完成授权后，在新对话中启用该连接并让 Gemini 列出在线设备即可开始使用。</li>
+                <li data-i18n="devices.geminiStep1">个人账号请使用 Gemini CLI，在 ~/.gemini/settings.json 的 mcpServers 中填入上方地址并启用 OAuth；企业版由管理员在 Google Cloud Console 的 Gemini Enterprise（Custom MCP Server）中配置。</li>
+                <li data-i18n="devices.geminiStep2">完成授权后，在 Gemini CLI 或企业版对话中让 Gemini 列出在线设备即可开始使用（个人消费版 gemini.google.com 网页端暂不支持直接填写自定义远程 MCP 地址）。</li>
               </ol>
             </div>
 
@@ -246,7 +252,10 @@
               </ol>
               <div class="prompt-chip">
                 <span id="chatgpt-custom-instructions" data-i18n="devices.customInstructions">处理本机文件、代码或日志时，请先通过 Remote.Command 核对并选择目标设备。先只读检查，给出方案后再修改。需要审批时请提醒我确认，随后查询原任务的结果，不要重复提交。</span>
-                <button type="button" class="text-button copy-prompt" data-source="chatgpt-custom-instructions" data-i18n="devices.copyInstructions">复制指令</button>
+                <button type="button" class="icon-button copy-icon-btn copy-prompt" data-source="chatgpt-custom-instructions" aria-label="复制指令" title="复制指令" data-i18n-aria="devices.copyInstructions" data-i18n-title="devices.copyInstructions">
+                  <svg class="icon-copy" viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.4"/><path d="M10.5 5.5V3.5A1.5 1.5 0 0 0 9 2H3.5A1.5 1.5 0 0 0 2 3.5V9a1.5 1.5 0 0 0 1.5 1.5h2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                  <svg class="icon-check" viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </button>
               </div>
             </details>
           </div>
@@ -573,9 +582,12 @@
             </form>
             <div id="admin-invite-created" class="admin-created-box" hidden>
               <strong data-i18n="admin.inviteCreatedTitle">新生成的注册邀请码（仅展示一次，请及时保存）</strong>
-              <div class="copy-field">
+              <div class="copy-field cmd-copy-field">
                 <code id="admin-invite-code-value"></code>
-                <button id="copy-admin-invite" type="button" class="secondary" data-i18n="common.copy">复制</button>
+                <button id="copy-admin-invite" type="button" class="icon-button copy-icon-btn" aria-label="复制" title="复制" data-i18n-aria="common.copy" data-i18n-title="common.copy">
+                  <svg class="icon-copy" viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.4"/><path d="M10.5 5.5V3.5A1.5 1.5 0 0 0 9 2H3.5A1.5 1.5 0 0 0 2 3.5V9a1.5 1.5 0 0 0 1.5 1.5h2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                  <svg class="icon-check" viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </button>
               </div>
             </div>
             <div id="admin-invites-list" class="device-list" aria-live="polite"></div>
@@ -724,9 +736,12 @@
     <div id="os-panel-unix" class="method-box">
       <strong data-i18n="dlg.start.unixTitle">在终端运行</strong>
       <p class="subtle" data-i18n="dlg.start.unixDesc">安装程序会检查运行环境，必要时下载 Node.js。</p>
-      <div class="copy-field">
+      <div class="copy-field cmd-copy-field">
         <code id="device-start-sh"></code>
-        <button id="copy-device-sh" type="button" class="primary" data-i18n="dlg.start.copyCmd">复制命令</button>
+        <button id="copy-device-sh" type="button" class="icon-button copy-icon-btn" aria-label="复制命令" title="复制命令" data-i18n-aria="dlg.start.copyCmd" data-i18n-title="dlg.start.copyCmd">
+          <svg class="icon-copy" viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.4"/><path d="M10.5 5.5V3.5A1.5 1.5 0 0 0 9 2H3.5A1.5 1.5 0 0 0 2 3.5V9a1.5 1.5 0 0 0 1.5 1.5h2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+          <svg class="icon-check" viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
       </div>
     </div>
 
@@ -739,9 +754,12 @@
       <div class="win-method-divider">
         <span class="subtle" data-i18n="dlg.start.winOrPs">或在 PowerShell 中运行</span>
       </div>
-      <div class="copy-field">
+      <div class="copy-field cmd-copy-field">
         <code id="device-start-ps"></code>
-        <button id="copy-device-ps" type="button" class="secondary" data-i18n="dlg.start.copyCmd">复制命令</button>
+        <button id="copy-device-ps" type="button" class="icon-button copy-icon-btn" aria-label="复制命令" title="复制命令" data-i18n-aria="dlg.start.copyCmd" data-i18n-title="dlg.start.copyCmd">
+          <svg class="icon-copy" viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.4"/><path d="M10.5 5.5V3.5A1.5 1.5 0 0 0 9 2H3.5A1.5 1.5 0 0 0 2 3.5V9a1.5 1.5 0 0 0 1.5 1.5h2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+          <svg class="icon-check" viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
       </div>
     </div>
 
@@ -795,8 +813,20 @@
     <div id="pair-result" hidden>
       <div class="dialog-heading"><h2 data-i18n="dlg.pair.doneTitle">在设备上完成配对</h2><button type="button" data-close class="icon-button" aria-label="关闭" data-i18n-aria="common.close"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></div>
       <p class="subtle" data-i18n="dlg.pair.doneDesc">在目标设备终端运行下方命令，并按提示输入一次性令牌：</p>
-      <pre class="output">remote-command agent pair</pre>
-      <div class="copy-field"><code id="pair-token"></code><button id="copy-token" type="button" class="secondary" data-i18n="dlg.pair.copyToken">复制令牌</button></div>
+      <div class="copy-field cmd-copy-field">
+        <code id="pair-agent-cmd">remote-command agent pair</code>
+        <button id="copy-pair-cmd" type="button" class="icon-button copy-icon-btn" aria-label="复制命令" title="复制命令" data-i18n-aria="dlg.start.copyCmd" data-i18n-title="dlg.start.copyCmd">
+          <svg class="icon-copy" viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.4"/><path d="M10.5 5.5V3.5A1.5 1.5 0 0 0 9 2H3.5A1.5 1.5 0 0 0 2 3.5V9a1.5 1.5 0 0 0 1.5 1.5h2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+          <svg class="icon-check" viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+      </div>
+      <div class="copy-field cmd-copy-field">
+        <code id="pair-token"></code>
+        <button id="copy-token" type="button" class="icon-button copy-icon-btn" aria-label="复制令牌" title="复制令牌" data-i18n-aria="dlg.pair.copyToken" data-i18n-title="dlg.pair.copyToken">
+          <svg class="icon-copy" viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.4"/><path d="M10.5 5.5V3.5A1.5 1.5 0 0 0 9 2H3.5A1.5 1.5 0 0 0 2 3.5V9a1.5 1.5 0 0 0 1.5 1.5h2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+          <svg class="icon-check" viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+      </div>
       <p id="pair-expiry" class="subtle"></p>
       <div class="dialog-actions"><button id="pair-done" type="button" class="primary" data-i18n="dlg.pair.done">完成</button></div>
     </div>
@@ -873,7 +903,13 @@
     </div>
     <details class="accordion-box" id="task-reference">
       <summary data-i18n="task.recordId">记录 ID</summary>
-      <div class="copy-field"><code id="task-id"></code><button id="copy-task-id" type="button" class="secondary" data-i18n="task.copyId">复制记录 ID</button></div>
+      <div class="copy-field cmd-copy-field">
+        <code id="task-id"></code>
+        <button id="copy-task-id" type="button" class="icon-button copy-icon-btn" aria-label="复制记录 ID" title="复制记录 ID" data-i18n-aria="task.copyId" data-i18n-title="task.copyId">
+          <svg class="icon-copy" viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.4"/><path d="M10.5 5.5V3.5A1.5 1.5 0 0 0 9 2H3.5A1.5 1.5 0 0 0 2 3.5V9a1.5 1.5 0 0 0 1.5 1.5h2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+          <svg class="icon-check" viewBox="0 0 16 16" width="15" height="15" fill="none" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+      </div>
     </details>
     <div class="dialog-actions"><button id="open-task-approval" type="button" class="primary" hidden data-i18n="task.openApproval">前往审批</button><button id="refresh-task-detail" type="button" class="secondary" data-i18n="common.refresh">刷新</button><button id="cancel-task" type="button" class="danger" data-i18n="task.cancelTask">取消任务</button></div>
   </dialog>
